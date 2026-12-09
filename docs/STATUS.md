@@ -150,8 +150,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
   select/preview/approve/install/audit/update/removal workflow.
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
-  validate native navigation, then add incremental indexing and
-  reviewed note-template/write workflows. No automatic vault write is authorized
+  on-demand note-text search added (no retained index). Remaining: native
+  navigation validation on a real install, and reviewed note-template/write
+  workflows, which need an ADR for vault-write authority first. No automatic vault write is authorized
   by connection.
 - #137/#138 capture additional Second Brain/sidebar requests. Cloud sync needs
   separate reviewed architecture and protected deployment gates; it is not

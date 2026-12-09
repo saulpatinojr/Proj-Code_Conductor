@@ -163,8 +163,8 @@ describe('extension task, evidence and knowledge events', () => {
     expect(scan).not.toHaveBeenCalled();
     expect([...state.keys()].some((key) => key.startsWith('codeConductor.knowledge.'))).toBe(true);
     const knowledgeNode = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge');
-    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Disconnect knowledge vault']);
-    expect(knowledgeNode.children[1].command.command).toBe('codeConductor.disconnectKnowledge');
+    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Search note text', 'Disconnect knowledge vault']);
+    expect(knowledgeNode.children[2].command.command).toBe('codeConductor.disconnectKnowledge');
     host.picks = ['first', 'Open in Obsidian'];
     await host.commands.get('codeConductor.knowledge')!();
     expect(host.opened[0].fsPath).toBe(notePath);
@@ -377,6 +377,24 @@ describe('extension task, evidence and knowledge events', () => {
     expect(rows().find((row: any) => row.contextValue === 'run').label).toBe('Test execution overview');
     await vi.advanceTimersByTimeAsync(151);
     expect(rows().find((row: any) => row.contextValue === 'run').label).toBe('Updated objective');
+  });
+  it.skipIf(process.platform !== 'linux')('searches note text on demand, opens the unchanged note and refuses Restricted Mode', async () => {
+    const { run, state } = await setup(false);
+    const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+    writeFileSync(join(vault, 'project', 'storage.md'), '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'storage', kind: 'decision', repository: run.task.repository, sources: [], edges: [] } }) + '\n---\nPrivate endpoints only.');
+    state.set(`codeConductor.knowledge.${encodeURIComponent(run.task.repository)}`, { vault, folder: 'project', repository: run.task.repository });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const knowledgeRows = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge').children;
+    expect(knowledgeRows.find((node: any) => node.label === 'Search note text').command.command).toBe('codeConductor.searchKnowledge');
+    const vscode = await import('vscode');
+    const input = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue('private endpoint');
+    host.picks = [(items: any[]) => { expect(items.map((item) => item.label)).toEqual(['storage']); expect(items[0].detail).toContain('Private endpoints'); return items[0]; }];
+    await host.commands.get('codeConductor.searchKnowledge')!();
+    expect(host.opened.at(-1)?.fsPath).toBe(join(vault, 'project', 'storage.md'));
+    host.trusted = false; input.mockClear();
+    await host.commands.get('codeConductor.searchKnowledge')!();
+    expect(input).not.toHaveBeenCalled();
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('trusted local Linux workspace'));
   });
   it('gives every row in every view a registered, working command or an explanation', async () => {
     await setup(true);

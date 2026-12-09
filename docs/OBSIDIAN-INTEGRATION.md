@@ -19,7 +19,13 @@ installed VSIX/Obsidian validation and the whole #141 workstream remain open.
    for the selected note. The command rechecks note content and source/edge states
    before opening it. If Obsidian cannot open it, or its path has URI-reserved
    characters, the editor is used.
-5. **Disconnect Knowledge Vault** forgets connection state and deletes no notes.
+5. **Search Knowledge Note Text** (Workstation → Knowledge → **Search note text**, shown
+   while connected) asks for 2 to 100 characters, indexes on demand, then re-reads each
+   indexed note through the same scoped, bounded read and matches its title or body
+   (frontmatter excluded). A note whose bytes changed or that moved since indexing is
+   skipped and counted. Results show a short sanitized excerpt; opening one rechecks the
+   note first. Bodies are not retained, and notes excluded as sensitive are never searched.
+6. **Disconnect Knowledge Vault** forgets connection state and deletes no notes.
 
 There is no startup scan, note generation, persistent content index, provider
 context disclosure, embedding service, network request, synchronization or cloud
@@ -124,8 +130,9 @@ notes, traversal, symlinks, credentials, malformed metadata, scan limits, byte
 budgets, incremental parsing reuse, cache bounds/mutation isolation and URI handling. Mocked VS Code tests cover no startup/connection scan,
 Restricted Mode, remote refusal, editor fallback and disconnect preservation.
 
-Real installed VSIX/native Obsidian walkthroughs, broader host support, note-body
-search and explicit note templates/write previews remain outstanding. Incremental
+Real installed VSIX/native Obsidian walkthroughs, broader host support and explicit
+note templates/write previews remain outstanding; templates and writes need a reviewed
+ADR for vault-write authority first. Note-text search is on demand and keeps no index. Incremental
 parsing does not remove the full bounded file/source safety checks on each scan. The
 separate cloud-sync request #137 requires its own reviewed architecture and
 protected deployment gates; this adapter activates none of it.

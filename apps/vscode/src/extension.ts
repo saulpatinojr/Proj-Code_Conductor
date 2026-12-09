@@ -2,7 +2,7 @@ import { evidenceText, isCaptureId } from './evidence.js';
 import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
-import { KnowledgeIndexCache, indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, validateConnection, type KnowledgeRelation, type VaultConnection } from './knowledge.js';
+import { KnowledgeIndexCache, indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeRelation, type VaultConnection } from './knowledge.js';
 import { relative } from 'node:path';
 import { packInventory, packInventoryText } from './pack-inventory.js';
 import { sameRepository } from './run-scope.js';
@@ -663,6 +663,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           tooltip: 'An optional local navigation layer. Connect or browse explicitly; no startup scan, note write, network request or provider process.',
           children: [
             { label: connection ? 'Browse related knowledge' : 'Connect / browse knowledge', description: connection ? 'on demand · repository scoped' : 'select an existing local vault folder', icon: 'book', command: { command: 'codeConductor.knowledge', title: 'Browse related knowledge' } },
+            ...(connection ? [{ label: 'Search note text', description: 'on demand · read-only · not retained', icon: 'search', tooltip: 'Search the text of the notes indexed for this repository. Notes are re-read and must be unchanged since indexing; nothing is written, uploaded or kept.', command: { command: 'codeConductor.searchKnowledge', title: 'Search Knowledge Note Text' } }] : []),
             ...(connection ? [{ label: 'Disconnect knowledge vault', description: 'forget connection only · keep notes', icon: 'debug-disconnect', command: { command: 'codeConductor.disconnectKnowledge', title: 'Disconnect Knowledge Vault' } }] : []),
           ],
         }] : []),
@@ -768,6 +769,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await context.workspaceState.update(knowledgeKey(r), undefined);
     await refreshViews();
     await vscode.window.showInformationMessage('Knowledge disconnected. No notes were deleted.');
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.searchKnowledge', async () => {
+    const r = root(); if (!r) return;
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge search requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
+    const connection = connectionFor(r);
+    if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
+    if (!sameRepository(connection.repository, r)) return;
+    const query = await vscode.window.showInputBox({
+      prompt: 'Search the text of this repository\'s indexed knowledge notes (local, read-only)',
+      validateInput: (value) => value.trim().length >= 2 && value.trim().length <= 100 ? undefined : 'Enter 2 to 100 characters.',
+    });
+    const unchanged = (): boolean => r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
+    if (query === undefined || !unchanged()) return;
+    try {
+      const result = searchKnowledgeText(connection, indexVault(connection, knowledgeCache), query);
+      const skipped = result.skipped ? ` ${result.skipped} changed or unreadable notes were skipped.` : '';
+      if (!result.matches.length) { await vscode.window.showInformationMessage(`No indexed note contains that text.${skipped}`); return; }
+      const picked = await vscode.window.showQuickPick(result.matches.map((match) => ({
+        label: printable(match.note.title, 100, false),
+        description: `${match.note.kind} · ${match.note.sources.map((source) => source.state).join(', ') || 'no verified source'}`,
+        detail: printable(match.excerpt, 200, false) || 'Title match',
+        match,
+      })), { placeHolder: `${result.matches.length} notes${result.limited ? ' (limited)' : ''}.${skipped} Search is navigation; it grants no execution authority.`, matchOnDetail: true });
+      if (!picked || !unchanged()) return;
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(resolveKnowledgeNote(connection, picked.match.note, knowledgeCache)));
+      await vscode.window.showTextDocument(document, { preview: true });
+    } catch { await vscode.window.showWarningMessage('Knowledge search is unavailable or a note changed. Refresh knowledge and search again. No note was changed or uploaded.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown) => {
     const r = root(); if (!r) return;
