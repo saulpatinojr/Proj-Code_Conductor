@@ -5,6 +5,10 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+const SPAWN_TIMEOUT_MS = 15_000;
+// Two spawns plus copying the Node executable; matches the Windows default in vitest.config.ts.
+const TEST_TIMEOUT_MS = 60_000;
+
 function exerciseWindowsSelection(platformShim: boolean): void {
   const root = mkdtempSync(join(tmpdir(), 'cc-release-sbom-'));
   try {
@@ -38,7 +42,7 @@ function exerciseWindowsSelection(platformShim: boolean): void {
     const run = () => spawnSync(
       platformShim ? process.execPath : nodePath,
       platformShim ? ['--import', pathToFileURL(shimPath).href, scriptPath, outputPath] : [scriptPath, outputPath],
-      { cwd: root, encoding: 'utf8', env, timeout: 15_000 },
+      { cwd: root, encoding: 'utf8', env, timeout: SPAWN_TIMEOUT_MS },
     );
     const success = run();
     expect(success.error).toBeUndefined();
@@ -62,11 +66,14 @@ function exerciseWindowsSelection(platformShim: boolean): void {
 }
 
 describe('scripts/release-sbom.mjs Windows npm execution', () => {
+  // Each case copies the Node executable and spawns two child processes, each
+  // allowed SPAWN_TIMEOUT_MS; the default 5 s test timeout is shorter than one
+  // spawn and flakes on a loaded CI runner.
   it('exercises Windows executable selection and missing-CLI failure with a platform shim', () => {
     exerciseWindowsSelection(true);
-  });
+  }, TEST_TIMEOUT_MS);
 
   it.runIf(process.platform === 'win32')('also exercises the same behavior on a native Windows process', () => {
     exerciseWindowsSelection(false);
-  });
+  }, TEST_TIMEOUT_MS);
 });
