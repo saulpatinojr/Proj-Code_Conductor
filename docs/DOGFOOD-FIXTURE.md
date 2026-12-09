@@ -37,7 +37,10 @@ project.
 The empty `node_modules/.gitkeep` is deliberate. The Node gate needs a `node_modules` folder
 to exist, and Architect Code Coductor never installs dependencies into an agent worktree (D-061), so
 the folder is committed empty and the gate's prerequisite is met without installing anything.
-Do not remove it.
+
+Newer versions only require `node_modules` when `package.json` declares dependencies
+([`GATE-PROFILES.md`](GATE-PROFILES.md)), and this fixture declares none, so they do not need
+the folder. Keep it while you also run a version that predates that change; it does no harm.
 
 ## How to use it
 
