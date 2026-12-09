@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { URI } from 'vscode-uri';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@code-conductor/git', async (original) => ({ ...await original<typeof import('@code-conductor/git')>(), githubOriginRepository: () => 'owner/repo' }));
-import { indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, validateConnection, type KnowledgeIndex, type KnowledgeNote, type VaultConnection } from '../../apps/vscode/src/knowledge.js';
+import { indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeIndex, type KnowledgeNote, type VaultConnection } from '../../apps/vscode/src/knowledge.js';
 const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -161,6 +161,49 @@ describe('declared knowledge navigation', () => {
       { sourceId: 'beta', targetId: 'alpha', direction: 'outgoing', kind: 'implements', sourceState: 'unverified' },
       { sourceId: 'alpha', targetId: 'beta', direction: 'backlink', kind: 'related_to', sourceState: 'stale' },
     ]));
+  });
+});
+describe.skipIf(process.platform !== 'linux')('on-demand note-text search', () => {
+  it('finds body and title text without matching frontmatter, and writes nothing', () => {
+    const { connection } = fixture();
+    const one = writeNote(connection, 'one.md', {}, 'We chose Private Endpoints for the storage account.');
+    writeNote(connection, 'two.md', {}, 'Unrelated lesson.');
+    writeNote(connection, 'endpoint-review.md', {}, 'Title-only match.');
+    const before = readFileSync(one, 'utf8');
+    const index = indexVault(connection);
+    const result = searchKnowledgeText(connection, index, 'private endpoint');
+    expect(result.matches.map((match) => match.note.id)).toEqual(['one']);
+    expect(result.matches[0]!.excerpt).toContain('Private Endpoints');
+    expect(searchKnowledgeText(connection, index, 'endpoint').matches.map((match) => match.note.id).sort()).toEqual(['endpoint-review', 'one']);
+    expect(searchKnowledgeText(connection, index, 'code_conductor').matches).toEqual([]);
+    expect(readFileSync(one, 'utf8')).toBe(before);
+  });
+  it('skips a note whose bytes changed or that moved since indexing', () => {
+    const { connection } = fixture();
+    const one = writeNote(connection, 'one.md', {}, 'alpha text');
+    const two = writeNote(connection, 'two.md', {}, 'alpha text');
+    const index = indexVault(connection);
+    writeFileSync(one, readFileSync(one, 'utf8') + '\nedited');
+    renameSync(two, join(connection.vault, connection.folder, 'moved.md'));
+    expect(searchKnowledgeText(connection, index, 'alpha')).toEqual({ matches: [], skipped: 2, limited: false });
+  });
+  it('rejects empty, oversized and control-character queries', () => {
+    const { connection } = fixture(); writeNote(connection, 'one.md');
+    const index = indexVault(connection);
+    for (const query of ['', ' a ', 'x'.repeat(101), 'bad\u0000query', 'rtl\u202equery']) expect(() => searchKnowledgeText(connection, index, query)).toThrow(/2 to 100/);
+  });
+  it('never searches a note excluded as sensitive', () => {
+    const { connection } = fixture();
+    writeNote(connection, 'one.md', {}, 'api_key = abcdef0123456789');
+    const index = indexVault(connection);
+    expect(index.notes).toEqual([]);
+    expect(searchKnowledgeText(connection, index, 'abcdef').matches).toEqual([]);
+  });
+  it('strips control characters from excerpts', () => {
+    const { connection } = fixture();
+    writeNote(connection, 'one.md', {}, 'needle \u202e reversed \u0007 bell');
+    const [match] = searchKnowledgeText(connection, indexVault(connection), 'needle').matches;
+    expect(match!.excerpt).toBe('needle reversed bell');
   });
 });
 describe('native Obsidian navigation', () => {

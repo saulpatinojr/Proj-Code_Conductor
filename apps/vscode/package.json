@@ -112,6 +112,10 @@
         "title": "Architect Code Coductor: Connect Knowledge Vault"
       },
       {
+        "command": "codeConductor.searchKnowledge",
+        "title": "Architect Code Coductor: Search Knowledge Note Text"
+      },
+      {
         "command": "codeConductor.disconnectKnowledge",
         "title": "Architect Code Coductor: Disconnect Knowledge Vault"
       },

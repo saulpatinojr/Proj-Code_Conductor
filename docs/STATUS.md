@@ -140,23 +140,29 @@ baseline, application and runtime consumption as pending/unknown. It does not
 implement the accepted pack controls or activate the blueprint; #140/#142 remain
 open. See [APM workflows](APM-WORKFLOWS.md).
 
-- [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): remaining
-  cockpit action/state coverage and real installed-VSIX interaction/host evidence.
+- [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): a row contract
+  test (`tests/vscode/extension-events.test.ts`) now walks every row of the three views and
+  requires each command to be registered, contributed and to produce a visible result, and
+  each inert leaf to explain itself. Remaining: real installed-VSIX interaction and host
+  evidence (Windows plus one other host).
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
   select/preview/approve/install/audit/update/removal workflow.
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
-  validate native navigation, then add incremental indexing and
-  reviewed note-template/write workflows. No automatic vault write is authorized
+  on-demand note-text search added (no retained index). Remaining: native
+  navigation validation on a real install, and reviewed note-template/write
+  workflows, which need an ADR for vault-write authority first. No automatic vault write is authorized
   by connection.
 - #137/#138 capture additional Second Brain/sidebar requests. Cloud sync needs
   separate reviewed architecture and protected deployment gates; it is not
   activated by the local adapter.
-- #14 remains the Marketplace/release-engineering path. The v0.1.3 GitHub
-  release exists, but its Marketplace publish was denied for publisher
-  permission; recheck current owner/Entra authorization before any separately
-  approved publication action.
+- #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
+  the v0.1.3 release's checksums and build-provenance attestation verify, and its
+  release, attest and draft jobs passed. The Marketplace publish was denied because
+  the workflow's Entra application is not yet a Contributor of the `hybridcloudworks`
+  publisher (Step 5 of [Marketplace publishing](MARKETPLACE-PUBLISHING.md)); that and
+  removing two stray draft v0.1.3 releases are owner steps.
 
 ## Limits to retain
 

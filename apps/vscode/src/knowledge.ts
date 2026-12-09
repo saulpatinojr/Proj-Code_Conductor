@@ -287,6 +287,38 @@ export function resolveKnowledgeNote(connection: VaultConnection, selected: Know
   if (!sameKnowledgeNote(current, selected)) throw new Error('The note changed, moved or is no longer in scope. Refresh knowledge.');
   return safeCanonical(realpathSync(connection.vault), current.path);
 }
+export interface KnowledgeTextMatch { note: KnowledgeNote; excerpt: string }
+const SEARCH_RESULTS = 50;
+/**
+ * Explicit, on-demand note-text search. Bodies are re-read through the same scoped, bounded,
+ * descriptor-checked path, never retained, and a note whose bytes changed since it was indexed
+ * is skipped rather than matched. Sensitive notes never reach the index, so they are not searched.
+ */
+export function searchKnowledgeText(connection: VaultConnection, index: KnowledgeIndex, query: string): { matches: KnowledgeTextMatch[]; skipped: number; limited: boolean } {
+  const needle = query.trim();
+  if (!plain(needle, 100) || needle.length < 2) throw new Error('Search text must be 2 to 100 printable characters.');
+  const lower = needle.toLowerCase();
+  const vault = realpathSync(validateConnection(connection).vault);
+  const matches: KnowledgeTextMatch[] = [];
+  let skipped = 0; let budget = 4194304; let limited = false;
+  for (const item of index.notes) {
+    if (matches.length >= SEARCH_RESULTS || budget <= 0) { limited = true; break; }
+    let text: string;
+    try {
+      const allowance = Math.min(65536, budget);
+      text = readCheckedFile(safeCanonical(vault, item.path), 'knowledge note', allowance);
+      budget -= allowance;
+      if (digest(text) !== item.sha256) { skipped += 1; continue; }
+    } catch { skipped += 1; continue; }
+    const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+    const at = body.toLowerCase().indexOf(lower);
+    const inTitle = item.title.toLowerCase().includes(lower);
+    if (at < 0 && !inTitle) continue;
+    const excerpt = at < 0 ? '' : body.slice(Math.max(0, at - 40), at + needle.length + 60).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+    matches.push({ note: item, excerpt });
+  }
+  return { matches, skipped, limited };
+}
 /** Re-read both endpoints and the exact declared edge before following a picker result. */
 export function resolveKnowledgeRelation(connection: VaultConnection, relation: KnowledgeRelation, cache?: KnowledgeIndexCache): string {
   const index = indexVault(connection, cache);
