@@ -30,6 +30,8 @@ excluded from the selected repository; their local records remain available via
 the CLI. Repository association is never inferred from an objective.
 
 Extension-launched task completion refreshes Runs and open read-only summaries.
+Task events are correlated by the extension-generated launch ID, so cloned
+execution wrappers do not leave a completed task displayed as running.
 The last task process outcome is shown separately from run readiness. A task
 ending without an exit status is unverified/cancelled, never successful.
 Configuration links show effective values from the policy loader, including
