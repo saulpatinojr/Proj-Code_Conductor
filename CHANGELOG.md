@@ -4,11 +4,17 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- State the result contract in the `harness-smoke` prompt, as a run already does. A
+  client that listed its tests or evidence as plain strings failed the smoke test and
+  could not be trusted, although it had done the work. What passes is unchanged.
 - Gate tagged releases on the committed APM package, lockfile, policy and projection audit.
 - Do not require `node_modules` for a Node project whose `package.json` declares no dependencies
   (the `node` gate profile). Any declared dependency, optional or peer dependency, bundled
   dependency or workspace keeps the requirement, and an unreadable or malformed `package.json`
   counts as declaring dependencies. The `pnpm`, `yarn` and `code-conductor` profiles are unchanged.
+- Clear the two open minimatch advisories (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4) by overriding `@vscode/vsce`'s minimatch to the patched root version.
+- Update `@agentclientprotocol/sdk` to 2.12.0 and `undici` to 8.13.1, with a regenerated lockfile.
+- Give the release-SBOM process test an explicit timeout so it no longer flakes on slow CI runners.
 
 ## 0.1.3 (2026-11-07)
 

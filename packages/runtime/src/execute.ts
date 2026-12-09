@@ -72,6 +72,18 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
   ].join('\n');
 }
 
+/**
+ * The workstation smoke test's prompt. It states the same result contract as a run: with
+ * only empty lists to copy, a client that reports what it did has to guess their shapes.
+ */
+export function smokePrompt(objective: string): string {
+  return [
+    objective,
+    ...RESULT_CONTRACT,
+    'Final line: CC_RESULT_JSON:{"status":"completed","changes":[],"tests":[],"evidence":[],"findings":[],"risks":[],"blockers":[],"recommendation":"ready"}',
+  ].join('\n');
+}
+
 /** The AgentResult fields an agent controls, with their allowed values, and one valid example. */
 const RESULT_CONTRACT = [
   'Result contract: status is one of completed, awaiting_external, blocked, failed, cancelled. recommendation is one of continue, review, changes_required, ready, human_required (a reviewer that approves says ready; a builder says review). changes, risks, blockers and notVerified are lists of strings. tests is a list of {"gate": string, "status": "passed"|"failed"|"skipped", "evidenceIds": [string], "summary"?: string}. evidence is a list of {"id": string, "kind": "repository"|"test"|"documentation"|"tool"|"human"|"agent_output"|"other", "source": string, "summary": string}. findings is a list of {"id": string, "severity": "info"|"low"|"medium"|"high"|"critical", "summary": string, "evidenceIds": [string], "blocking": boolean}. No other keys anywhere; ids are strings you choose (E-1, F-1). A finding is a defect in the change, with evidence, and blocking is true only when that defect must be fixed before merge; a check you could not run is not a finding, name it in notVerified.',
