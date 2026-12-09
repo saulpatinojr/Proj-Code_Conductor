@@ -27,6 +27,9 @@
   "overrides": {
     "@azure/identity": {
       "@azure/msal-node": "7.1.2"
+    },
+    "@vscode/vsce": {
+      "minimatch": "$minimatch"
     }
   },
   "devDependencies": {
