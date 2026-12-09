@@ -156,10 +156,12 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - #137/#138 capture additional Second Brain/sidebar requests. Cloud sync needs
   separate reviewed architecture and protected deployment gates; it is not
   activated by the local adapter.
-- #14 remains the Marketplace/release-engineering path. The v0.1.3 GitHub
-  release exists, but its Marketplace publish was denied for publisher
-  permission; recheck current owner/Entra authorization before any separately
-  approved publication action.
+- #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
+  the v0.1.3 release's checksums and build-provenance attestation verify, and its
+  release, attest and draft jobs passed. The Marketplace publish was denied because
+  the workflow's Entra application is not yet a Contributor of the `hybridcloudworks`
+  publisher (Step 5 of [Marketplace publishing](MARKETPLACE-PUBLISHING.md)); that and
+  removing two stray draft v0.1.3 releases are owner steps.
 
 ## Limits to retain
 
