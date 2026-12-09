@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 vi.mock('@code-conductor/core/processes', async (original) => ({ ...await original<typeof import('@code-conductor/core/processes')>(), resolveExecutable: vi.fn((name: string) => ({ path: `/tools/${name}` })), runIsolated: vi.fn() }));
 import { runIsolated } from '@code-conductor/core/processes';
 import { PREVIEW_PACKS, previewPacks } from '../../packages/apm-adapter/src/projection-preview.js';
+import { REVIEWED_PACK_PINS } from '../../packages/apm-adapter/src/pins.js';
 const run = vi.mocked(runIsolated);
 const roots: string[] = [];
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -19,11 +20,11 @@ beforeEach(() => {
   run.mockReset();
   run.mockImplementation(async (_binary, args, options) => {
     const tail = args.slice(args.indexOf('--') + 2);
-    if (tail[0] === '--version') return result('APM 0.33.0');
+    if (tail[0] === '--version') return result('Agent Package Manager (APM) CLI version 0.40.0 (bd170df)');
     if (tail[0] === 'install') {
       const stage = options.cwd; const path = '.codex/agents/test.toml'; const text = 'name = "test"';
       mkdirSync(join(stage, '.codex/agents'), { recursive: true }); writeFileSync(join(stage, path), text);
-      writeFileSync(join(stage, 'apm.lock.yaml'), stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [{ virtual_path: PREVIEW_PACKS[0], host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: '16f41836d65cbf79070ecdb2ef835c78c57b6ae6', deployed_files: [path], deployed_file_hashes: { [path]: 'sha256:' + sha(text) } }] }));
+      writeFileSync(join(stage, 'apm.lock.yaml'), stringify({ lockfile_version: '4', apm_version: '0.40.0', dependencies: [{ virtual_path: PREVIEW_PACKS[0], host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: REVIEWED_PACK_PINS[PREVIEW_PACKS[0]], deployed_files: [path], deployed_file_hashes: { [path]: 'sha256:' + sha(text) } }] }));
     }
     return result('native evidence');
   });
@@ -57,7 +58,7 @@ describe.skipIf(process.platform !== 'linux')('explicit native preview sandbox',
     expect(readdirSync(join(home, 'tmp'))).toEqual([]); expect(readdirSync(repository)).toEqual([]);
   });
   it.each([{ timedOut: true }, { truncated: true }, { status: null }])('refuses nominally successful but incomplete command outcomes %j', async (failure) => {
-    run.mockResolvedValue({ ...result('APM 0.33.0'), ...failure });
+    run.mockResolvedValue({ ...result('Agent Package Manager (APM) CLI version 0.40.0 (bd170df)'), ...failure });
     await expect(previewPacks(repository, [PREVIEW_PACKS[0]])).rejects.toThrow();
     expect(run).toHaveBeenCalledTimes(1); expect(readdirSync(join(home, 'tmp'))).toEqual([]);
   });

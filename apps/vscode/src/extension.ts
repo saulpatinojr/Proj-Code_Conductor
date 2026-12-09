@@ -16,7 +16,7 @@ import { nextActions, printable, type NextAction } from '@code-conductor/runtime
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
-import { isCatalogVersionId } from '@code-conductor/apm-adapter';
+import { isCatalogVersionId, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
 import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
@@ -889,10 +889,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.previewPacks', async () => {
     const r = root(); if (!r) return;
-    if (!vscode.workspace.isTrusted || vscode.env.remoteName || process.platform !== 'linux') { await vscode.window.showWarningMessage('Pack preview requires a trusted local Linux workspace, APM 0.33.0 and bubblewrap.'); return; }
+    if (!vscode.workspace.isTrusted || vscode.env.remoteName || process.platform !== 'linux') { await vscode.window.showWarningMessage(`Pack preview requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
     const selected = await vscode.window.showQuickPick([
-      { label: 'TypeScript distinguished engineer', pack: 'typescript-distinguished-engineer-pack', description: 'Reviewed mirror · 16f41836d65c · Codex projections' },
-      { label: 'GitHub expert engineer', pack: 'github-expert-engineer-pack', description: 'Reviewed mirror · 16f41836d65c · Codex projections' },
+      { label: 'TypeScript distinguished engineer', pack: 'typescript-distinguished-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)} · Codex projections` },
+      { label: 'GitHub expert engineer', pack: 'github-expert-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['github-expert-engineer-pack'].slice(0, 12)} · Codex projections` },
     ], { canPickMany: true, title: 'Preview public pack downloads; repository files stay unchanged', ignoreFocusOut: true });
     if (!selected?.length || !sameRepository(root(), r) || !vscode.workspace.isTrusted || vscode.env.remoteName) return;
     await runCli(context, r, ['apm-preview', '--repo', r, '--packs', selected.map((item) => item.pack).join(',')], 'Architect Code Coductor Pack Projection Preview');

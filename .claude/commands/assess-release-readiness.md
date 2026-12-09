@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Trace a release from commit to deployment and assess whether it is ready
   to promote
 ---

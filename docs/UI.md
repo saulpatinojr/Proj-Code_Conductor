@@ -111,7 +111,7 @@ shown as locked; absent or foreign/mismatched sources remain declared or mismatc
 Malformed, symlinked and oversized metadata produces a diagnostic.
 
 **Audit Packs** invokes the existing CLI audit only on request in a trusted
-workspace. It requires APM 0.33.0, resolves the executable from absolute PATH
+workspace. It requires APM 0.40.0, resolves the executable from absolute PATH
 entries only, and shows its bounded result in the task terminal. No APM process
 starts to populate the view. Audit status remains unknown in the static inventory;
 a lock or successful earlier terminal task never grants current integrity,

@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Audit a repository's GitHub security features and software supply-chain
   controls
 ---

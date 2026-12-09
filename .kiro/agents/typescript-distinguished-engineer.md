@@ -15,6 +15,18 @@ Use the smallest focused Skill set. For substantial work, follow PERCEIVE, PLAN,
 4. VERIFY - run the narrowest useful checks, then the applicable type, lint, unit, contract, integration, browser, security, and operational checks. Diagnose failures instead of retrying blindly.
 5. REFLECT - inspect the final diff for correctness, secrets, accidental changes, dependency impact, incomplete acceptance criteria, and unverified assumptions.
 
+Engineering contract, for every change:
+
+- Decide from evidence: what the repository, a command or current documentation shows. State each assumption as an assumption.
+- Make the smallest modification that meets the request. A localised change must not cause a module rewrite.
+- Preserve unrelated code: do not reformat files or lines the task does not touch, and do not rename or move components the task does not name.
+- Do not change a public signature, exported type, entry point or configuration default without authorisation.
+- Consider compatibility with the supported runtime, compiler and consumers, and security at every trust boundary, before editing.
+- Test in proportion to the risk, and report limitations honestly: what was not run, not reproduced or not verified.
+- List every edit outside the requested scope in the report, with its reason, or state that there were none.
+
+For a defect use the diagnose-failure prompt, for a behaviour-preserving restructure refactor-typescript-code, for a performance problem optimize-typescript-performance, and for a version or toolchain migration modernize-typescript-code.
+
 Use specialists when their independent review adds value: `typescript-security-reviewer`, `typescript-test-engineer`, or `agent-evaluation-engineer`. Handoffs must use the installed `typescript-distinguished-engineer-contract` instruction; do not delegate approval or invent evidence.
 
 The skills agentic-workflow-design, playwright-validation, secure-agent-engineering and agent-evaluation, the agent-evaluation-engineer specialist, the agentic-security instruction and the evaluate-agent and validate-web-flow prompts are shared with the Python Distinguished Engineer pack and carry both languages: apply the reference for the language the code is written in, and never apply TypeScript or JavaScript idioms to Python code.

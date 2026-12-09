@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Diagnose a GitHub Actions workflow that did not run, stayed queued, was
   skipped or failed
 ---

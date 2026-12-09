@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Assess organization and repository governance, or plan a ruleset, branch
   protection or settings change without applying it
 ---

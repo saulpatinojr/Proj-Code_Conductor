@@ -3,6 +3,7 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
+import { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS } from './pins.js';
 
 export interface PackRecord { reference: string; name: string; commit?: string; version?: string; state: 'declared' | 'locked' | 'mismatch' | 'unsupported'; projections: string[]; fileHashes?: Record<string, string> }
 export interface PackInventory { manifestSha256?: string; lockSha256?: string; apmVersion?: string; targets: string[]; packs: PackRecord[]; diagnostics: string[] }
@@ -29,7 +30,7 @@ export function packInventory(root: string): PackInventory {
     result.targets = strings(targets);
     if (result.targets.some((target) => !['copilot', 'claude', 'codex', 'kiro', 'antigravity', 'agent-skills'].includes(target))) throw new Error('Unsupported target.');
     result.apmVersion = typeof lock?.value.apm_version === 'string' && /^\d+\.\d+\.\d+$/.test(lock.value.apm_version) && lock.value.apm_version.length < 40 ? lock.value.apm_version : undefined;
-    if (lock && lock.value.lockfile_version !== '1') throw new Error('Unsupported lock format.');
+    if (lock && !SUPPORTED_LOCKFILE_VERSIONS.includes(String(lock.value.lockfile_version))) throw new Error('Unsupported lock format.');
     const dependencies = manifest?.value.dependencies;
     if (dependencies !== undefined && !object(dependencies)) throw new Error('Unsupported dependencies.');
     const declared = object(dependencies) ? dependencies.apm : undefined;
@@ -52,7 +53,7 @@ export function packInventory(root: string): PackInventory {
       result.packs.push({ reference, name: match[1]!, ...(commit ? { commit } : {}), ...(typeof entry?.version === 'string' ? { version: entry.version } : {}), state: !entry ? 'declared' : mirror && commit === match[2]!.toLowerCase() ? 'locked' : 'mismatch', projections, ...(object(hashes) ? { fileHashes: hashes as Record<string, string> } : {}) });
     }
     if (lock && !manifest) result.diagnostics.push('Lock exists without apm.yml. No pack association inferred.');
-    if (lock && result.apmVersion !== '0.33.0') result.diagnostics.push('Lock was not produced by the supported APM 0.33.0.');
+    if (lock && result.apmVersion !== SUPPORTED_APM_VERSION) result.diagnostics.push(`Lock was not produced by the supported APM ${SUPPORTED_APM_VERSION}.`);
     if (result.packs.some((item) => item.state === 'unsupported')) result.diagnostics.push('Only reviewed Agent Packs mirror references pinned to a full commit are supported by this view.');
   } catch { result.diagnostics.push('APM metadata could not be read safely. Check syntax, symlinks and the 1 MiB file limit.'); }
   return result;

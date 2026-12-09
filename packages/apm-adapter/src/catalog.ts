@@ -6,6 +6,7 @@ import { rcompare, valid } from 'semver';
 import { EnvHttpProxyAgent, request } from 'undici';
 import { parseDocument } from 'yaml';
 import { packInventory } from './pack-state.js';
+import { SUPPORTED_APM_VERSION, releaseApmCompatible } from './pins.js';
 
 export const CATALOG_MIRROR = 'hybridcloudworks/Proj-AgentPacks';
 export const CATALOG_SOURCE = 'saulpatinojr/Proj-Agent_Packs';
@@ -175,7 +176,7 @@ export async function fetchPackCatalog(installed: readonly InstalledCatalogVersi
       get('/tags?per_page=100&page=1', signal),
     ]);
     const manifest = content(manifestResponse, 'apm.yml');
-    if (content(toolingResponse, 'tooling/apm-version.txt').text.trim() !== '0.33.0') throw new CatalogError('Catalog tooling is incompatible with the supported APM 0.33.0. No package was installed.');
+    if (content(toolingResponse, 'tooling/apm-version.txt').text.trim() !== SUPPORTED_APM_VERSION) throw new CatalogError(`Catalog tooling is incompatible with the supported APM ${SUPPORTED_APM_VERSION}. No package was installed.`);
     const paths = catalogPaths(manifest.text);
     let tags: unknown = firstTags; let page = 1; let complete = true;
     const versions = new Map<string, CatalogVersion>();
@@ -213,7 +214,7 @@ async function resolveCatalogSelection(catalog: PackCatalog, id: string, options
   return withRequest(options, async (get, signal) => {
     const path = `${selected.path}/apm.yml`;
     const [manifestResponse, toolingResponse] = await Promise.all([get(`/contents/${path}?ref=${selected.commit}`, signal), get(`/contents/tooling/apm-version.txt?ref=${selected.commit}`, signal)]);
-    if (content(toolingResponse, 'tooling/apm-version.txt').text.trim() !== '0.33.0') throw invalid();
+    if (!releaseApmCompatible(content(toolingResponse, 'tooling/apm-version.txt').text)) throw invalid();
     const manifest = content(manifestResponse, path); const value = document(manifest.text);
     if (value.name !== selected.path.slice(0, -5) || value.version !== selected.version || typeof value.description !== 'string' || value.description.length > 4000 || !Array.isArray(value.targets) || !value.targets.length || value.targets.length > 50 || value.targets.some((target: unknown) => typeof target !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(target)) || new Set(value.targets).size !== value.targets.length) throw invalid();
     return { ...selected, name: value.name, description: value.description, declaredTargets: value.targets as string[], packageManifestSha256: manifest.sha256, packageManifestBlobSha: manifest.blob, catalogCommit: catalog.catalogCommit, catalogManifestSha256: catalog.manifestSha256, runtimeEligibility: 'unverified' };

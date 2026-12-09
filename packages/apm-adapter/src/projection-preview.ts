@@ -6,12 +6,12 @@ import { parseDocument, stringify } from 'yaml';
 import { conductorHome, conductorTempDirectory } from '@code-conductor/core/home';
 import { absolutePathEnvironment, resolveExecutable, runIsolated, type BoundedRunOutcome } from '@code-conductor/core/processes';
 import { readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
+import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, reportsSupportedApm, type ReviewedPack } from './pins.js';
 
-const PIN = '16f41836d65cbf79070ecdb2ef835c78c57b6ae6';
 /** Reviewed catalog, not an arbitrary URL or floating-ref input. */
-export const PREVIEW_PACKS = ['typescript-distinguished-engineer-pack', 'github-expert-engineer-pack'] as const;
-export type PreviewPack = typeof PREVIEW_PACKS[number];
-const reference = (name: string) => `hybridcloudworks/Proj-AgentPacks/${name}#${PIN}`;
+export const PREVIEW_PACKS = Object.keys(REVIEWED_PACK_PINS) as ReviewedPack[];
+export type PreviewPack = ReviewedPack;
+const reference = (name: PreviewPack) => `hybridcloudworks/Proj-AgentPacks/${name}#${REVIEWED_PACK_PINS[name]}`;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const LIMIT = 1024 * 1024;
 const TOTAL = 16 * LIMIT;
@@ -80,13 +80,13 @@ function lock(root: string, selected: readonly string[], budget: { bytes: number
   const result: Lock = { text, selected: new Map(), other: new Set() };
   if (!text) { if (required) throw new Error('APM did not produce a lock.'); return result; }
   const value = yaml(text);
-  if (value.lockfile_version !== '1' || value.apm_version !== '0.33.0' || !Array.isArray(value.dependencies) || value.dependencies.length > FILES) throw new Error('Unsupported APM lock.');
+  if (!SUPPORTED_LOCKFILE_VERSIONS.includes(String(value.lockfile_version)) || value.apm_version !== SUPPORTED_APM_VERSION || !Array.isArray(value.dependencies) || value.dependencies.length > FILES) throw new Error('Unsupported APM lock.');
   const seen = new Set<string>();
   for (const entry of value.dependencies) {
     if (!object(entry) || typeof entry.virtual_path !== 'string' || seen.has(entry.virtual_path)) throw new Error('Ambiguous APM lock.');
     seen.add(entry.virtual_path);
     const chosen = selected.includes(entry.virtual_path);
-    if (chosen && (entry.host !== 'github.com' || typeof entry.repo_url !== 'string' || entry.repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.materialization_repo_url !== 'string' || entry.materialization_repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.resolved_commit !== 'string' || !/^[a-f0-9]{40}$/.test(entry.resolved_commit) || (required && entry.resolved_commit !== PIN))) throw new Error('Unreviewed APM source.');
+    if (chosen && (entry.host !== 'github.com' || typeof entry.repo_url !== 'string' || entry.repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.materialization_repo_url !== 'string' || entry.materialization_repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.resolved_commit !== 'string' || !/^[a-f0-9]{40}$/.test(entry.resolved_commit) || (required && entry.resolved_commit !== REVIEWED_PACK_PINS[entry.virtual_path as PreviewPack]))) throw new Error('Unreviewed APM source.');
     hashes(entry.deployed_file_hashes, chosen ? result.selected : result.other, required);
     if (chosen) {
       if (!Array.isArray(entry.deployed_files) || entry.deployed_files.length > FILES || entry.deployed_files.some((path: unknown) => typeof path !== 'string')) throw new Error('Unsupported recorded projections.');
@@ -183,7 +183,7 @@ function previewFailure(phase: 'version' | 'install' | 'audit', result: BoundedR
   const diagnostic = has('namespace', 'operation not permitted', 'bwrap:') ? 'Linux sandbox/namespace setup failed; check bubblewrap and host policy.'
     : has('proxy', 'certificate', 'tls', 'ssl', 'resolve host', 'network', 'connection') ? 'Native network/TLS/proxy operation failed; check configured connectivity and certificate trust.'
       : has('permission denied', 'no such file', 'not found') ? 'Native executable/path access failed; check absolute PATH and binaries outside the hidden home.'
-        : phase === 'version' ? 'Native version check did not establish APM 0.33.0.' : 'Native command failed; inspect package/policy compatibility with APM 0.33.0.';
+        : phase === 'version' ? `Native version check did not establish APM ${SUPPORTED_APM_VERSION}.` : `Native command failed; inspect package/policy compatibility with APM ${SUPPORTED_APM_VERSION}.`;
   return new Error(`APM preview ${phase} failed (exit ${result.status ?? 'unknown'}${result.timedOut ? ', timeout' : ''}${result.truncated ? ', output limit' : ''}). ${diagnostic} Native output SHA-256: ${result.sha256}. No repository files were changed.`);
 }
 function inside(root: string, path: string): boolean {
@@ -204,7 +204,7 @@ export async function previewPacks(repository: string, selected: readonly Previe
   const root = canonicalRoot(repository);
   if (!selected.length || selected.length > PREVIEW_PACKS.length || new Set(selected).size !== selected.length || selected.some((pack) => !PREVIEW_PACKS.includes(pack))) throw new Error('Select reviewed packs from the fixed catalog.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
-  if (!apm || !bwrap) throw new Error('Preview requires APM 0.33.0 and bubblewrap on absolute PATH entries.');
+  if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
   // Comparison re-reads it after native work, so this is never a freshness claim.
   lock(root, selected, { bytes: TOTAL }, false);
@@ -222,7 +222,7 @@ export async function previewPacks(repository: string, selected: readonly Previe
     const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', stage, '--', apm];
     const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: stage, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
     const version = await execute(['--version'], 5000);
-    if (!succeeded(version) || !/(?:^|\s)0\.33\.0(?:\s|$)/.test(version.stdout.trim())) throw previewFailure('version', version);
+    if (!succeeded(version) || !reportsSupportedApm(version.stdout)) throw previewFailure('version', version);
     const install = await execute(['install', '--only', 'apm', '--no-trust-bin', '--target', 'codex'], 600000);
     if (!succeeded(install)) throw previewFailure('install', install);
     const audit = await execute(['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], 120000);

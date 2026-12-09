@@ -1,7 +1,8 @@
 # Optional APM workflows
 
 APM remains optional. Basic handoffs require no package install. The supported
-version is 0.33.0, coordinated with Agent Packs (ADR 0015 / D-077).
+version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named once in
+`packages/apm-adapter/src/pins.ts`.
 
 ## Available cockpit actions
 
@@ -15,7 +16,7 @@ version is 0.33.0, coordinated with Agent Packs (ADR 0015 / D-077).
   the terminal. This command installs nothing and grants no runtime authority.
 - **Preview Pack Projections:** select one or both reviewed public TypeScript/
   GitHub engineer packs and compare staged Codex projections. Requires trusted
-  local Linux, APM 0.33.0 and bubblewrap. Downloads occur only on request; the
+  local Linux, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
   selected repository remains unchanged. Available without existing APM metadata
   through the command palette.
 
