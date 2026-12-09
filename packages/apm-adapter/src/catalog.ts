@@ -104,6 +104,16 @@ function catalogPaths(text: string): Set<string> {
   return paths;
 }
 
+/**
+ * Discard an unread or partly read response body without leaving an unhandled stream error.
+ * undici's BodyReadable turns `destroy()` without an error into a RequestAbortedError when the body has
+ * not ended, and emits it as 'error' (deferred to setImmediate if never read); with no listener that
+ * crashes the process instead of letting the caller's CatalogError reach the user.
+ */
+function discard(body: NodeJS.ReadableStream & { destroy(error?: Error): unknown }): void {
+  body.on('error', () => undefined);
+  body.destroy();
+}
 function publicTransport(): { request: CatalogRequest; close(): Promise<void> } {
   // Standard client honors inherited proxy/no-proxy and TLS trust; never disable TLS
   // or collect native-client credentials for this public metadata operation.
@@ -117,14 +127,14 @@ function publicTransport(): { request: CatalogRequest; close(): Promise<void> } 
         // request() has no redirect interceptor; any non-200 response is rejected below.
         const response = await request(API + path, { dispatcher, signal, method: 'GET', headersTimeout: 15000, bodyTimeout: 15000, headers: { accept: 'application/vnd.github+json', 'user-agent': 'Code-Conductor/0.1.3', 'x-github-api-version': '2022-11-28' } });
         if (response.statusCode !== 200) {
-          response.body.destroy();
+          discard(response.body);
           if (response.statusCode === 403 || response.statusCode === 429) throw new CatalogError('Catalog access is limited or unavailable. Retry later; no package was installed.');
           throw new CatalogError('Canonical catalog could not be fetched. No package was installed.');
         }
         let size = 0; const chunks: Buffer[] = [];
         for await (const chunk of response.body) {
           size += chunk.length;
-          if (size > MAX_BYTES) { response.body.destroy(); throw invalid(); }
+          if (size > MAX_BYTES) { discard(response.body); throw invalid(); }
           chunks.push(Buffer.from(chunk));
         }
         return JSON.parse(utf8.decode(Buffer.concat(chunks))) as unknown;
