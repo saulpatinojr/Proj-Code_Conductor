@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  trusted: true, remoteName: undefined as string | undefined, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[],
+  trusted: true, remoteName: undefined as string | undefined, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -34,7 +34,8 @@ vi.mock('vscode', async () => {
     window: {
       createStatusBarItem: () => ({ show() {}, dispose() {} }),
       registerTreeDataProvider: (id: string, tree: any) => { host.trees.set(id, tree); return disposable(); },
-      showOpenDialog: async () => host.dialogs.shift(),
+      showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
+      showInputBox: async () => { host.prompts += 1; return undefined; },
       showQuickPick: async (items: any[]) => { const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
       showTextDocument: async () => {},
       showErrorMessage: vi.fn(), showWarningMessage: vi.fn(), showInformationMessage: vi.fn(),
@@ -65,7 +66,7 @@ afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
-  host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.opened = []; host.tasks = [];
+  host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -376,5 +377,33 @@ describe('extension task, evidence and knowledge events', () => {
     expect(rows().find((row: any) => row.contextValue === 'run').label).toBe('Test execution overview');
     await vi.advanceTimersByTimeAsync(151);
     expect(rows().find((row: any) => row.contextValue === 'run').label).toBe('Updated objective');
+  });
+  it('gives every row in every view a registered, working command or an explanation', async () => {
+    await setup(true);
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const vscode = await import('vscode');
+    const contributed = new Set((JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.commands as Array<{ command: string }>).map((item) => item.command));
+    const walk = (nodes: any[], path: string[]): Array<{ node: any; path: string }> => nodes.flatMap((node) => [{ node, path: [...path, node.label].join(' › ') }, ...walk(node.children ?? [], [...path, node.label])]);
+    const all = ['codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node), [id]));
+    expect(all.length).toBeGreaterThan(10);
+    expect(all.some(({ node }) => node.contextValue === 'run')).toBe(true);
+    expect(all.filter(({ node }) => node.command).length).toBeGreaterThan(5);
+    const silent: string[] = [];
+    for (const { node, path } of all) {
+      if (!node.command) {
+        if (!node.children?.length && !node.tooltip && !node.description) silent.push(`${path}: no command and no explanation`);
+        continue;
+      }
+      if (!host.commands.has(node.command.command)) { silent.push(`${path}: ${node.command.command} is not registered`); continue; }
+      if (node.command.command.startsWith('codeConductor.') && !contributed.has(node.command.command)) silent.push(`${path}: ${node.command.command} is not contributed`);
+      const before = { opened: host.opened.length, tasks: host.tasks.length, prompts: host.prompts };
+      const messages = () => [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].reduce((sum, fn: any) => sum + fn.mock.calls.length, 0);
+      const before2 = messages();
+      let quickPicks = 0; host.picks = [(items: any[]) => { quickPicks += 1; void items; return undefined; }];
+      try { await host.commands.get(node.command.command)!(...(node.command.arguments ?? [])); } catch (error) { silent.push(`${path}: ${node.command.command} threw ${String(error)}`); continue; }
+      const visible = host.opened.length > before.opened || host.tasks.length > before.tasks || messages() > before2 || quickPicks > 0 || host.prompts > before.prompts;
+      if (!visible) silent.push(`${path}: ${node.command.command} produced no visible result`);
+    }
+    expect(silent).toEqual([]);
   });
 });

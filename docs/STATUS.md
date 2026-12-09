@@ -140,8 +140,11 @@ baseline, application and runtime consumption as pending/unknown. It does not
 implement the accepted pack controls or activate the blueprint; #140/#142 remain
 open. See [APM workflows](APM-WORKFLOWS.md).
 
-- [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): remaining
-  cockpit action/state coverage and real installed-VSIX interaction/host evidence.
+- [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): a row contract
+  test (`tests/vscode/extension-events.test.ts`) now walks every row of the three views and
+  requires each command to be registered, contributed and to produce a visible result, and
+  each inert leaf to explain itself. Remaining: real installed-VSIX interaction and host
+  evidence (Windows plus one other host).
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
