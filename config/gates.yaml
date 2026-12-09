@@ -6,7 +6,10 @@ default_timeout_ms: 600000
 # are detected from repository markers unless `selection: explicit`; a person can also
 # choose profiles for a run (`ccon run --gate-profiles a,b`). Every gate declares its
 # prerequisites: a missing tool or uninstalled dependencies is a blocking failure with
-# nothing executed, never a skipped success. Code Conductor never installs dependencies
+# nothing executed, never a skipped success. `requires.dependency_paths` names paths that
+# are required only when the project's package.json declares dependencies of any kind
+# (including workspaces); a project that declares none has nothing to install, and an
+# unreadable or malformed package.json counts as declaring them. Code Conductor never installs dependencies
 # or runs install scripts on its own. No profile may change infrastructure: Terraform and
 # OpenTofu gates may only use fmt, validate, plan (without -out) or version; shells,
 # command wrappers and auto-approve flags are rejected by policy validation.
@@ -45,7 +48,7 @@ profiles:
         command: npm
         args: [test]
         blocking: true
-        requires: { paths: [node_modules] }
+        requires: { dependency_paths: [node_modules] }
         remediation: Install dependencies yourself (for example `npm ci`); install scripts are repository code.
 
   pnpm:

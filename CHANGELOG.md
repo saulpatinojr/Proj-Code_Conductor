@@ -5,6 +5,10 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 ## Unreleased
 
 - Gate tagged releases on the committed APM package, lockfile, policy and projection audit.
+- Do not require `node_modules` for a Node project whose `package.json` declares no dependencies
+  (the `node` gate profile). Any declared dependency, optional or peer dependency, bundled
+  dependency or workspace keeps the requirement, and an unreadable or malformed `package.json`
+  counts as declaring dependencies. The `pnpm`, `yarn` and `code-conductor` profiles are unchanged.
 
 ## 0.1.3 (2026-11-07)
 

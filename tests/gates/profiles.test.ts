@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { blockingGateFailure, commandOnPath, detectGateProfiles, executeGatePlan, forbiddenGateReason, loadGateConfig, planGates, resolveExecutable, type PlannedGate } from '../../packages/gates/src/index.js';
+import { blockingGateFailure, commandOnPath, declaresDependencies, detectGateProfiles, executeGatePlan, forbiddenGateReason, loadGateConfig, planGates, resolveExecutable, type PlannedGate } from '../../packages/gates/src/index.js';
 import { validateGateCatalog } from '../../packages/policy/src/index.js';
 import { isRunning } from '../process-state.js';
 
@@ -32,7 +32,7 @@ describe('declarative gate profiles', () => {
   });
 
   it('reports unmet prerequisites as blocking failures without executing anything', async () => {
-    const root = workspace({ 'package.json': '{"scripts":{"test":"node --test"}}' });
+    const root = workspace({ 'package.json': '{"scripts":{"test":"node --test"},"devDependencies":{"vitest":"1.0.0"}}' });
     const plan = planGates(root);
     expect(plan[0]?.missing).toEqual(['node_modules not present']);
     let calls = 0;
@@ -41,6 +41,62 @@ describe('declarative gate profiles', () => {
     expect(result).toMatchObject({ blocking: true, result: { gate: 'npm-test', status: 'failed' } });
     expect(result?.result.summary).toContain('Code Conductor does not install prerequisites');
     expect(result?.result.summary).toContain('install scripts are repository code');
+  });
+
+  describe('the node profile and a project that declares no dependencies', () => {
+    const nodeTest = (manifest: string, extra: Record<string, string> = {}) => workspace({ 'package.json': manifest, ...extra });
+    const missing = (root: string) => planGates(root)[0]?.missing.filter((item) => !item.startsWith('command')) ?? ['no gate planned'];
+
+    it.each([
+      ['no dependency fields', '{"scripts":{"test":"node --test"}}'],
+      ['empty dependency objects', '{"dependencies":{},"devDependencies":{},"optionalDependencies":{},"peerDependencies":{}}'],
+      ['an empty workspaces list', '{"workspaces":[]}'],
+      ['bundleDependencies false', '{"bundleDependencies":false}'],
+    ])('does not require node_modules when package.json has %s', (_, manifest) => {
+      const root = nodeTest(manifest);
+      expect(detectGateProfiles(root)).toEqual(['node']);
+      expect(missing(root)).toEqual([]);
+    });
+
+    it.each([
+      ['dependencies', '{"dependencies":{"left-pad":"1.3.0"}}'],
+      ['devDependencies', '{"devDependencies":{"vitest":"1.0.0"}}'],
+      ['optionalDependencies', '{"optionalDependencies":{"fsevents":"2.3.3"}}'],
+      ['peerDependencies', '{"peerDependencies":{"react":"18.0.0"}}'],
+      ['bundleDependencies', '{"bundleDependencies":["left-pad"]}'],
+      ['bundledDependencies', '{"bundledDependencies":["left-pad"]}'],
+      ['bundleDependencies true', '{"bundleDependencies":true}'],
+      ['a workspaces list', '{"workspaces":["packages/*"]}'],
+      ['a workspaces object', '{"workspaces":{"packages":["packages/*"]}}'],
+    ])('still requires node_modules when package.json declares %s', (_, manifest) => {
+      expect(missing(nodeTest(manifest))).toEqual(['node_modules not present']);
+    });
+
+    it('fails closed: an unreadable, malformed or oddly shaped package.json keeps the requirement', () => {
+      for (const manifest of ['', '{', 'null', '[]', '"text"', '{"dependencies":"left-pad"}', '{"workspaces":"packages/*"}']) {
+        expect(declaresDependencies(nodeTest(manifest)), JSON.stringify(manifest)).toBe(true);
+      }
+      expect(declaresDependencies(workspace({}))).toBe(true);
+      // More than the 1 MiB read bound.
+      expect(declaresDependencies(nodeTest(`{"scripts":{"test":"${'x'.repeat(1_100_000)}"}}`))).toBe(true);
+    });
+
+    it('is satisfied by an existing node_modules when dependencies are declared', () => {
+      expect(missing(nodeTest('{"dependencies":{"left-pad":"1.3.0"}}', { 'node_modules/.gitkeep': '' }))).toEqual([]);
+    });
+
+    it('leaves the pnpm and yarn profiles requiring their installation whatever package.json says', () => {
+      expect(missing(workspace({ 'package.json': '{}', 'pnpm-lock.yaml': '' }))).toEqual(['node_modules not present']);
+      expect(missing(workspace({ 'package.json': '{}', 'yarn.lock': '' }))).toEqual(['none of node_modules, .pnp.cjs present']);
+    });
+
+    it('runs the gate for a dependency-free project instead of reporting a failed prerequisite', async () => {
+      const root = nodeTest('{"scripts":{"test":"node --test"}}');
+      const calls: string[] = [];
+      const [result] = await executeGatePlan(root, planGates(root), (_cwd, command) => { calls.push(command); return { status: 0, stdout: 'ok', stderr: '' }; });
+      expect(calls).toEqual(['npm']);
+      expect(result).toMatchObject({ result: { gate: 'npm-test', status: 'passed' } });
+    });
   });
 
   it('accepts any one of several prerequisite paths (Yarn Plug n Play)', () => {
@@ -224,6 +280,7 @@ describe('declarative gate profiles', () => {
     for (const [profile, path] of [
       [{ detect: { all_files: 'package.json' } }, 'profiles.x.detect.all_files'],
       [{ gates: [{ ...gate, requires: { paths: 'node_modules' } }] }, 'profiles.x.gates.0.requires.paths'],
+      [{ gates: [{ ...gate, requires: { dependency_paths: 'node_modules' } }] }, 'profiles.x.gates.0.requires.dependency_paths'],
       [{ gates: [{ ...gate, blocking: 'false' }] }, 'profiles.x.gates.0.blocking'],
       [{ gates: [{ ...gate, timeout_ms: '30s' }] }, 'profiles.x.gates.0.timeout_ms'],
       [{ gates: [{ ...gate, timeout_ms: 0 }] }, 'profiles.x.gates.0.timeout_ms'],

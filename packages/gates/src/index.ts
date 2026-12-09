@@ -15,7 +15,7 @@ export interface GateDefinition {
   blocking?: boolean;
   timeout_ms?: number;
   /** Checked before anything runs. Code Conductor never installs a missing prerequisite. */
-  requires?: { commands?: string[]; paths?: string[]; any_paths?: string[] };
+  requires?: { commands?: string[]; paths?: string[]; any_paths?: string[]; dependency_paths?: string[] };
   /** Remediation shown when a prerequisite is missing. */
   remediation?: string;
   /** What running this gate can do beyond reading the repository, shown in its approval. */
@@ -228,6 +228,27 @@ export interface PlannedGate {
   prefixArgs?: string[];
 }
 
+/** package.json fields that can ask for something to be installed. */
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'workspaces'];
+
+/**
+ * Whether the project's package.json declares anything to install. Fails closed: a missing,
+ * unreadable, oversized or malformed file, or a value of an unexpected kind, counts as
+ * declaring dependencies, so the prerequisite stays in force. Only an object whose
+ * dependency fields are all absent, empty or false is dependency-free.
+ */
+export function declaresDependencies(root: string): boolean {
+  try {
+    const manifest: unknown = JSON.parse(readBoundedFile(join(root, 'package.json'), 1048576).toString('utf8'));
+    if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return true;
+    const fields = manifest as Record<string, unknown>;
+    const empty = (value: unknown): boolean => value === undefined || value === null || value === false
+      || (Array.isArray(value) && value.length === 0)
+      || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
+    return DEPENDENCY_FIELDS.some((field) => !empty(fields[field]));
+  } catch { return true; }
+}
+
 function missingPrerequisites(root: string, gate: GateDefinition): string[] {
   const missing: string[] = [];
   for (const command of new Set([gate.command, ...(gate.requires?.commands ?? [])])) {
@@ -235,6 +256,9 @@ function missingPrerequisites(root: string, gate: GateDefinition): string[] {
     if (!resolved.path) missing.push(resolved.problem ?? `command \`${command}\` not found on PATH`);
   }
   for (const path of gate.requires?.paths ?? []) if (!existsSync(join(root, path))) missing.push(`${path} not present`);
+  // Paths that only a project with dependencies has: a project that declares none has nothing to install.
+  const dependencyPaths = gate.requires?.dependency_paths ?? [];
+  if (dependencyPaths.length && declaresDependencies(root)) for (const path of dependencyPaths) if (!existsSync(join(root, path))) missing.push(`${path} not present`);
   const any = gate.requires?.any_paths ?? [];
   if (any.length && !any.some((path) => existsSync(join(root, path)))) missing.push(`none of ${any.join(', ')} present`);
   return missing;

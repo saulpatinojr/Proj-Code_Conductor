@@ -15,7 +15,7 @@ they run only after a pre-action approval of the exact command plan
 | Profile | Selected when | Gates | Prerequisites |
 |---|---|---|---|
 | `code-conductor` | this source repository (exact package name + CLI source) | typecheck, unit tests, strict repository policy | `npm`, `node_modules`, built CLI |
-| `node` | `package.json` (and no more specific profile) | `npm test` | `npm`, `node_modules` |
+| `node` | `package.json` (and no more specific profile) | `npm test` | `npm`; `node_modules` when `package.json` declares dependencies |
 | `pnpm` | `pnpm-lock.yaml` (replaces `node`) | `pnpm test` | `pnpm`, `node_modules` |
 | `yarn` | `yarn.lock` (replaces `node`) | `yarn test` | `yarn`, `node_modules` or `.pnp.cjs` |
 | `terraform` | any `*.tf` | `terraform fmt -check -recursive`, `terraform validate` | `terraform`; `.terraform` for validate |
@@ -38,6 +38,13 @@ dependencies make the gate a **blocking failure without executing anything**, ad
 gates included. The evidence names what is missing and what you can do. Architect Code Coductor
 never runs `npm ci`, `terraform init` or any other installer for you: install scripts and
 provider plugins are repository-chosen code and network fetches that you decide to run.
+
+The `node` profile requires `node_modules` only when `package.json` declares something to
+install: `dependencies`, `devDependencies`, `optionalDependencies`, `peerDependencies`,
+`bundleDependencies` or `workspaces`, any of them non-empty. A project that declares none has
+nothing uninstalled, so `npm test` runs. A missing, unreadable, oversized or malformed
+`package.json` counts as declaring dependencies, so the prerequisite stays. The `pnpm`,
+`yarn` and `code-conductor` profiles are unchanged.
 A gate with unmet prerequisites is listed in the approval summary but is not part of
 what runs.
 
