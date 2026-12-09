@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Plan or assess a GitHub migration, backup, restore or disaster-recovery
   exercise
 ---

@@ -19,8 +19,8 @@ function fixture() {
   const values = new Map<string, unknown>([
     ['/git/ref/heads/main', { object: { type: 'commit', sha: head } }],
     [`/contents/apm.yml?ref=${head}`, file('apm.yml', stringify({ dependencies: { apm: [`${CATALOG_MIRROR}/${typescript}#${typescript.slice(0, -5)}-v1.4.0`, `${CATALOG_MIRROR}/${github}#${github.slice(0, -5)}-v1.2.0`] } }))],
-    [`/contents/tooling/apm-version.txt?ref=${head}`, file('tooling/apm-version.txt', '0.33.0\n')],
-    [`/contents/tooling/apm-version.txt?ref=${current}`, file('tooling/apm-version.txt', '0.33.0\n')],
+    [`/contents/tooling/apm-version.txt?ref=${head}`, file('tooling/apm-version.txt', '0.40.0\n')],
+    [`/contents/tooling/apm-version.txt?ref=${current}`, file('tooling/apm-version.txt', '0.40.0\n')],
     [`/contents/tooling/apm-version.txt?ref=${old}`, file('tooling/apm-version.txt', '0.33.0\n')],
     ['/tags?per_page=100&page=1', [tag(typescript, '1.4.0'), tag(typescript, '1.3.0', old), tag(github, '1.2.0')]],
     ...[[typescript, '1.4.0', current], [typescript, '1.3.0', old], [github, '1.2.0', current]].map(([path, version, commit]) => [`/contents/${path}/apm.yml?ref=${commit}`, file(`${path}/apm.yml`, stringify({ name: path!.slice(0, -5), version, description: 'Source-declared specialization', targets: ['codex', 'claude', 'gemini'] }))] as [string, unknown]),
@@ -74,6 +74,12 @@ describe('on-demand canonical pack/version discovery', () => {
     await expect(fetchCatalogSelections([both[0]!, catalogVersionId(identity(typescript, '1.3.0', old))], { request })).rejects.toThrow(/one discovered version/);
     await expect(fetchCatalogSelections([both[0]!, both[0]!], { request })).rejects.toThrow();
   });
+  it('keeps a release cut under an older APM pin selectable once the catalog moves to the supported APM', async () => {
+    // `old` records tooling/apm-version.txt 0.33.0 while the catalog head records the supported version.
+    const { request } = fixture();
+    const [selection] = (await fetchCatalogSelections([catalogVersionId(identity(typescript, '1.3.0', old))], { request })).selections;
+    expect(selection).toMatchObject({ path: typescript, version: '1.3.0', commit: old, runtimeEligibility: 'unverified' });
+  });
   it('does not accept arbitrary/missing selections as canonical catalog membership', async () => {
     const { request } = fixture();
     await expect(fetchCatalogSelections([catalogVersionId(identity('unlisted-pack'))], { request })).rejects.toThrow();
@@ -82,7 +88,7 @@ describe('on-demand canonical pack/version discovery', () => {
   });
   it.each(['name', 'version', 'targets', 'tooling'])('refuses selected %s metadata mismatches without installing or inventing compatibility', async (field) => {
     const { request, values } = fixture();
-    if (field === 'tooling') values.set(`/contents/tooling/apm-version.txt?ref=${current}`, file('tooling/apm-version.txt', '0.35.0\n'));
+    if (field === 'tooling') values.set(`/contents/tooling/apm-version.txt?ref=${current}`, file('tooling/apm-version.txt', '0.41.0\n'));
     else values.set(`/contents/${typescript}/apm.yml?ref=${current}`, file(`${typescript}/apm.yml`, stringify({ name: field === 'name' ? 'another-pack' : typescript.slice(0, -5), version: field === 'version' ? '9.0.0' : '1.4.0', description: 'Test', targets: field === 'targets' ? ['command:evil'] : ['codex'] })));
     await expect(fetchCatalogSelections([catalogVersionId(identity())], { request })).rejects.toThrow(/unsupported or inconsistent/);
   });
@@ -130,7 +136,7 @@ describe('local presence filtering is not an audit', () => {
     const directory = '.agents/skills/example'; const skill = directory + '/SKILL.md';
     mkdirSync(join(root, directory), { recursive: true }); writeFileSync(join(root, skill), 'Skill');
     writeFileSync(join(root, 'apm.yml'), stringify({ targets: ['codex'], dependencies: { apm: [`${CATALOG_MIRROR}/${typescript}#${current}`] } }));
-    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [directory, skill], deployed_file_hashes: { [skill]: 'sha256:' + 'f'.repeat(64) } }] }));
+    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '4', apm_version: '0.40.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [directory, skill], deployed_file_hashes: { [skill]: 'sha256:' + 'f'.repeat(64) } }] }));
     expect(locallyPresentCatalogVersions(root).versions).toEqual([identity()]);
     rmSync(join(root, skill));
     expect(locallyPresentCatalogVersions(root).versions).toEqual([]);
@@ -142,7 +148,7 @@ describe('local presence filtering is not an audit', () => {
     const first = '.codex/agents/first.toml'; const missing = '.codex/agents/missing.toml';
     mkdirSync(join(root, '.codex/agents'), { recursive: true }); writeFileSync(join(root, first), 'Present');
     writeFileSync(join(root, 'apm.yml'), stringify({ targets: ['codex'], dependencies: { apm: [`${CATALOG_MIRROR}/${typescript}#${current}`] } }));
-    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [first, missing], deployed_file_hashes: { [first]: 'sha256:' + 'f'.repeat(64) } }] }));
+    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '4', apm_version: '0.40.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [first, missing], deployed_file_hashes: { [first]: 'sha256:' + 'f'.repeat(64) } }] }));
     expect(locallyPresentCatalogVersions(root).versions).toEqual([]);
     writeFileSync(join(root, missing), 'Also present');
     expect(locallyPresentCatalogVersions(root).versions).toEqual([identity()]);
@@ -151,7 +157,7 @@ describe('local presence filtering is not an audit', () => {
     const root = mkdtempSync(join(tmpdir(), 'cc-catalog-')); roots.push(root);
     const path = '.codex/agents/typescript.toml'; mkdirSync(join(root, '.codex/agents'), { recursive: true });
     writeFileSync(join(root, 'apm.yml'), stringify({ targets: ['codex'], dependencies: { apm: [`${CATALOG_MIRROR}/${typescript}#${current}`] } }));
-    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [path], deployed_file_hashes: { [path]: 'sha256:' + 'f'.repeat(64) } }] }));
+    writeFileSync(join(root, 'apm.lock.yaml'), stringify({ lockfile_version: '4', apm_version: '0.40.0', dependencies: [{ host: 'github.com', repo_url: CATALOG_MIRROR, materialization_repo_url: CATALOG_MIRROR, virtual_path: typescript, resolved_commit: current, version: '1.4.0', deployed_files: [path], deployed_file_hashes: { [path]: 'sha256:' + 'f'.repeat(64) } }] }));
     expect(locallyPresentCatalogVersions(root).versions).toEqual([]);
     // Presence deliberately does not assert the file matches a hash or passed an audit.
     writeFileSync(join(root, path), 'Human-edited installed instructions');

@@ -41,7 +41,7 @@ The repository foundation is implemented rather than architecture-only:
 - TypeScript workspace and structured contracts exist;
 - task state/risk/policy planning and runtime execution foundations exist;
 - bounded retry, schema-validated structured result parsing, private run/evidence persistence, deterministic gates, and worktree handling exist;
-- APM 0.33.0 is pinned (the version Agent Packs pins, D-077), the lockfile and materialized projections are committed, and APM audit passes;
+- APM 0.40.0 is pinned (the version Agent Packs pins, D-077), the lockfile and materialized projections are committed, and APM audit passes;
 - `package-lock.json` is committed and CI uses reproducible installs;
 - Vitest 5 is installed and the npm dependency graph is audit-clean;
 - initial Codex, Claude, Kiro, Antigravity, GitHub, APM, MCP, and workstation adapter boundaries exist;
