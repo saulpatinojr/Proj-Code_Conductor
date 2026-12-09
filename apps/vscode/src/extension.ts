@@ -55,7 +55,7 @@ const STARTUP_FINGERPRINT_KEY = 'codeConductor.startupFingerprint';
 const STARTUP_MODE_KEY = 'codeConductor.startupMode';
 const STARTUP_DISCOVERY_KEY = 'codeConductor.startupDiscovery';
 const RUN_SCHEME = 'code-conductor-run';
-let taskLifecycle: TaskLifecycle<vscode.TaskExecution> | undefined;
+let taskLifecycle: TaskLifecycle | undefined;
 const taskOutcomes = new Map<string, string>();
 const launchedTasks = new Map<string, string>();
 
@@ -720,10 +720,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (typeof launchId !== 'string') return;
       const taskRoot = launchedTasks.get(launchId);
       launchedTasks.delete(launchId);
-      if (taskRoot) taskLifecycle?.start(event.execution, taskRoot);
+      if (taskRoot) taskLifecycle?.start(launchId, taskRoot);
     }),
-    vscode.tasks.onDidEndTaskProcess((event) => taskLifecycle?.end(event.execution, event.exitCode)),
-    vscode.tasks.onDidEndTask((event) => taskLifecycle?.end(event.execution, undefined)),
+    vscode.tasks.onDidEndTaskProcess((event) => {
+      const launchId: unknown = event.execution.task.definition.launchId;
+      if (typeof launchId === 'string') taskLifecycle?.end(launchId, event.exitCode);
+    }),
+    vscode.tasks.onDidEndTask((event) => {
+      const launchId: unknown = event.execution.task.definition.launchId;
+      if (typeof launchId === 'string') taskLifecycle?.end(launchId, undefined);
+    }),
     { dispose: () => { taskLifecycle = undefined; } },
   );
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.refresh', async () => {

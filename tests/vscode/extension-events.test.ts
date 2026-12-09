@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  trusted: true, remoteName: undefined as string | undefined, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
+  trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -50,9 +50,10 @@ vi.mock('vscode', async () => {
         host.tasks.push(task);
         // VS Code may clone the Task over RPC. Events can arrive before this promise resolves.
         const execution = { task: { definition: { ...task.definition } } };
-        host.listeners.get('start')!({ execution });
-        host.listeners.get('processEnd')!({ execution, exitCode: 0 });
-        host.listeners.get('end')!({ execution });
+        const eventExecution = () => host.cloneTaskExecutions ? { task: { definition: { ...task.definition } } } : execution;
+        host.listeners.get('start')!({ execution: eventExecution() });
+        host.listeners.get('processEnd')!({ execution: eventExecution(), exitCode: 0 });
+        host.listeners.get('end')!({ execution: eventExecution() });
         return execution;
       },
     },
@@ -67,6 +68,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
+  host.cloneTaskExecutions = false;
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -323,6 +325,12 @@ describe('extension task, evidence and knowledge events', () => {
   });
   it('retains completion when start/end precede task scheduling resolution', async () => {
     await setup(false);
+    await host.commands.get('codeConductor.doctor')!();
+    expect(rows().find((row: any) => row.label === 'Last task: succeeded')).toBeDefined();
+  });
+  it('retains task outcome when VS Code delivers cloned execution wrappers across events', async () => {
+    await setup(false);
+    host.cloneTaskExecutions = true;
     await host.commands.get('codeConductor.doctor')!();
     expect(rows().find((row: any) => row.label === 'Last task: succeeded')).toBeDefined();
   });
