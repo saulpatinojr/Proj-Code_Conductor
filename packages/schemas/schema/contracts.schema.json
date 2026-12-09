@@ -279,7 +279,7 @@
         "blocking": { "type": "boolean" }, "timeout_ms": { "$ref": "#/$defs/TimeoutMs" },
         "requires": {
           "type": "object", "additionalProperties": false,
-          "properties": { "commands": { "$ref": "#/$defs/NonEmptyStrings" }, "paths": { "$ref": "#/$defs/NonEmptyStrings" }, "any_paths": { "$ref": "#/$defs/NonEmptyStrings" } }
+          "properties": { "commands": { "$ref": "#/$defs/NonEmptyStrings" }, "paths": { "$ref": "#/$defs/NonEmptyStrings" }, "any_paths": { "$ref": "#/$defs/NonEmptyStrings" }, "dependency_paths": { "$ref": "#/$defs/NonEmptyStrings" } }
         },
         "remediation": { "type": "string", "minLength": 1 }, "disclosure": { "type": "string", "minLength": 1 }
       }

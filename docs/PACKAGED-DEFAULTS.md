@@ -53,7 +53,7 @@ scaffold/config check used by CI. VS Code Validate uses workspace validation.
 ## Portable gates and optional tools
 
 A generic Node project gets the `npm test` gate (`pnpm`/`yarn` when their lockfile is
-present); absence of a working test script or of installed dependencies is a failure, not
+present); absence of a working test script or of the dependencies `package.json` declares is a failure, not
 a skipped success ([`GATE-PROFILES.md`](GATE-PROFILES.md)). The source-specific Architect Code Coductor profile requires both
 the exact `@code-conductor/root` package name and its CLI source marker, so a conventional
 `packages/cli` monorepo receives only the generic Node gate. When no profile applies, gate
