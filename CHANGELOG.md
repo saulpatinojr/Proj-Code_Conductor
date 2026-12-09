@@ -4,6 +4,9 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- State the result contract in the `harness-smoke` prompt, as a run already does. A
+  client that listed its tests or evidence as plain strings failed the smoke test and
+  could not be trusted, although it had done the work. What passes is unchanged.
 - Gate tagged releases on the committed APM package, lockfile, policy and projection audit.
 
 ## 0.1.3 (2026-11-07)

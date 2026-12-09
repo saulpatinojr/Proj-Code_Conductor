@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '../../packages/adapters/src/index.js';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import type { Approver } from '../../packages/policy/src/index.js';
-import { assignmentPrompt, createTask, executeTask } from '../../packages/runtime/src/index.js';
+import { assignmentPrompt, createTask, executeTask, smokePrompt } from '../../packages/runtime/src/index.js';
 import { SandboxWorktrees, WritingAdapter } from './fixtures.js';
 
 const approveAll: Approver = { decide: async () => ({ approved: true, approver: 'test' }) };
@@ -40,6 +40,17 @@ describe('the result contract in the prompt, and a retry that knows why it was r
     expect(lines.at(-1)).toMatch(/^Your FINAL line MUST be CC_RESULT_JSON/);
     const retry = assignmentPrompt(task, assignment, undefined, [], { attempt: 2, rejection: 'the status was not allowed.' }).split('\n');
     expect(retry[retry.findIndex((line) => line.startsWith('Result contract: ')) - 1]).toBe('Attempt 2: your previous reply was rejected because the status was not allowed. Do the same work again and end with a result line that follows the contract below exactly.');
+  });
+
+  it('gives the workstation smoke test the same contract as a run', () => {
+    const task = createTask('Fix the parser', 'R1');
+    const assignment = { id: 'A-1', taskId: task.id, agentId: 'builder-claude', role: 'builder', stance: 'constructive', provider: 'anthropic', harness: 'claude', surface: 'cli', billingChannel: 'subscription', authority: ['modify_worktree'], dependsOn: [] } as const;
+    const run = assignmentPrompt(task, assignment).split('\n').filter((line) => /^(Result contract|Valid example): /.test(line));
+    const smoke = smokePrompt('Read INPUT.txt.').split('\n');
+    expect(run).toHaveLength(2);
+    expect(smoke[0]).toBe('Read INPUT.txt.');
+    expect(smoke.slice(1, -1)).toEqual(run);
+    expect(smoke.at(-1)).toMatch(/^Final line: CC_RESULT_JSON:\{"status":"completed"/);
   });
 
   it('tells the second attempt what the contract validation rejected, and accepts its corrected report', async () => {
