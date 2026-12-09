@@ -4,6 +4,9 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- State the result contract in the `harness-smoke` prompt, as a run already does. A
+  client that listed its tests or evidence as plain strings failed the smoke test and
+  could not be trusted, although it had done the work. What passes is unchanged.
 - Gate tagged releases on the committed APM package, lockfile, policy and projection audit.
 - Clear the two open minimatch advisories (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4) by overriding `@vscode/vsce`'s minimatch to the patched root version.
 - Update `@agentclientprotocol/sdk` to 2.12.0 and `undici` to 8.13.1, with a regenerated lockfile.
