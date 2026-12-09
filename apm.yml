@@ -14,7 +14,7 @@ targets:
 
 dependencies:
   apm:
-    - hybridcloudworks/Proj-AgentPacks/typescript-distinguished-engineer-pack#16f41836d65cbf79070ecdb2ef835c78c57b6ae6
+    - hybridcloudworks/Proj-AgentPacks/typescript-distinguished-engineer-pack#97758f9436886ba4f6d0ea62f26f3d24ff102ea8
     - hybridcloudworks/Proj-AgentPacks/github-expert-engineer-pack#16f41836d65cbf79070ecdb2ef835c78c57b6ae6
   mcp: []
 

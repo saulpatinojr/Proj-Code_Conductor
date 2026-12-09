@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Review GitHub Copilot instructions, custom agents, skills, MCP configuration
   and code review settings for a repository
 ---

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { comparePackProjections, PREVIEW_PACKS } from '../../packages/apm-adapter/src/projection-preview.js';
+import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type ReviewedPack } from '../../packages/apm-adapter/src/pins.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -16,10 +17,10 @@ function write(root: string, path: string, text: string): void {
   const full = join(root, path); mkdirSync(join(full, '..'), { recursive: true }); writeFileSync(full, text);
 }
 function entry(name: string, files: Record<string, string>) {
-  return { virtual_path: name, host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: '16f41836d65cbf79070ecdb2ef835c78c57b6ae6', deployed_files: Object.keys(files), deployed_file_hashes: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, 'sha256:' + sha(text)])) };
+  return { virtual_path: name, host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: REVIEWED_PACK_PINS[name as ReviewedPack] ?? '0'.repeat(40), deployed_files: Object.keys(files), deployed_file_hashes: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, 'sha256:' + sha(text)])) };
 }
 function lock(root: string, files: Record<string, string>, other: Record<string, string> = {}) {
-  write(root, 'apm.lock.yaml', stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [entry(pack, files)], local_deployed_file_hashes: Object.fromEntries(Object.entries(other).map(([name, text]) => [name, 'sha256:' + sha(text)])) }));
+  write(root, 'apm.lock.yaml', stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [entry(pack, files)], local_deployed_file_hashes: Object.fromEntries(Object.entries(other).map(([name, text]) => [name, 'sha256:' + sha(text)])) }));
 }
 function fixture(files: Record<string, string> = { [path]: 'new' }) {
   const root = mkdtempSync(join(tmpdir(), 'cc-preview-')); roots.push(root);
@@ -72,7 +73,7 @@ describe.skipIf(process.platform !== 'linux')('exact selected-pack projection co
   });
   it.each(['dependency', 'local', 'deployment'])('preserves retained %s ownership even without content hashes', (kind) => {
     const removed = '.agents/skills/shared/SKILL.md'; const { repo, compare } = fixture();
-    const metadata: Record<string, unknown> = { lockfile_version: '1', apm_version: '0.33.0', dependencies: [entry(pack, { [path]: 'old', [removed]: 'shared' })] };
+    const metadata: Record<string, unknown> = { lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [entry(pack, { [path]: 'old', [removed]: 'shared' })] };
     if (kind === 'dependency') (metadata.dependencies as unknown[]).push({ virtual_path: 'retained-pack', deployed_files: [removed, path] });
     if (kind === 'local') metadata.local_deployed_files = [removed, path];
     if (kind === 'deployment') metadata.deployments = [removed, path].map((value) => ({ kind: 'project-relative', value, owners: ['some/retained-pack'] }));
@@ -96,9 +97,9 @@ describe.skipIf(process.platform !== 'linux')('exact selected-pack projection co
   it('rejects unreviewed source pins, unsupported YAML tags and ambiguous lock identities', () => {
     const { stage, compare } = fixture();
     const good = readFileSync(join(stage, 'apm.lock.yaml'), 'utf8');
-    write(stage, 'apm.lock.yaml', good.replace('16f41836d65cbf79070ecdb2ef835c78c57b6ae6', '0'.repeat(40))); expect(compare).toThrow(/source/);
+    write(stage, 'apm.lock.yaml', good.replace(REVIEWED_PACK_PINS[pack], '0'.repeat(40))); expect(compare).toThrow(/source/);
     write(stage, 'apm.lock.yaml', good + '\nunknown: !unsupported a\n'); expect(compare).toThrow(/metadata/);
-    write(stage, 'apm.lock.yaml', stringify({ lockfile_version: '1', apm_version: '0.33.0', dependencies: [entry(pack, { [path]: 'new' }), entry(pack, {})] })); expect(compare).toThrow(/Ambiguous/);
+    write(stage, 'apm.lock.yaml', stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [entry(pack, { [path]: 'new' }), entry(pack, {})] })); expect(compare).toThrow(/Ambiguous/);
   });
   it('blocks local intermediate/final symlinks, hard links and directories without reading their target', () => {
     const { root, repo, compare } = fixture(); const outside = join(root, 'outside'); mkdirSync(outside); write(outside, 'agents/reviewer.toml', 'external');

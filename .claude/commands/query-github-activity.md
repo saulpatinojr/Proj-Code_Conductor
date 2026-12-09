@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Query pull requests, issues, discussions, labels, Projects and workflows
   read-only and propose triage
 ---

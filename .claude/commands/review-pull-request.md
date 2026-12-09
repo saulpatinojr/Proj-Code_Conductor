@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Review a GitHub pull request, including Copilot-authored or Copilot-reviewed
   changes, for merge readiness
 ---

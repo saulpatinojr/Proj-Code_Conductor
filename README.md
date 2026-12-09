@@ -110,7 +110,7 @@ To use Architect Code Coductor in your own repositories, install the VS Code ext
 release `.vsix`; no clone or build is needed. Prerequisites, compatibility, updates and
 uninstalling are in [`docs/INSTALL.md`](docs/INSTALL.md).
 
-Prerequisites for repository development are Git, Node.js 22+ (Node 24 recommended), GitHub CLI, and APM 0.33.0 (the version Agent Packs pins, D-077). Subscription-backed execution additionally requires the official vendor clients/surfaces described in [`docs/WORKSTATION-VALIDATION.md`](docs/WORKSTATION-VALIDATION.md).
+Prerequisites for repository development are Git, Node.js 22+ (Node 24 recommended), GitHub CLI, and APM 0.40.0 (the version Agent Packs pins, D-077). Subscription-backed execution additionally requires the official vendor clients/surfaces described in [`docs/WORKSTATION-VALIDATION.md`](docs/WORKSTATION-VALIDATION.md).
 
 ```bash
 npm ci --ignore-scripts

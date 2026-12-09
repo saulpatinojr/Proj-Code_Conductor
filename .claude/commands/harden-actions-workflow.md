@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Author or harden a GitHub Actions workflow for least privilege, pinned
   actions, OIDC and safe triggers
 ---

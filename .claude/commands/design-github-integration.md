@@ -1,4 +1,5 @@
 ---
+agent: github-expert-engineer
 description: Design or audit a GitHub App, token, OAuth or webhook integration with
   least privilege
 ---

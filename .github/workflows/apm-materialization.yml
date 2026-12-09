@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: microsoft/apm-action@64544310be26812256300543071bfbaa8bc93aad # v1.12.0
         with:
-          apm-version: '0.33.0'
+          apm-version: '0.40.0'
           setup-only: true
       - name: Explain maintainer workflow
         run: |
