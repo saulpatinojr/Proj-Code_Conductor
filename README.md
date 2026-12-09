@@ -1,12 +1,14 @@
 # Architect Code Coductor
 
-**Architect Code Coductor** is a cloud-architect-first product direction built on
-the repository's existing VS Code-centered, multi-provider orchestration
-foundation. It is intended to help architects move from requirements through
-official cloud research, architecture options and decisions, reviewable diagrams
-and IaC proposals, independent challenge, deterministic checks, and
-human-controlled handoff—without treating any model, agent, or cloud provider as
-the authority.
+**Architect Code Coductor** helps cloud architects carry a design into working,
+reviewable change. It is a cloud-architect-first product direction built on a
+VS Code-centered, multi-provider orchestration foundation, with isolated
+worktrees, recorded evidence, deterministic checks and human approval.
+
+Architecture is the starting point: requirements, official sources, options and
+trade-offs, and decisions you can defend. Well-Architected concerns (security,
+reliability, cost, operations, performance, sustainability) are the lens. No
+model, agent or cloud provider is the authority.
 
 This is a product priority, not a claim that the full cloud-architecture
 lifecycle is already shipped. The current repository provides general planning
@@ -17,6 +19,13 @@ and Well-Architected assessment are not guaranteed built-in capabilities.
 Read the [architect workflow and current capability boundaries](docs/ARCHITECT-WORKFLOW.md)
 before relying on a stage as implemented.
 
+## Status
+
+**Target:** architect-first workflow, built incrementally on the v0.1 workstation/VS Code foundation.
+**Current checkpoint:** [Code Conductor 0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3) is published on GitHub (2026-11-07), not on the Marketplace, under the compatibility identity; it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
+
+See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub issue **#7** for the durable product roadmap/backlog, and the [architect-prioritized open-issue assessment](docs/ARCHITECT-ISSUE-PRIORITIES.md) for evidence-based feasibility and priority.
+
 The GitHub repository remains `Proj-Code_Conductor`, and the immutable VS Code
 extension/package identifier remains `code-conductor-vscode`. Current-source
 development builds use the display name **Architect Code Coductor**; released
@@ -25,13 +34,6 @@ The `ccon` command, public contracts, package IDs, configuration, and local
 state paths are not renamed. Exact historical release records and accepted
 ADRs retain their original wording. See the naming/compatibility policy in the
 workflow document.
-
-## Status
-
-**Target:** architect-first workflow, built incrementally on the v0.1 workstation/VS Code foundation.
-**Current checkpoint:** [Code Conductor 0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3) was published on GitHub (2026-11-07) under the compatibility identity; it does not itself implement the cloud-architect direction. Its Marketplace publish job was denied because the publisher had not granted the principal permission to publish new extensions ([workflow run 42345472964](https://github.com/saulpatinojr/Proj-Code_Conductor/actions/runs/42345472964)); GitHub release publication is not Marketplace publication. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
-
-See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub issue **#7** for the durable product roadmap/backlog, and the [architect-prioritized open-issue assessment](docs/ARCHITECT-ISSUE-PRIORITIES.md) for evidence-based feasibility and priority.
 
 ## Architect workflow
 
@@ -48,6 +50,30 @@ support parts of this path; source-backed cloud research, diagrams, IaC, and
 cloud-specific independent assessments depend on configured tools/specialists
 and are not claimed as complete. See [`docs/ARCHITECT-WORKFLOW.md`](docs/ARCHITECT-WORKFLOW.md)
 for stage-by-stage shipped-versus-direction status and safety boundaries.
+
+## Architecture foundations
+
+The workflow is designed to hold your Well-Architected and Cloud Adoption
+Framework reasoning, not to replace it. Architect Code Coductor has no built-in
+framework assessment. Cloud-specific guidance comes from specialists you install,
+such as the cloud architect packs in
+[Agent Packs](https://github.com/saulpatinojr/Proj-Agent_Packs). Decisions belong
+in ADRs next to the code.
+
+## Security and governance
+
+- Work is classed R0 to R4. R2 adds a challenger from a different provider; R3
+  adds a security reviewer and human approval; R4 requires approval before any
+  side effect.
+- Approvals are bound to the exact recipient, revision, content and diff.
+- An implementer cannot approve or merge its own work.
+- Provider credentials stay in the official clients, and separately billed API
+  use is off by default.
+- Worktrees isolate changes. They are not a security sandbox.
+- The gates run tests, type checks, Terraform and Ansible checks. They are not a
+  security scanner.
+
+See [`docs/APPROVALS.md`](docs/APPROVALS.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Product shape
 
@@ -104,7 +130,22 @@ Specialist agents, skills, instructions and prompts come from the Agent Packs re
 
 The user's larger legacy agent/skill library is tracked as a dedicated migration workstream in issue #13. The immutable inventory/lineage intake mechanism is implemented; the actual corpus review and migration are still pending. The migration rule is **100% source-lineage coverage**: every original file is preserved/inventoried and receives a canonical destination or explicit duplicate/superseded disposition before retirement. The goal is modular APM packages with lean personas, reusable deep skills/references, and provider overlays only for genuine harness differences.
 
+## From design to delivery
+
+![Architecture is the entry point. Agent Packs supply specialists to Code Workflow or Code Conductor. Work is checked and a person decides. Security and governance apply at every layer.](docs/brand/ecosystem.png)
+
+*Forward deployed engineering (FDE)*, as used here, means carrying an
+architecture into a working, validated solution close to the problem it solves.
+*Hypervelocity Engineering (HVE)* is AI-assisted delivery that stays disciplined.
+Microsoft's [HVE Core](https://github.com/microsoft/hve-core) states the principle as "AI carries the rules, humans keep the
+judgment." This project uses it as a methodological reference. It does not depend
+on it, is not built on it, and is not affiliated with or endorsed by Microsoft.
+
 ## Quick start
+
+New here? Install the extension, add the agent packs you need, and plan a first
+task from the command palette. The npm commands further down are only for working
+on Architect Code Coductor itself.
 
 To use Architect Code Coductor in your own repositories, install the VS Code extension from a
 release `.vsix`; no clone or build is needed. Prerequisites, compatibility, updates and
