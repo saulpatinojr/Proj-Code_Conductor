@@ -107,8 +107,13 @@ ccon apm-install --plan --remove --pack github-expert-engineer-pack --repo /abso
   file blocks the plan (exit 2), and a file without a recorded hash refuses it.
   Removing the last pack leaves `dependencies.apm: []` and removes `apm.lock.yaml`,
   which is what a fresh APM 0.40.0 install of that manifest produces and what
-  `apm prune` leaves. (An in-place native `apm install` instead keeps an empty
-  format-2 lock, which Code Conductor does not read.)
+  `apm prune` leaves. An in-place native `apm install` instead keeps an empty
+  format-2 lock (APM never lowers a rewritten lock's format once it was 2 or later);
+  Code Conductor reads that empty form, so a pack can be added over it, and refuses a
+  format-2 lock that records packages (registry or semver sources).
+- **`apm.yml` formatting:** your comments, key order and bracket spacing are kept. An
+  added pack turns a one-line list such as `apm: []` into one entry per line, since a
+  pinned reference does not fit on one line.
 - **One stale pack at a time:** while any pack is declared at a commit other than its
   reviewed pin, every plan except updating or removing that pack is refused, because
   staging installs every other declared pack and only reviewed pins may be installed.

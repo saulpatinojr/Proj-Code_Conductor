@@ -6,7 +6,7 @@ import { parseDocument, stringify } from 'yaml';
 import { conductorHome, conductorTempDirectory } from '@code-conductor/core/home';
 import { absolutePathEnvironment, resolveExecutable, runIsolated, type BoundedRunOutcome } from '@code-conductor/core/processes';
 import { readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
-import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, reportsSupportedApm, type ReviewedPack } from './pins.js';
+import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, readableLockFormat, reportsSupportedApm, type ReviewedPack } from './pins.js';
 
 /** Reviewed catalog, not an arbitrary URL or floating-ref input. */
 export const PREVIEW_PACKS = Object.keys(REVIEWED_PACK_PINS) as ReviewedPack[];
@@ -82,7 +82,7 @@ export function lock(root: string, selected: readonly string[], budget: { bytes:
   const result: Lock = { text, selected: new Map(), other: new Set() };
   if (!text) { if (required) throw new Error('APM did not produce a lock.'); return result; }
   const value = yaml(text);
-  if (!SUPPORTED_LOCKFILE_VERSIONS.includes(String(value.lockfile_version)) || value.apm_version !== SUPPORTED_APM_VERSION || !Array.isArray(value.dependencies) || value.dependencies.length > FILES) throw new Error('Unsupported APM lock.');
+  if (!readableLockFormat(value) || value.apm_version !== SUPPORTED_APM_VERSION || !Array.isArray(value.dependencies) || value.dependencies.length > FILES) throw new Error('Unsupported APM lock.');
   const seen = new Set<string>();
   for (const entry of value.dependencies) {
     if (!object(entry) || typeof entry.virtual_path !== 'string' || seen.has(entry.virtual_path)) throw new Error('Ambiguous APM lock.');

@@ -3,7 +3,7 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
-import { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS } from './pins.js';
+import { SUPPORTED_APM_VERSION, readableLockFormat } from './pins.js';
 
 export interface PackRecord { reference: string; name: string; commit?: string; version?: string; state: 'declared' | 'locked' | 'mismatch' | 'unsupported'; projections: string[]; fileHashes?: Record<string, string> }
 export interface PackInventory { manifestSha256?: string; lockSha256?: string; apmVersion?: string; targets: string[]; packs: PackRecord[]; diagnostics: string[] }
@@ -30,7 +30,7 @@ export function packInventory(root: string): PackInventory {
     result.targets = strings(targets);
     if (result.targets.some((target) => !['copilot', 'claude', 'codex', 'kiro', 'antigravity', 'agent-skills'].includes(target))) throw new Error('Unsupported target.');
     result.apmVersion = typeof lock?.value.apm_version === 'string' && /^\d+\.\d+\.\d+$/.test(lock.value.apm_version) && lock.value.apm_version.length < 40 ? lock.value.apm_version : undefined;
-    if (lock && !SUPPORTED_LOCKFILE_VERSIONS.includes(String(lock.value.lockfile_version))) throw new Error('Unsupported lock format.');
+    if (lock && !readableLockFormat(lock.value)) throw new Error('Unsupported lock format.');
     const dependencies = manifest?.value.dependencies;
     if (dependencies !== undefined && !object(dependencies)) throw new Error('Unsupported dependencies.');
     const declared = object(dependencies) ? dependencies.apm : undefined;

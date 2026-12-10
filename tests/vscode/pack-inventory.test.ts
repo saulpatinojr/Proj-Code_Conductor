@@ -25,6 +25,14 @@ describe('optional pack inventory', () => {
     expect(packInventoryText(directory)).toContain('Audit state: unknown');
     lock(directory, 'b'.repeat(40)); expect(packInventory(directory).packs[0]?.state).toBe('mismatch');
   });
+  it('reads the empty format-2 lock APM leaves after removing the last package in place', () => {
+    const directory = root();
+    writeFileSync(join(directory, 'apm.yml'), 'targets: [codex]\ndependencies:\n  apm: []\n');
+    writeFileSync(join(directory, 'apm.lock.yaml'), "lockfile_version: '2'\napm_version: 0.40.0\nmanifest_targets:\n- codex\ndependencies: []\ndeployments: []\n");
+    expect(packInventory(directory)).toMatchObject({ packs: [], diagnostics: [], apmVersion: '0.40.0' });
+    writeFileSync(join(directory, 'apm.lock.yaml'), "lockfile_version: '2'\napm_version: 0.40.0\ndependencies:\n- virtual_path: example-pack\n");
+    expect(packInventory(directory).diagnostics).toEqual(['APM metadata could not be read safely. Check syntax, symlinks and the 1 MiB file limit.']);
+  });
   it('refuses malformed/oversized/symlinked metadata and does not echo parser secrets', (context) => {
     const directory = root(); const path = join(directory, 'apm.yml');
     for (const input of ['targets: [secret-private-token', 'x'.repeat(1048577)]) {
