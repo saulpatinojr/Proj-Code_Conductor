@@ -1,15 +1,26 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
-import { isMap, isSeq, parseDocument, stringify } from 'yaml';
+import { isMap, isScalar, isSeq, parseDocument, stringify, type Document } from 'yaml';
 import { requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
 import { canonicalRoot, lock, PREVIEW_PACKS, read, reference, stagedNativeInstall, type PreviewPack, type ProjectionChange, type StagedInstall } from './projection-preview.js';
 import { SUPPORTED_APM_VERSION } from './pins.js';
 
 /**
- * Staged install plan (issue #142, slice B): the exact native metadata and Codex projection bytes that
- * adding one reviewed pack would produce, computed by APM in private staging. Planning never writes to
- * the selected repository and is not an approval; applying a plan is a separate, approval-bound step.
+ * Staged install plan (issue #142): the exact native metadata and Codex projection bytes that adding,
+ * updating or removing one reviewed pack would produce, computed by APM in private staging. Planning
+ * never writes to the selected repository and is not an approval; applying a plan is a separate,
+ * approval-bound step.
+ *
+ * - add: declare the pack at its reviewed pin.
+ * - update: move a pack declared at another full commit to its reviewed pin. The old commit is never
+ *   fetched; its recorded lock hashes only decide which files are still exactly what it deployed.
+ * - remove: drop the pack from apm.yml. Files it deployed are removed only while they still hold the
+ *   recorded bytes and no retained package owns them. Removing the last pack removes the lock: that is
+ *   what a fresh APM 0.40.0 install of the edited manifest produces, and what `apm prune` leaves. An
+ *   in-place native `apm install` instead keeps an empty format-2 lock, which this adapter does not read.
  */
+export type InstallAction = 'add' | 'update' | 'remove';
+export const INSTALL_ACTIONS: readonly InstallAction[] = ['add', 'update', 'remove'];
 export const METADATA_FILES = ['apm.yml', 'apm.lock.yaml', '.gitignore'] as const;
 export type MetadataFile = typeof METADATA_FILES[number];
 const MANIFEST_KEYS = new Set(['name', 'version', 'description', 'author', 'license', 'targets', 'dependencies', 'compilation']);
@@ -18,18 +29,24 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 
 export interface MetadataChange {
   path: MetadataFile;
-  operation: 'add' | 'replace' | 'unchanged';
+  operation: 'add' | 'replace' | 'remove' | 'unchanged';
   beforeSha256?: string;
-  afterSha256: string;
-  after: string;
+  /** Absent only for `remove`. */
+  afterSha256?: string;
+  after?: string;
 }
 export interface InstallPlan {
   repository: string;
   target: 'codex';
   apmVersion: string;
-  /** The one reviewed pack this plan adds (pinned reference). */
+  action: InstallAction;
+  /** Catalog name of the one pack this plan acts on. */
+  name: PreviewPack;
+  /** Pinned reference the plan adds or updates to, or (remove) the reference it removes. */
   pack: string;
-  /** Every reviewed pack the planned manifest declares. */
+  /** Update only: the reference declared before the plan. */
+  from?: string;
+  /** Every reviewed pack the planned manifest declares (empty once the last pack is removed). */
   packs: string[];
   metadata: MetadataChange[];
   projections: ProjectionChange[];
@@ -42,22 +59,12 @@ export interface InstallPlan {
 
 export class ManifestRefusal extends Error {}
 
-/**
- * The manifest a native install should see: the repository's own `apm.yml` with the pack appended
- * (comments and key order kept), or a minimal Codex-only manifest for a repository without one.
- * Refuses manifests this slice cannot plan exactly rather than guessing their effects.
- */
-export function planManifest(existing: string | undefined, repositoryName: string, pack: PreviewPack): { text: string; packs: PreviewPack[] } {
-  const ref = reference(pack);
-  if (existing === undefined) {
-    // Linear: bound the input, collapse every non-alphanumeric run once, then trim by index (no backtracking regex).
-    const slug = repositoryName.slice(0, 256).toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    let start = 0; let end = slug.length;
-    while (start < end && slug[start] === '-') start += 1;
-    while (end > start && slug[end - 1] === '-') end -= 1;
-    const name = slug.slice(start, end).slice(0, 64).replace(/-$/, '') || 'project';
-    return { text: stringify({ name, version: '0.1.0', targets: ['codex'], dependencies: { apm: [ref], mcp: [] }, compilation: { source_attribution: true } }), packs: [pack] };
-  }
+const PINNED = /^hybridcloudworks\/Proj-AgentPacks\/([a-z0-9-]+)#([a-f0-9]{40})$/;
+/** One reviewed pack the manifest declares, and whether it is declared at its reviewed pin. */
+export interface DeclaredPack { pack: PreviewPack; reference: string; reviewed: boolean }
+
+/** Validate a manifest this plan can reproduce exactly and list the reviewed packs it declares. */
+function inspectManifest(existing: string): { document: Document; declared: DeclaredPack[] } {
   const document = parseDocument(existing, { logLevel: 'silent' });
   if (document.errors.length || document.warnings.length || !isMap(document.contents)) throw new ManifestRefusal('apm.yml is not a YAML mapping.');
   let value: unknown;
@@ -77,44 +84,98 @@ export function planManifest(existing: string | undefined, repositoryName: strin
   if (Object.keys(other).length) throw new ManifestRefusal('apm.yml declares dependency kinds other than apm and mcp.');
   if (!Array.isArray(mcp) || mcp.length) throw new ManifestRefusal('apm.yml declares MCP dependencies; plan them natively.');
   if (!Array.isArray(apm)) throw new ManifestRefusal('apm.yml dependencies.apm must be a list.');
-  const packs: PreviewPack[] = [];
+  const declared: DeclaredPack[] = [];
   for (const entry of apm) {
-    const known = PREVIEW_PACKS.find((candidate) => reference(candidate) === entry);
+    // A reviewed pack pinned to a full commit; any other commit can only be updated or removed, never installed.
+    const match = typeof entry === 'string' ? PINNED.exec(entry) : null;
+    const known = match ? PREVIEW_PACKS.find((candidate) => candidate === match[1]) : undefined;
     if (!known) throw new ManifestRefusal('apm.yml declares a dependency that is not a reviewed pack at its reviewed pin.');
-    if (packs.includes(known)) throw new ManifestRefusal('apm.yml declares a pack twice.');
-    packs.push(known);
+    if (declared.some((item) => item.pack === known)) throw new ManifestRefusal('apm.yml declares a pack twice.');
+    declared.push({ pack: known, reference: entry as string, reviewed: entry === reference(known) });
   }
-  if (packs.includes(pack)) return { text: existing, packs };
-  const list = document.getIn(['dependencies', 'apm']);
-  if (isSeq(list)) list.add(document.createNode(ref));
-  else document.setIn(['dependencies', 'apm'], document.createNode([ref]));
-  return { text: document.toString(), packs: [...packs, pack] };
+  return { document, declared };
 }
 
-function metadataChange(path: MetadataFile, before: string | undefined, after: string): MetadataChange {
+/** The reviewed packs an existing `apm.yml` declares; throws `ManifestRefusal` for a manifest no plan can reproduce. */
+export function declaredPacks(existing: string | undefined): DeclaredPack[] {
+  return existing === undefined ? [] : inspectManifest(existing).declared;
+}
+
+/**
+ * The manifest a native install should see: the repository's own `apm.yml` with one pack added,
+ * moved to its reviewed pin or removed (comments and key order kept), or a minimal Codex-only manifest
+ * for a repository without one. Refuses manifests and actions this plan cannot reproduce exactly
+ * rather than guessing their effects.
+ */
+export function planManifest(existing: string | undefined, repositoryName: string, pack: PreviewPack, action: InstallAction = 'add'): { text: string; packs: PreviewPack[] } {
+  const ref = reference(pack);
+  if (existing === undefined && action !== 'add') throw new ManifestRefusal(`There is no apm.yml, so ${pack} is not installed; plan adding it instead.`);
+  if (existing === undefined) {
+    // Linear: bound the input, collapse every non-alphanumeric run once, then trim by index (no backtracking regex).
+    const slug = repositoryName.slice(0, 256).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    let start = 0; let end = slug.length;
+    while (start < end && slug[start] === '-') start += 1;
+    while (end > start && slug[end - 1] === '-') end -= 1;
+    const name = slug.slice(start, end).slice(0, 64).replace(/-$/, '') || 'project';
+    return { text: stringify({ name, version: '0.1.0', targets: ['codex'], dependencies: { apm: [ref], mcp: [] }, compilation: { source_attribution: true } }), packs: [pack] };
+  }
+  const { document, declared } = inspectManifest(existing);
+  // Serialize with whichever flow-collection spacing reproduces the owner's bytes, so `[codex]` is not rewritten as `[ codex ]`.
+  const style = [{ flowCollectionPadding: false }, { flowCollectionPadding: true }].find((options) => document.toString(options) === existing) ?? {};
+  const target = declared.find((item) => item.pack === pack);
+  // Staging installs every other declared pack, and only reviewed pins may be installed.
+  const stale = declared.find((item) => item.pack !== pack && !item.reviewed);
+  if (stale) throw new ManifestRefusal(`apm.yml declares ${stale.pack} at a commit other than its reviewed pin; plan updating or removing that pack first.`);
+  const packs = declared.map((item) => item.pack);
+  const list = document.getIn(['dependencies', 'apm']);
+  const index = isSeq(list) ? list.items.findIndex((item) => isScalar(item) && item.value === target?.reference) : -1;
+  if (action === 'add') {
+    if (target?.reviewed) return { text: existing, packs };
+    if (target) throw new ManifestRefusal(`apm.yml declares ${pack} at a commit other than its reviewed pin; plan updating it instead.`);
+    if (isSeq(list)) list.add(document.createNode(ref));
+    else document.setIn(['dependencies', 'apm'], document.createNode([ref]));
+    return { text: document.toString(style), packs: [...packs, pack] };
+  }
+  if (!target || !isSeq(list) || index < 0) throw new ManifestRefusal(`apm.yml does not declare ${pack}; plan adding it instead.`);
+  if (action === 'update') {
+    if (target.reviewed) throw new ManifestRefusal(`${pack} is already declared at its reviewed pin; there is nothing to update.`);
+    // Edit the scalar in place so its comments and the list's layout stay as the owner wrote them.
+    (list.items[index] as { value: unknown }).value = ref;
+    return { text: document.toString(style), packs };
+  }
+  list.delete(index);
+  return { text: document.toString(style), packs: packs.filter((item) => item !== pack) };
+}
+
+function metadataChange(path: MetadataFile, before: string | undefined, after: string | undefined): MetadataChange | undefined {
   const beforeSha256 = before === undefined ? undefined : digest(before);
+  if (after === undefined) return beforeSha256 ? { path, operation: 'remove', beforeSha256 } : undefined;
   const afterSha256 = digest(after);
   return { path, operation: before === undefined ? 'add' : beforeSha256 === afterSha256 ? 'unchanged' : 'replace', ...(beforeSha256 ? { beforeSha256 } : {}), afterSha256, after };
 }
 
+/** What the plan does to which pack; `add` of `pack` at its reviewed pin when omitted. */
+export interface PlannedChange { action: InstallAction; reference?: string; from?: string }
+
 /** Pure assembly from repository bytes read before staging and the staged native result. */
-export function assemblePlan(repository: string, pack: PreviewPack, packs: readonly PreviewPack[], before: Readonly<Record<MetadataFile, string | undefined>>, staged: StagedInstall): InstallPlan {
+export function assemblePlan(repository: string, pack: PreviewPack, packs: readonly PreviewPack[], before: Readonly<Record<MetadataFile, string | undefined>>, staged: StagedInstall, change: PlannedChange = { action: 'add' }): InstallPlan {
   const blocked: string[] = [];
   const metadata: MetadataChange[] = [];
   for (const path of METADATA_FILES) {
     const after = staged.captured[path];
-    if (after === undefined) {
-      // APM 0.40.0 always writes all three; a missing one means the staged result is not what was reviewed.
+    // APM 0.40.0 writes all three while any package is declared, and leaves the lock out when none is.
+    if (after === undefined && (path === 'apm.yml' || packs.length > 0 || (path === '.gitignore' && before[path] !== undefined))) {
       blocked.push(`APM did not produce ${path} in staging.`);
       continue;
     }
-    metadata.push(metadataChange(path, before[path], after));
+    const entry = metadataChange(path, before[path], after);
+    if (entry) metadata.push(entry);
   }
   const ignore = staged.captured['.gitignore'];
   // Native install may only append ignore rules; a rewrite would discard repository content.
   if (before['.gitignore'] !== undefined && ignore !== undefined && !ignore.startsWith(before['.gitignore'])) blocked.push('APM rewrote .gitignore instead of appending to it.');
   for (const change of staged.comparison.changes) if (change.operation === 'blocked') blocked.push(`${change.path}: ${change.conflict ?? 'conflict'}`);
-  const snapshot = { repository: staged.comparison.repository, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, pack: reference(pack), packs: packs.map(reference), metadata, projections: staged.comparison.changes, blocked, audit: staged.audit, scope: 'staged-install-plan' as const };
+  const snapshot = { repository: staged.comparison.repository, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, action: change.action, name: pack, pack: change.reference ?? reference(pack), ...(change.from ? { from: change.from } : {}), packs: packs.map(reference), metadata, projections: staged.comparison.changes, blocked, audit: staged.audit, scope: 'staged-install-plan' as const };
   if (snapshot.repository !== canonicalRoot(repository)) throw new Error('Staged comparison is for a different repository.');
   return { ...snapshot, digest: digest(JSON.stringify(snapshot)) };
 }
@@ -127,18 +188,23 @@ export function readMetadata(repository: string): Record<MetadataFile, string | 
 }
 
 /**
- * Plan adding one reviewed pack. Network and native APM run only inside the private staging sandbox.
- * Throws `ManifestRefusal` when the repository's manifest is outside what this plan can reproduce.
+ * Plan adding, updating or removing one reviewed pack. Network and native APM run only inside the
+ * private staging sandbox. Throws `ManifestRefusal` when the repository's manifest is outside what
+ * this plan can reproduce, or the action does not fit what it declares.
  */
-export async function planPackInstall(repository: string, pack: PreviewPack): Promise<InstallPlan> {
+export async function planPackInstall(repository: string, pack: PreviewPack, action: InstallAction = 'add'): Promise<InstallPlan> {
   requireDescriptorLocation('APM install plan');
   if (!PREVIEW_PACKS.includes(pack)) throw new Error('Select one reviewed pack from the fixed catalog.');
+  if (!INSTALL_ACTIONS.includes(action)) throw new Error('Choose add, update or remove.');
   const root = canonicalRoot(repository);
   const before = readMetadata(root);
-  const planned = planManifest(before['apm.yml'], basename(root), pack);
-  // An existing lock must not carry packs the manifest no longer declares: their files would lose an owner silently.
-  lock(root, planned.packs, { bytes: 16 * LIMIT }, false);
-  const declared = new Set(planned.packs);
+  const current = declaredPacks(before['apm.yml']);
+  const planned = planManifest(before['apm.yml'], basename(root), pack, action);
+  const previous = current.map((item) => item.pack);
+  // The lock entries of every pack declared now are validated as reviewed sources, including one being updated or removed.
+  lock(root, previous, { bytes: 16 * LIMIT }, false);
+  // An existing lock must not carry packs the manifest does not declare: their files would lose an owner silently.
+  const declared = new Set([...previous, ...planned.packs]);
   if (before['apm.lock.yaml'] !== undefined) {
     const locked = parseDocument(before['apm.lock.yaml'], { logLevel: 'silent' }).toJS({ maxAliasCount: 10 }) as { dependencies?: { virtual_path?: unknown }[] };
     const orphans = (locked.dependencies ?? []).map((entry) => entry.virtual_path).filter((name) => typeof name !== 'string' || !declared.has(name as PreviewPack));
@@ -146,9 +212,10 @@ export async function planPackInstall(repository: string, pack: PreviewPack): Pr
   }
   const files: Record<string, string> = { 'apm.yml': planned.text };
   if (before['.gitignore'] !== undefined) files['.gitignore'] = before['.gitignore'];
-  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES);
+  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous);
   // Refuse a plan computed against metadata that changed while APM ran.
   const after = readMetadata(root);
   if (METADATA_FILES.some((path) => after[path] !== before[path])) throw new Error('Repository APM metadata changed while planning; plan again.');
-  return assemblePlan(root, pack, planned.packs, before, staged);
+  const existing = current.find((item) => item.pack === pack)?.reference;
+  return assemblePlan(root, pack, planned.packs, before, staged, action === 'remove' ? { action, reference: existing! } : action === 'update' ? { action, from: existing! } : { action });
 }

@@ -31,7 +31,8 @@ export interface ProjectionPreview {
   repository: string;
   target: 'codex';
   packs: string[];
-  stagedLockSha256: string;
+  /** Absent only when no package is selected: APM 0.40.0 then writes no lock. */
+  stagedLockSha256?: string;
   previousLockSha256?: string;
   changes: ProjectionChange[];
   digest: string;
@@ -127,12 +128,16 @@ function hashes(value: unknown, output: Map<string, string> | Set<string>, stric
     } else output.add(path);
   }
 }
-/** Compare only reviewed Codex pack projections. Neither directory is written. */
-export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[]): ProjectionPreview {
+/**
+ * Compare only reviewed Codex pack projections. Neither directory is written. `previous` names the
+ * packs whose recorded repository files the comparison owns (default: `selected`); a pack in
+ * `previous` but not `selected` is being removed, so its unshared, unmodified files become removals.
+ */
+export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[], previous: readonly PreviewPack[] = selected): ProjectionPreview {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository); const stage = canonicalRoot(staged);
   const budget = { bytes: TOTAL };
-  const before = lock(root, selected, budget, false); const after = lock(stage, selected, budget, true);
+  const before = lock(root, previous, budget, false); const after = lock(stage, selected, budget, selected.length > 0);
   // Refuse unrecorded/extra generated files, rather than silently omitting a side effect.
   let count = 0;
   function walk(directory: string, prefix = '', depth = 0): void {
@@ -165,7 +170,7 @@ export function comparePackProjections(repository: string, staged: string, selec
     const conflict = existing !== undefined && beforeSha256 !== afterSha256 && (!before.selected.has(path) || before.selected.get(path) !== beforeSha256 || before.other.has(path));
     changes.push({ path, operation: beforeSha256 === afterSha256 ? 'unchanged' : conflict ? 'blocked' : next === undefined ? 'remove' : existing === undefined ? 'add' : 'replace', ...(beforeSha256 ? { beforeSha256, before: existing } : {}), ...(afterSha256 ? { afterSha256, after: next } : {}), ...(conflict ? { conflict: 'Existing instructions are modified, unmanaged or shared with a retained owner.' } : {}) });
   }
-  const snapshot = { repository: root, target: 'codex' as const, packs: selected.map(reference), stagedLockSha256: digest(after.text!), ...(before.text ? { previousLockSha256: digest(before.text) } : {}), changes, scope: 'selected-pack-projections-only' as const };
+  const snapshot = { repository: root, target: 'codex' as const, packs: selected.map(reference), ...(after.text ? { stagedLockSha256: digest(after.text) } : {}), ...(before.text ? { previousLockSha256: digest(before.text) } : {}), changes, scope: 'selected-pack-projections-only' as const };
   return { ...snapshot, digest: digest(JSON.stringify(snapshot)) };
 }
 
@@ -212,17 +217,19 @@ const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\n
 /**
  * Explicit network operation in a read-only filesystem sandbox; never touches the selected repository.
  * `files` are written into the private stage (an `apm.yml` is required); the strict staging policy is added here.
+ * `selected` may be empty only when `previous` is not: the plan removes the last declared pack.
  */
-export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = []): Promise<StagedInstall> {
+export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected): Promise<StagedInstall> {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository);
-  if (!selected.length || selected.length > PREVIEW_PACKS.length || new Set(selected).size !== selected.length || selected.some((pack) => !PREVIEW_PACKS.includes(pack))) throw new Error('Select reviewed packs from the fixed catalog.');
+  const catalog = (packs: readonly PreviewPack[]) => packs.length <= PREVIEW_PACKS.length && new Set(packs).size === packs.length && packs.every((pack) => PREVIEW_PACKS.includes(pack));
+  if (!catalog(selected) || !catalog(previous) || (!selected.length && !previous.length)) throw new Error('Select reviewed packs from the fixed catalog.');
   if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
   if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
   // Comparison re-reads it after native work, so this is never a freshness claim.
-  lock(root, selected, { bytes: TOTAL }, false);
+  lock(root, previous, { bytes: TOTAL }, false);
   // Reject before conductorTempDirectory creates or chmods anything, including
   // existing symlink ancestry and child names beginning with two dots.
   if (inside(root, prospectiveCanonical(join(conductorHome(), 'tmp')))) throw new Error('Private staging must be outside the selected repository.');
@@ -242,7 +249,7 @@ export async function stagedNativeInstall(repository: string, selected: readonly
     if (!succeeded(install)) throw previewFailure('install', install);
     const audit = await execute(['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], 120000);
     if (!succeeded(audit)) throw previewFailure('audit', audit);
-    const comparison = comparePackProjections(root, stage, selected);
+    const comparison = comparePackProjections(root, stage, selected, previous);
     const budget = { bytes: 4 * LIMIT };
     const captured = Object.fromEntries(capture.map((name) => {
       if (STAGING_ONLY.has(name) || !['apm.yml', 'apm.lock.yaml', '.gitignore'].includes(name)) throw new Error('Unsupported staged capture.');

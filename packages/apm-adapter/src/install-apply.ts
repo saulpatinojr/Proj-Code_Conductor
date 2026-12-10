@@ -5,7 +5,7 @@ import { ApprovalGate, type Approver, type ApprovalOutcome } from '@code-conduct
 import { conductorHome } from '@code-conductor/core/home';
 import { resolveExecutable } from '@code-conductor/core/processes';
 import { requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
-import { planPackInstall, type InstallPlan } from './install-plan.js';
+import { INSTALL_ACTIONS, planPackInstall, type InstallAction, type InstallPlan } from './install-plan.js';
 import { auditRepositoryReadOnly, canonicalRoot, read, type PreviewPack } from './projection-preview.js';
 
 /**
@@ -22,22 +22,27 @@ export interface AppliedFile { path: string; operation: 'add' | 'replace' | 'rem
 export interface InstallApplication {
   status: 'applied' | 'not-approved';
   repository: string;
+  action: InstallAction;
   pack: string;
   planDigest: string;
   approvals: ApprovalOutcome['records'];
   written: AppliedFile[];
+  /** Directories left empty by removed files and then removed, after the audit passed. */
+  removedDirectories?: string[];
   audit?: { status: 0; outputSha256: string };
   /** Owner-private record of the before-state and each phase; present once anything may be written. */
   evidence?: string;
 }
 export interface ApplyOptions {
+  /** What the reviewed plan does to the pack; defaults to `add`. */
+  action?: InstallAction;
   approver?: Approver;
   ttlMs?: number;
   now?: () => number;
   /** Where the private evidence record is kept; defaults to `<conductor home>/apm-install`. */
   evidenceDirectory?: string;
   /** Injection points for tests; production uses the staged native planner, the resolved APM executable and the read-only native audit. */
-  plan?: (repository: string, pack: PreviewPack) => Promise<InstallPlan>;
+  plan?: (repository: string, pack: PreviewPack, action: InstallAction) => Promise<InstallPlan>;
   audit?: (repository: string) => Promise<{ passed: boolean; status: number | null; outputSha256: string }>;
   apmIdentity?: () => string;
 }
@@ -53,7 +58,7 @@ function steps(plan: InstallPlan): Step[] {
     .map((change): Step => ({ path: change.path, operation: change.operation as Step['operation'], ...(change.beforeSha256 ? { beforeSha256: change.beforeSha256 } : {}), ...(change.after !== undefined ? { after: change.after, afterSha256: change.afterSha256! } : {}) }));
   const order = ['.gitignore', 'apm.yml', 'apm.lock.yaml'];
   const metadata = plan.metadata.filter((change) => change.operation !== 'unchanged').sort((a, b) => order.indexOf(a.path) - order.indexOf(b.path))
-    .map((change): Step => ({ path: change.path, operation: change.operation as 'add' | 'replace', ...(change.beforeSha256 ? { beforeSha256: change.beforeSha256 } : {}), after: change.after, afterSha256: change.afterSha256 }));
+    .map((change): Step => ({ path: change.path, operation: change.operation as Step['operation'], ...(change.beforeSha256 ? { beforeSha256: change.beforeSha256 } : {}), ...(change.after !== undefined ? { after: change.after, afterSha256: change.afterSha256! } : {}) }));
   return [...projections, ...metadata];
 }
 const plannedPaths = (plan: InstallPlan) => [...new Set([...plan.metadata.map((change) => change.path), ...plan.projections.map((change) => change.path)])].sort();
@@ -94,7 +99,7 @@ class Evidence {
   constructor(directory: string, plan: InstallPlan, base: Record<string, unknown>) {
     mkdirSync(directory, { recursive: true, mode: 0o700 }); chmodSync(directory, 0o700);
     this.path = join(directory, `${new Date().toISOString().replace(/[:.]/g, '-')}-${plan.digest.slice(0, 12)}.json`);
-    this.#record = { version: 1, planDigest: plan.digest, pack: plan.pack, ...base };
+    this.#record = { version: 1, planDigest: plan.digest, action: plan.action, pack: plan.pack, ...base };
   }
   write(update: Record<string, unknown>): void {
     Object.assign(this.#record, update, { updatedAt: new Date().toISOString() });
@@ -105,7 +110,7 @@ class Evidence {
 /** Writes and removals inside the repository only: real-directory ancestry, no symlink targets, atomic rename. */
 class Writer {
   readonly #created: string[] = [];
-  readonly #undo: { path: string; before?: string; written?: string }[] = [];
+  readonly #undo: { path: string; before?: string; written?: string; mode?: number }[] = [];
   constructor(private readonly root: string) {}
   #ancestry(path: string): void {
     let current = this.root;
@@ -122,7 +127,7 @@ class Writer {
     const stat = lstatSync(target, { throwIfNoEntry: false });
     if (stat && (stat.isSymbolicLink() || !stat.isFile())) throw new Error(`refusing to replace ${step.path}: it is not a regular file`);
     // Recorded before acting, so a failure inside this very step is also considered for restoration.
-    this.#undo.push({ path: step.path, ...(before !== undefined ? { before } : {}), ...(step.afterSha256 ? { written: step.afterSha256 } : {}) });
+    this.#undo.push({ path: step.path, ...(before !== undefined ? { before } : {}), ...(step.afterSha256 ? { written: step.afterSha256 } : {}), ...(stat ? { mode: stat.mode & 0o777 } : {}) });
     if (step.operation === 'remove') { if (stat) unlinkSync(target); return; }
     const temporary = join(dirname(target), `.${basename(target)}.cc-${randomUUID()}.tmp`);
     try {
@@ -149,7 +154,8 @@ class Writer {
         if (entry.before === undefined) unlinkSync(target);
         else {
           const temporary = join(dirname(target), `.${basename(target)}.cc-${randomUUID()}.tmp`);
-          writeFileSync(temporary, entry.before, { flag: 'wx', mode: stat!.mode & 0o777 }); renameSync(temporary, target);
+          // A removed file is gone, so its mode comes from the record taken before it was removed.
+          writeFileSync(temporary, entry.before, { flag: 'wx', mode: stat ? stat.mode & 0o777 : entry.mode ?? NEW_FILE_MODE }); renameSync(temporary, target);
         }
         restored.push(entry.path);
       } catch { inspect.push(entry.path); }
@@ -157,6 +163,30 @@ class Writer {
     for (const directory of [...this.#created].reverse()) { try { rmdirSync(directory); } catch { /* not empty: something else lives there */ } }
     return { restored, inspect };
   }
+}
+
+/**
+ * After a verified removal: remove directories its removed files left empty, deepest first, up to but
+ * not including the repository root and `.codex` (the client's own folder, which APM also keeps).
+ * A directory that still holds anything is left alone; nothing is ever removed recursively.
+ */
+function removeEmptiedDirectories(root: string, removed: readonly string[]): string[] {
+  const candidates = new Set<string>();
+  for (const path of removed) {
+    const parts = path.split('/').slice(0, -1);
+    for (let depth = parts.length; depth > 0; depth -= 1) {
+      const directory = parts.slice(0, depth).join('/');
+      if (directory !== '.codex') candidates.add(directory);
+    }
+  }
+  const removedDirectories: string[] = [];
+  for (const directory of [...candidates].sort((a, b) => b.split('/').length - a.split('/').length || b.localeCompare(a))) {
+    const target = join(root, directory);
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) continue;
+    try { rmdirSync(target); removedDirectories.push(directory); } catch { /* not empty, or not ours to remove */ }
+  }
+  return removedDirectories;
 }
 
 function failed(cause: string, writer: Writer, evidence: Evidence): Error {
@@ -170,12 +200,16 @@ function failed(cause: string, writer: Writer, evidence: Evidence): Error {
 export async function applyPackInstall(repository: string, pack: PreviewPack, planDigest: string, options: ApplyOptions = {}): Promise<InstallApplication> {
   requireDescriptorLocation('APM install apply');
   if (!/^[a-f0-9]{64}$/.test(planDigest)) throw new PlanRefusal('Pass the full 64-character plan digest from `ccon apm-install --plan`.');
+  const action = options.action ?? 'add';
+  if (!INSTALL_ACTIONS.includes(action)) throw new PlanRefusal('Choose add, update or remove.');
   const root = canonicalRoot(repository);
-  const plan = await (options.plan ?? planPackInstall)(root, pack);
+  const plan = await (options.plan ?? planPackInstall)(root, pack, action);
+  // The digest covers the action too; this only turns a mismatched flag into a readable refusal.
+  if (plan.action !== action || plan.name !== pack) throw new PlanRefusal(`The recomputed plan is not a plan to ${action} ${pack}; nothing was written.`);
   if (plan.digest !== planDigest) throw new PlanRefusal(`The plan changed since it was reviewed (now ${plan.digest}). Review the new plan; nothing was written.`);
   if (plan.blocked.length) throw new PlanRefusal(`The plan is blocked; nothing was written: ${plan.blocked.join('; ')}`);
   const work = steps(plan);
-  if (!work.length) return { repository: root, pack: plan.pack, planDigest: plan.digest, approvals: [], status: 'applied', written: [] };
+  if (!work.length) return { repository: root, action, pack: plan.pack, planDigest: plan.digest, approvals: [], status: 'applied', written: [] };
   const identity = options.apmIdentity ?? apmExecutableIdentity;
   // Resolved inside the approval context, so the gate's rebuild re-hashes it: a swapped binary is a changed context.
   let apm = '';
@@ -188,10 +222,10 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
     repository: root,
     revision: plan.digest,
     recipient: `repository ${root}`,
-    bindings: { planDigest: plan.digest, pack: plan.pack, apm: (apm = identity()), repositoryState: state(root, plan, true), files: work.map((step) => `${step.operation} ${step.path}`).join('\n') },
-    summary: `Write ${work.length} file change(s) for ${plan.pack} (${counts('add')} add, ${counts('replace')} replace, ${counts('remove')} remove), exactly as planned by APM ${plan.apmVersion} in staging, then audit the repository natively. Nothing outside these paths is written.`,
+    bindings: { planDigest: plan.digest, action, pack: plan.pack, ...(plan.from ? { from: plan.from } : {}), apm: (apm = identity()), repositoryState: state(root, plan, true), files: work.map((step) => `${step.operation} ${step.path}`).join('\n') },
+    summary: `${action === 'add' ? 'Add' : action === 'update' ? `Update ${plan.from ?? 'the declared commit'} to` : 'Remove'} ${plan.pack}: write ${work.length} file change(s) (${counts('add')} add, ${counts('replace')} replace, ${counts('remove')} remove), exactly as planned by APM ${plan.apmVersion} in staging, then audit the repository natively. Nothing outside these paths is written.`,
   }]);
-  const result = { repository: root, pack: plan.pack, planDigest: plan.digest, approvals: outcome.records };
+  const result = { repository: root, action, pack: plan.pack, planDigest: plan.digest, approvals: outcome.records };
   if (!outcome.approved) return { ...result, status: 'not-approved', written: [] };
 
   // The approval bound the state it saw; that state must still be the one the plan was computed from.
@@ -225,6 +259,7 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
     throw new Error(`Files changed while the audit ran, so the audit does not describe them: ${drifted.map((step) => step.path).join(', ')}. Not reported as installed; nothing was restored. Evidence: ${evidence.path}`);
   }
   const written = work.map((step) => ({ path: step.path, operation: step.operation, ...(step.afterSha256 ? { sha256: step.afterSha256 } : {}) }));
-  evidence.write({ phase: 'installed', written, audit: { status: 0, outputSha256: audit.outputSha256 } });
-  return { ...result, status: 'applied', written, audit: { status: 0, outputSha256: audit.outputSha256 }, evidence: evidence.path };
+  const removedDirectories = removeEmptiedDirectories(root, work.filter((step) => step.operation === 'remove').map((step) => step.path));
+  evidence.write({ phase: 'installed', written, ...(removedDirectories.length ? { removedDirectories } : {}), audit: { status: 0, outputSha256: audit.outputSha256 } });
+  return { ...result, status: 'applied', written, ...(removedDirectories.length ? { removedDirectories } : {}), audit: { status: 0, outputSha256: audit.outputSha256 }, evidence: evidence.path };
 }

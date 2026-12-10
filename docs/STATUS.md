@@ -124,12 +124,16 @@ adds the exact manifest, lock and `.gitignore` bytes for one reviewed pack on a
 Codex-only manifest (read-only, digest-bound). `ccon apm-install --apply <digest>`
 writes that plan after a fresh digest-bound terminal approval and a passing
 read-only native audit (direct verified writes, accepted ADR 0018 amendment /
-D-080). VS Code offers both under Packs: **Plan pack install** (verified in VS Code
+D-080). `--update` and `--remove` plan and apply moving a pack from another commit to
+its reviewed pin and removing a pack (the lock too, once no pack remains); on APM
+0.40.0 each produced the same tree as native APM on a copy (2026-12-10), and VS Code
+1.150 planned an update through the picker with the repository unchanged. VS Code offers both under Packs: **Plan pack install** (verified in VS Code
 1.150 with APM 0.40.0: the task ran and the review opened, repository unchanged) and
 **Apply a saved plan**, which continues in a terminal for the typed confirmation.
 Remaining: a real VS Code click-through of that terminal confirmation (covered by
-CLI pseudo-terminal runs and extension tests only), local-source/all-target plans
-and safe update/removal remain required under #142. See [APM workflows](APM-WORKFLOWS.md).
+CLI pseudo-terminal runs and extension tests only) and local-source/all-target plans
+remain required under #142. A repository left with an empty format-2 lock by an
+in-place native removal is refused until that lock is removed. See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work
 

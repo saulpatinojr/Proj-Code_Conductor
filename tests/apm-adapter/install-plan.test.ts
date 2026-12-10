@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assemblePlan, ManifestRefusal, planManifest, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
+import { assemblePlan, declaredPacks, ManifestRefusal, planManifest, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
 import { comparePackProjections, reference, type StagedInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '../../packages/apm-adapter/src/pins.js';
 
@@ -30,6 +30,10 @@ describe('planManifest', () => {
     expect(packs).toEqual([github, typescript]);
     expect(text).toBe(existing.replace(`    - ${reference(github)}\n`, `    - ${reference(github)}\n    - ${reference(typescript)}\n`));
   });
+  it('keeps compact flow lists as written when appending', () => {
+    const existing = `name: app\ntargets: [codex]\ndependencies:\n  apm:\n    - ${reference(github)}\n  mcp: []\n${governed}`;
+    expect(planManifest(existing, 'x', typescript).text).toBe(existing.replace(`  mcp: []`, `    - ${reference(typescript)}\n  mcp: []`));
+  });
   it('returns the manifest byte-for-byte when the pack is already declared', () => {
     const existing = `name: app\ntargets: [codex]\ndependencies:\n  apm: [${reference(github)}]\n${governed}`;
     expect(planManifest(existing, 'x', github)).toEqual({ text: existing, packs: [github] });
@@ -48,6 +52,88 @@ describe('planManifest', () => {
   ])('refuses %s instead of guessing its native effect', (_name, manifest, message) => {
     expect(() => planManifest(manifest, 'x', github)).toThrow(ManifestRefusal);
     expect(() => planManifest(manifest, 'x', github)).toThrow(message);
+  });
+});
+
+describe('planManifest updates and removals', () => {
+  const old = '16f41836d65cbf79070ecdb2ef835c78c57b6ae6'.replace(/^1/, '2');
+  const stale = (pack: typeof github | typeof typescript) => `hybridcloudworks/Proj-AgentPacks/${pack}#${old}`;
+  const manifest = (...entries: string[]) => `# platform-owned\nname: app\ntargets: [codex]\ndependencies:\n  apm:\n${entries.map((entry) => `    - ${entry} # keep\n`).join('')}  mcp: []\n${governed}`;
+  it('lists declared packs and whether each is at its reviewed pin', () => {
+    expect(declaredPacks(undefined)).toEqual([]);
+    expect(declaredPacks(manifest(reference(github), stale(typescript)))).toEqual([{ pack: github, reference: reference(github), reviewed: true }, { pack: typescript, reference: stale(typescript), reviewed: false }]);
+  });
+  it('moves a stale pin to the reviewed pin in place, keeping comments and layout', () => {
+    const existing = manifest(reference(github), stale(typescript));
+    const { text, packs } = planManifest(existing, 'x', typescript, 'update');
+    expect(text).toBe(existing.replace(stale(typescript), reference(typescript)));
+    expect(packs).toEqual([github, typescript]);
+  });
+  it('removes one entry and keeps the rest of the manifest', () => {
+    const existing = manifest(reference(github), reference(typescript));
+    const { text, packs } = planManifest(existing, 'x', github, 'remove');
+    expect(text).toBe(existing.replace(`    - ${reference(github)} # keep\n`, ''));
+    expect(packs).toEqual([typescript]);
+  });
+  it('removes the last pack, including one declared at an older commit, leaving an empty list', () => {
+    const { text, packs } = planManifest(manifest(stale(github)), 'x', github, 'remove');
+    expect(packs).toEqual([]);
+    expect(parse(text).dependencies).toEqual({ apm: [], mcp: [] });
+    expect(text.startsWith('# platform-owned\n')).toBe(true);
+  });
+  it.each([
+    ['update without a manifest', undefined, github, 'update', /no apm\.yml/],
+    ['remove without a manifest', undefined, github, 'remove', /no apm\.yml/],
+    ['update of an undeclared pack', manifest(reference(github)), typescript, 'update', /does not declare typescript-distinguished-engineer-pack; plan adding it/],
+    ['remove of an undeclared pack', manifest(reference(github)), typescript, 'remove', /does not declare/],
+    ['update of a pack already at its reviewed pin', manifest(reference(github)), github, 'update', /nothing to update/],
+    ['add of a pack declared at an older commit', manifest(stale(github)), github, 'add', /plan updating it instead/],
+    ['any change while another pack is at an older commit', manifest(stale(github)), typescript, 'add', /declares github-expert-engineer-pack at a commit other than its reviewed pin; plan updating or removing that pack first/],
+    ['an older commit given by an abbreviated hash', manifest(`hybridcloudworks/Proj-AgentPacks/${github}#16f4183`), github, 'update', /not a reviewed pack/],
+  ] as const)('refuses %s', (_name, existing, pack, action, message) => {
+    expect(() => planManifest(existing, 'x', pack, action)).toThrow(ManifestRefusal);
+    expect(() => planManifest(existing, 'x', pack, action)).toThrow(message);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('comparePackProjections across a removal or an update', () => {
+  const skill = '.agents/skills/testing/SKILL.md';
+  const lockOf = (entries: { pack: string; commit: string; files: Record<string, string> }[]) => stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: entries.map(({ pack, commit, files }) => ({ virtual_path: pack, host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: commit, deployed_files: Object.keys(files), deployed_file_hashes: Object.fromEntries(Object.entries(files).map(([path, text]) => [path, 'sha256:' + sha(text)])) })) });
+  function trees(repoFiles: Record<string, string>, stageFiles: Record<string, string>) {
+    const root = mkdtempSync(join(tmpdir(), 'cc-compare-')); roots.push(root);
+    const repo = join(root, 'repo'); const stage = join(root, 'stage');
+    for (const [base, files] of [[repo, repoFiles], [stage, stageFiles]] as const) {
+      mkdirSync(base, { recursive: true });
+      for (const [path, text] of Object.entries(files)) { mkdirSync(join(base, path, '..'), { recursive: true }); writeFileSync(join(base, path), text); }
+    }
+    return { repo, stage };
+  }
+  it('removes the removed pack\'s unmodified files, blocks a modified one and keeps files a retained pack shares', () => {
+    const shared = '.agents/skills/shared/SKILL.md';
+    const ghFiles = { [skill]: '# Skill\n', '.agents/skills/edited/SKILL.md': '# Edited\n', [shared]: '# Shared\n' };
+    const tsFiles = { [shared]: '# Shared\n', '.agents/skills/ts/SKILL.md': '# TS\n' };
+    const stageLock = lockOf([{ pack: typescript, commit: REVIEWED_PACK_PINS[typescript], files: tsFiles }]);
+    const { repo, stage } = trees(
+      { ...ghFiles, ...tsFiles, '.agents/skills/edited/SKILL.md': 'my edit\n', 'apm.lock.yaml': lockOf([{ pack: github, commit: REVIEWED_PACK_PINS[github], files: ghFiles }, { pack: typescript, commit: REVIEWED_PACK_PINS[typescript], files: tsFiles }]) },
+      { ...tsFiles, 'apm.lock.yaml': stageLock });
+    const changes = comparePackProjections(repo, stage, [typescript], [github, typescript]).changes;
+    expect(Object.fromEntries(changes.map((change) => [change.path, change.operation]))).toEqual({ [skill]: 'remove', '.agents/skills/edited/SKILL.md': 'blocked', [shared]: 'unchanged', '.agents/skills/ts/SKILL.md': 'unchanged' });
+    expect(changes.find((change) => change.path === skill)).toMatchObject({ beforeSha256: sha('# Skill\n'), before: '# Skill\n' });
+  });
+  it('accepts a staged tree with no lock once no pack remains', () => {
+    const { repo, stage } = trees({ [skill]: '# Skill\n', 'apm.lock.yaml': lockOf([{ pack: github, commit: REVIEWED_PACK_PINS[github], files: { [skill]: '# Skill\n' } }]) }, { 'apm.yml': 'name: x\n' });
+    const preview = comparePackProjections(repo, stage, [], [github]);
+    expect(preview.changes).toEqual([expect.objectContaining({ path: skill, operation: 'remove' })]);
+    expect(preview.stagedLockSha256).toBeUndefined();
+    // A selected pack must still have a staged lock.
+    expect(() => comparePackProjections(repo, stage, [github])).toThrow(/did not produce a lock/);
+  });
+  it('replaces files an older commit deployed unchanged and removes ones the reviewed commit dropped', () => {
+    const oldCommit = 'b'.repeat(40);
+    const { repo, stage } = trees(
+      { [skill]: '# Old\n', '.agents/skills/dropped/SKILL.md': '# Dropped\n', 'apm.lock.yaml': lockOf([{ pack: typescript, commit: oldCommit, files: { [skill]: '# Old\n', '.agents/skills/dropped/SKILL.md': '# Dropped\n' } }]) },
+      { [skill]: '# New\n', 'apm.lock.yaml': lockOf([{ pack: typescript, commit: REVIEWED_PACK_PINS[typescript], files: { [skill]: '# New\n' } }]) });
+    expect(Object.fromEntries(comparePackProjections(repo, stage, [typescript]).changes.map((change) => [change.path, change.operation]))).toEqual({ [skill]: 'replace', '.agents/skills/dropped/SKILL.md': 'remove' });
   });
 });
 
@@ -89,6 +175,25 @@ describe.skipIf(process.platform !== 'linux')('assemblePlan', () => {
     expect(plan.blocked).toHaveLength(3);
     expect(plan.blocked.join('\n')).toMatch(/rewrote \.gitignore[\s\S]*apm\.lock\.yaml|apm\.lock\.yaml[\s\S]*rewrote \.gitignore/);
     expect(plan.blocked.some((reason) => reason.startsWith(skill + ':'))).toBe(true);
+  });
+  it('plans removing the last pack as removing the lock, and records the action', () => {
+    const projections = { [skill]: '# Skill\n' };
+    const lockText = stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [{ virtual_path: github, host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: REVIEWED_PACK_PINS[github], deployed_files: [skill], deployed_file_hashes: { [skill]: 'sha256:' + sha('# Skill\n') } }] });
+    const manifest = planManifest(undefined, 'repo', github).text;
+    const { repo } = setup({ ...projections, 'apm.yml': manifest, 'apm.lock.yaml': lockText, '.gitignore': 'apm_modules/\n' });
+    const stage = join(repo, '..', 'empty-stage'); mkdirSync(stage);
+    const after = planManifest(manifest, 'repo', github, 'remove').text;
+    const staged: StagedInstall = { comparison: comparePackProjections(repo, stage, [], [github]), audit: { status: 0, outputSha256: '0'.repeat(64) }, captured: { 'apm.yml': after, 'apm.lock.yaml': undefined, '.gitignore': 'apm_modules/\n' } };
+    const plan = assemblePlan(repo, github, [], readMetadata(repo), staged, { action: 'remove', reference: reference(github) });
+    expect(plan.blocked).toEqual([]);
+    expect(plan).toMatchObject({ action: 'remove', name: github, pack: reference(github), packs: [] });
+    expect(plan.metadata.map((change) => [change.path, change.operation])).toEqual([['apm.yml', 'replace'], ['apm.lock.yaml', 'remove'], ['.gitignore', 'unchanged']]);
+    expect(plan.metadata[1]).toEqual({ path: 'apm.lock.yaml', operation: 'remove', beforeSha256: sha(lockText) });
+    expect(plan.projections).toEqual([expect.objectContaining({ path: skill, operation: 'remove' })]);
+    // The action is part of what the digest binds.
+    expect(assemblePlan(repo, github, [], readMetadata(repo), staged, { action: 'update', from: reference(github) }).digest).not.toBe(plan.digest);
+    // While a pack remains declared, a missing staged lock still blocks.
+    expect(assemblePlan(repo, github, [github], readMetadata(repo), staged).blocked).toContain('APM did not produce apm.lock.yaml in staging.');
   });
   it('refuses a staged comparison computed for another repository', () => {
     const first = setup(); const second = setup();

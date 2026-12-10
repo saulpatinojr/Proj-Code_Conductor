@@ -12,7 +12,7 @@ function store(): string { const root = mkdtempSync(join(tmpdir(), 'cc-plan-stor
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 function plan(digest: string, repository = '/repo', overrides: Partial<InstallPlan> = {}): InstallPlan {
   return {
-    repository, target: 'codex', apmVersion: '0.40.0', pack: reference('github-expert-engineer-pack'), packs: [reference('github-expert-engineer-pack')],
+    repository, target: 'codex', apmVersion: '0.40.0', action: 'add', name: 'github-expert-engineer-pack', pack: reference('github-expert-engineer-pack'), packs: [reference('github-expert-engineer-pack')],
     metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repo\n' }, { path: '.gitignore', operation: 'unchanged', beforeSha256: 'b'.repeat(64), afterSha256: 'b'.repeat(64), after: 'dist/\n' }],
     projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'c'.repeat(64), after: '# x\n' }, { path: '.codex/agents/y.toml', operation: 'replace', beforeSha256: 'd'.repeat(64), afterSha256: 'e'.repeat(64), after: 'y' }],
     blocked: [], audit: { status: 0, outputSha256: 'f'.repeat(64) }, digest, scope: 'staged-install-plan', ...overrides,
@@ -30,7 +30,7 @@ describe.skipIf(process.platform === 'win32')('saved install plans', () => {
     expect(readSavedPlan(hex(1), directory)?.plan.digest).toBe(hex(1));
     const listed = listSavedPlans('/repo', directory);
     expect(listed.map((item) => item.digest).sort()).toEqual([hex(1), hex(3)]);
-    expect(listed.find((item) => item.digest === hex(1))).toMatchObject({ counts: { add: 2, replace: 1, remove: 0, unchanged: 1 }, blocked: 0, pack: reference('github-expert-engineer-pack') });
+    expect(listed.find((item) => item.digest === hex(1))).toMatchObject({ counts: { add: 2, replace: 1, remove: 0, unchanged: 1 }, blocked: 0, action: 'add', name: 'github-expert-engineer-pack', pack: reference('github-expert-engineer-pack') });
     expect(listed.find((item) => item.digest === hex(3))?.blocked).toBe(1);
     expect(readdirSync(directory).filter((name) => name.endsWith('.tmp'))).toEqual([]);
   });
@@ -40,6 +40,11 @@ describe.skipIf(process.platform === 'win32')('saved install plans', () => {
     writeFileSync(join(directory, `${hex(2)}.json`), JSON.stringify({ savedAt: 'x', plan: plan(hex(9)) }));
     writeFileSync(join(directory, `${hex(4)}.json`), '{ not json');
     writeFileSync(join(directory, `${hex(5)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...plan(hex(5)), scope: 'something-else' } }));
+    // Plans saved before actions existed, or naming an unknown action or pack, are not plans this version can apply.
+    const { action: _action, ...legacy } = plan(hex(6));
+    writeFileSync(join(directory, `${hex(6)}.json`), JSON.stringify({ savedAt: 'x', plan: legacy }));
+    writeFileSync(join(directory, `${hex(7)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...plan(hex(7)), action: 'purge' } }));
+    writeFileSync(join(directory, `${hex(8)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...plan(hex(8)), name: 'other-pack' } }));
     expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([hex(1)]);
     expect(readSavedPlan('../escape', directory)).toBeUndefined();
     expect(readSavedPlan(hex(2), directory)).toBeUndefined();
@@ -63,6 +68,16 @@ describe.skipIf(process.platform === 'win32')('saved install plans', () => {
 });
 
 describe('planReviewMarkdown', () => {
+  it('names the action, the commit an update moves from, and a removed lock', () => {
+    const update = planReviewMarkdown(plan(hex(1), '/repo', { action: 'update', from: 'hybridcloudworks/Proj-AgentPacks/github-expert-engineer-pack#' + 'b'.repeat(40) }));
+    expect(update).toContain('- **Action:** Update github-expert-engineer-pack to its reviewed pin');
+    expect(update).toContain(`- **Declared before:** \`hybridcloudworks/Proj-AgentPacks/github-expert-engineer-pack#${'b'.repeat(40)}\``);
+    const removal = planReviewMarkdown(plan(hex(2), '/repo', { action: 'remove', packs: [], metadata: [{ path: 'apm.lock.yaml', operation: 'remove', beforeSha256: 'e'.repeat(64) }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'remove', beforeSha256: 'd'.repeat(64) }] }));
+    expect(removal).toContain('- **Action:** Remove github-expert-engineer-pack and the files only it deployed');
+    expect(removal).toContain('| remove | `apm.lock.yaml` | — |');
+    expect(removal).toContain('### `apm.lock.yaml` (remove)\n\nRemoved: APM keeps no lock once no package is declared.');
+    expect(removal).not.toContain('Declared before');
+  });
   it('lists every file and the metadata after-content, and says the plan is not approval', () => {
     const text = planReviewMarkdown(plan(hex(1)), '2026-12-10T00:00:00.000Z');
     expect(text).toContain(`**Plan digest:** \`${hex(1)}\``);

@@ -92,8 +92,8 @@ async function setup(withStart: boolean) {
 }
 /** The bundled-CLI arguments a launched task runs (decoded from the bootstrap payload). */
 function cliArgs(task: any): string[] { return (JSON.parse(Buffer.from(task.execution.args.at(-1), 'base64url').toString('utf8')) as { args: string[] }).args.slice(1); }
-function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', digest: string, blocked: string[] = []): InstallPlan {
-  return { repository: realpathSync(repository), target: 'codex', apmVersion: '0.40.0', pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
+function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', digest: string, blocked: string[] = [], action: InstallPlan['action'] = 'add'): InstallPlan {
+  return { repository: realpathSync(repository), target: 'codex', apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
@@ -190,7 +190,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.opened.at(-1).path).toBe(`/${digest}.md`);
     expect(host.tasks).toHaveLength(0);
     const [message, options] = warn.mock.calls.at(-1)! as any[];
-    expect(message).toBe(`Apply plan ${digest.slice(0, 12)} for typescript-distinguished-engineer-pack?`);
+    expect(message).toBe(`Apply plan ${digest.slice(0, 12)}: add typescript-distinguished-engineer-pack?`);
     expect(options).toMatchObject({ modal: true });
     expect(options.detail).toContain('continuing here is not approval');
     host.picks = ['first']; warn.mockResolvedValueOnce('Continue in terminal' as any);
@@ -214,6 +214,47 @@ describe('extension task, evidence and knowledge events', () => {
     host.picks = ['first']; warn.mockImplementationOnce(async () => { host.trusted = false; return 'Continue in terminal' as any; });
     await host.commands.get('codeConductor.applyPackInstall')!();
     expect(host.tasks).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'linux')('offers only the plan actions that fit the declared packs, and plans and applies a removal', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository;
+    const manifest = (...entries: string[]) => `name: r\ntargets: [codex]\ndependencies:\n  apm: [${entries.join(', ')}]\ncompilation:\n  source_attribution: true\n`;
+    const stale = `hybridcloudworks/Proj-AgentPacks/typescript-distinguished-engineer-pack#${'b'.repeat(40)}`;
+    let offered: string[] = [];
+    writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack'), stale));
+    host.picks = [(items: any[]) => { offered = items.map((item) => item.label); return undefined; }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    // An older commit must be updated or removed before anything else can change.
+    expect(offered).toEqual(['Update typescript-distinguished-engineer-pack', 'Remove typescript-distinguished-engineer-pack']);
+    writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack')));
+    vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
+    const digest = '6'.repeat(64);
+    host.picks = [(items: any[]) => {
+      offered = items.map((item) => item.label);
+      // The finished task saved an add plan and the removal plan; only the removal is this run's.
+      savePlan(installPlan(repository, 'github-expert-engineer-pack', '7'.repeat(64)));
+      savePlan(installPlan(repository, 'github-expert-engineer-pack', digest, [], 'remove'));
+      return items.find((item) => item.label === 'Remove github-expert-engineer-pack');
+    }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(offered).toEqual(['Add typescript-distinguished-engineer-pack', 'Remove github-expert-engineer-pack']);
+    expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--plan', '--remove', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
+    expect(host.opened.at(-1).path).toBe(`/${digest}.md`);
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    host.picks = [(items: any[]) => items.find((item) => item.plan.digest === digest)]; warn.mockResolvedValueOnce('Continue in terminal' as any);
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(warn.mock.calls.at(-1)![0]).toBe(`Apply plan ${digest.slice(0, 12)}: remove github-expert-engineer-pack?`);
+    expect(cliArgs(host.tasks[1])).toEqual(['apm-install', '--apply', digest, '--remove', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
+  });
+  it.skipIf(process.platform !== 'linux')('explains, and starts nothing, when the manifest cannot be planned', async () => {
+    const { run } = await setup(false);
+    writeFileSync(join(run.task.repository, 'apm.yml'), 'name: r\ntargets: [codex, claude]\ncompilation:\n  source_attribution: true\n');
+    const vscode = await import('vscode');
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)![0]).toMatch(/^Cannot plan a pack change for this repository: apm\.yml must declare exactly `targets: \[codex\]`.*No repository files were changed\.$/);
+    expect(host.tasks).toHaveLength(0);
+    expect(host.pickOptions).toHaveLength(0);
   });
   it('refuses pack install planning and applying in Restricted Mode and on remote hosts', async () => {
     await setup(false); host.trusted = false;

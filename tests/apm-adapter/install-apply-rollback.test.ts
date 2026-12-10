@@ -24,7 +24,7 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall rollback', () =>
     const pack = 'github-expert-engineer-pack' as const;
     const add = (path: string, after: string) => ({ path, operation: 'add' as const, afterSha256: sha(after), after });
     const plan = {
-      repository: repo, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, pack: reference(pack), packs: [reference(pack)],
+      repository: repo, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, action: 'add' as const, name: pack, pack: reference(pack), packs: [reference(pack)],
       metadata: [add('apm.yml', 'name: x\n'), add('apm.lock.yaml', 'lock\n'), { path: '.gitignore' as const, operation: 'replace' as const, beforeSha256: sha('dist/\n'), afterSha256: sha('dist/\napm_modules/\n'), after: 'dist/\napm_modules/\n' }],
       projections: [add('.agents/skills/testing/SKILL.md', '# Skill\n')],
       blocked: [], audit: { status: 0 as const, outputSha256: '0'.repeat(64) }, digest: 'a'.repeat(64), scope: 'staged-install-plan' as const,
