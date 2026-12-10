@@ -129,4 +129,56 @@ describe.skipIf(process.platform !== 'linux')('exact selected-pack projection co
     rmSync(join(stage, path)); write(root, 'outside', 'new'); symlinkSync(join(root, 'outside'), join(stage, path)); expect(compare).toThrow(/symlinks/);
     rmSync(join(stage, path)); lock(stage, { '../outside': 'new' }); expect(compare).toThrow(/path/);
   });
+
+  describe('local source (the project\'s own .apm skills)', () => {
+    const notes = '.agents/skills/notes/SKILL.md';
+    const localLock = (root: string, packFiles: Record<string, string>, local: Record<string, string>) => write(root, 'apm.lock.yaml', stringify({
+      lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [entry(pack, packFiles)],
+      deployments: Object.keys(local).map((value) => ({ kind: 'project-relative', target: 'codex', value, owners: ['.'], active_owner: '.' })),
+      local_deployed_files: [...Object.keys(local).map((name) => name.replace(/\/[^/]+$/, '')), ...Object.keys(local)],
+      local_deployed_file_hashes: Object.fromEntries(Object.entries(local).map(([name, text]) => [name, 'sha256:' + sha(text)])),
+    }));
+    function localFixture(stageLocal: Record<string, string>) {
+      const { root, repo, stage } = fixture({ [path]: 'pack' });
+      for (const [name, text] of Object.entries(stageLocal)) write(stage, name, text);
+      localLock(stage, { [path]: 'pack' }, stageLocal);
+      // The staged copy of the local source is input, never a projection.
+      write(stage, '.apm/skills/notes/SKILL.md', Object.values(stageLocal)[0] ?? 'source');
+      return { root, repo, stage, compare: () => comparePackProjections(repo, stage, [pack], [pack], true) };
+    }
+    it('compares local projections with the pack\'s: adds a new one and keeps a deployed one unchanged', () => {
+      const fresh = localFixture({ [notes]: '# Notes\n' });
+      expect(fresh.compare().changes.map((change) => [change.path, change.operation])).toEqual([[notes, 'add'], [path, 'add']]);
+      const deployed = localFixture({ [notes]: '# Notes\n' });
+      localLock(deployed.repo, {}, { [notes]: '# Notes\n' }); write(deployed.repo, notes, '# Notes\n');
+      expect(deployed.compare().changes.find((change) => change.path === notes)?.operation).toBe('unchanged');
+    });
+    it('without local mode leaves local projections to their own owner, as the selected-pack preview does', () => {
+      const { repo, stage } = localFixture({ [notes]: '# Notes\n' });
+      expect(() => comparePackProjections(repo, stage, [pack])).toThrow('Unexpected staged output.');
+    });
+    it('blocks refreshing or removing a deployed local projection, which native APM refuses without its own receipt', () => {
+      const edited = localFixture({ [notes]: '# Notes, edited\n' });
+      localLock(edited.repo, {}, { [notes]: '# Notes\n' }); write(edited.repo, notes, '# Notes\n');
+      const change = edited.compare().changes.find((item) => item.path === notes);
+      expect(change).toMatchObject({ operation: 'blocked' });
+      expect(change?.conflict).toContain('Move .agents/skills/notes/ aside');
+      const removed = localFixture({});
+      localLock(removed.repo, {}, { [notes]: '# Notes\n' }); write(removed.repo, notes, '# Notes\n');
+      expect(removed.compare().changes.find((item) => item.path === notes)?.operation).toBe('blocked');
+      // Once the projection is moved aside, the plan adds it again, as native APM does.
+      rmSync(join(edited.repo, notes));
+      expect(edited.compare().changes.find((item) => item.path === notes)?.operation).toBe('add');
+      rmSync(join(removed.repo, notes));
+      expect(removed.compare().changes.find((item) => item.path === notes)?.operation).toBe('unchanged');
+    });
+    it('blocks a hand-edited local projection and refuses a staged local projection without a hash', () => {
+      const { repo, stage, compare } = localFixture({ [notes]: '# Notes\n' });
+      localLock(repo, {}, { [notes]: '# Notes\n' }); write(repo, notes, '# Hand edited\n');
+      expect(compare().changes.find((change) => change.path === notes)?.conflict).toContain('modified, unmanaged');
+      const text = readFileSync(join(stage, 'apm.lock.yaml'), 'utf8').replace(/local_deployed_file_hashes:[\s\S]*$/, 'local_deployed_file_hashes: {}\n');
+      writeFileSync(join(stage, 'apm.lock.yaml'), text);
+      expect(compare).toThrow('Recorded projection lacks a content hash.');
+    });
+  });
 });

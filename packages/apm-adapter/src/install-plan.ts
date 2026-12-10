@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { basename } from 'node:path';
+import { lstatSync, opendirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { isMap, isScalar, isSeq, parseDocument, stringify, type Document } from 'yaml';
 import { requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
-import { canonicalRoot, lock, PREVIEW_PACKS, read, reference, stagedNativeInstall, type PreviewPack, type ProjectionChange, type StagedInstall } from './projection-preview.js';
+import { canonicalRoot, LOCAL_SOURCE, lock, PREVIEW_PACKS, read, reference, stagedNativeInstall, type PreviewPack, type ProjectionChange, type StagedInstall } from './projection-preview.js';
 import { SUPPORTED_APM_VERSION } from './pins.js';
 
 /**
@@ -18,6 +19,12 @@ import { SUPPORTED_APM_VERSION } from './pins.js';
  *   recorded bytes and no retained package owns them. Removing the last pack removes the lock: that is
  *   what a fresh APM 0.40.0 install of the edited manifest produces, and what `apm prune` leaves. An
  *   in-place native `apm install` instead keeps an empty format-2 lock, which `readableLockFormat` accepts.
+ *   A project with local source keeps its lock, which then records only the local deployments.
+ *
+ * Local source (ADR 0018 §2) is limited to regular, non-executable Markdown skills under
+ * `.apm/skills/<name>/`; anything else under `.apm` refuses the plan. The validated bytes are copied
+ * into staging so native APM reproduces the local deployments and their lock entries, and the plan
+ * binds them: applying refuses once they change.
  */
 export type InstallAction = 'add' | 'update' | 'remove';
 export const INSTALL_ACTIONS: readonly InstallAction[] = ['add', 'update', 'remove'];
@@ -50,6 +57,8 @@ export interface InstallPlan {
   packs: string[];
   metadata: MetadataChange[];
   projections: ProjectionChange[];
+  /** Local source files staged with the plan, sorted by path; absent when the project has none. */
+  localSource?: LocalSourceFile[];
   /** Non-empty means the plan cannot be applied as computed; each entry names the cause. */
   blocked: string[];
   audit: { status: 0; outputSha256: string };
@@ -58,6 +67,52 @@ export interface InstallPlan {
 }
 
 export class ManifestRefusal extends Error {}
+
+export interface LocalSourceFile { path: string; sha256: string }
+const LOCAL_REMEDIATION = 'Local source may hold only regular, non-executable Markdown (.md) files in skill folders under .apm/skills/<name>/, each with a SKILL.md; move anything else out of .apm first.';
+const LOCAL_ENTRIES = 200;
+/**
+ * The project's supported local source, path → exact text, sorted by path; empty when `.apm` is absent.
+ * Throws `ManifestRefusal` for anything outside it. Never follows symlinks.
+ */
+export function readLocalSource(repository: string): Record<string, string> {
+  const root = canonicalRoot(repository);
+  if (!lstatSync(join(root, '.apm'), { throwIfNoEntry: false })) return {};
+  const refuse = (detail: string) => new ManifestRefusal(`${detail} ${LOCAL_REMEDIATION}`);
+  const files: Record<string, string> = {};
+  const skills = new Set<string>();
+  const budget = { bytes: 8 * LIMIT };
+  let count = 0;
+  function walk(directory: string, depth: number): void {
+    const stat = lstatSync(join(root, directory));
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw refuse(`${directory} is not a plain directory.`);
+    const dir = opendirSync(join(root, directory), { bufferSize: 16 });
+    try {
+      for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+        if (++count > LOCAL_ENTRIES) throw refuse(`.apm holds more than ${LOCAL_ENTRIES} entries.`);
+        const path = `${directory}/${entry.name}`;
+        if (entry.isDirectory()) {
+          // .apm/skills/<name>/ and at most four nested folders of Markdown.
+          if ((depth === 0 && entry.name !== 'skills') || depth > 5 || !/^[a-zA-Z0-9_-]+$/.test(entry.name)) throw refuse(`${path} is not supported local source.`);
+          if (depth === 1) skills.add(path);
+          walk(path, depth + 1);
+          continue;
+        }
+        if (!entry.isFile() || !LOCAL_SOURCE.test(path)) throw refuse(`${path} is not supported local source.`);
+        if ((lstatSync(join(root, path)).mode & 0o7111) !== 0) throw refuse(`${path} is executable or carries special permission bits.`);
+        let text: string | undefined;
+        try { text = read(root, path, budget); } catch (error) { throw refuse(`${path} cannot be read safely (${error instanceof Error ? error.message : 'unknown error'}).`); }
+        if (text === undefined) throw new Error('Local source changed while it was read; plan again.');
+        files[path] = text;
+      }
+    } finally { dir.closeSync(); }
+  }
+  walk('.apm', 0);
+  for (const skill of skills) if (files[`${skill}/SKILL.md`] === undefined) throw refuse(`${skill} has no SKILL.md.`);
+  return Object.fromEntries(Object.keys(files).sort().map((path) => [path, files[path]!]));
+}
+/** Path and SHA-256 of each local source file, as a plan records them. */
+export const localSourceFiles = (source: Readonly<Record<string, string>>): LocalSourceFile[] => Object.keys(source).sort().map((path) => ({ path, sha256: digest(source[path]!) }));
 
 const PINNED = /^hybridcloudworks\/Proj-AgentPacks\/([a-z0-9-]+)#([a-f0-9]{40})$/;
 /** One reviewed pack the manifest declares, and whether it is declared at its reviewed pin. */
@@ -163,8 +218,8 @@ function metadataChange(path: MetadataFile, before: string | undefined, after: s
 /** What the plan does to which pack; `add` of `pack` at its reviewed pin when omitted. */
 export interface PlannedChange { action: InstallAction; reference?: string; from?: string }
 
-/** Pure assembly from repository bytes read before staging and the staged native result. */
-export function assemblePlan(repository: string, pack: PreviewPack, packs: readonly PreviewPack[], before: Readonly<Record<MetadataFile, string | undefined>>, staged: StagedInstall, change: PlannedChange = { action: 'add' }): InstallPlan {
+/** Pure assembly from repository bytes read before staging and the staged native result. `local` is the local source staged with it. */
+export function assemblePlan(repository: string, pack: PreviewPack, packs: readonly PreviewPack[], before: Readonly<Record<MetadataFile, string | undefined>>, staged: StagedInstall, change: PlannedChange = { action: 'add' }, local: Readonly<Record<string, string>> = {}): InstallPlan {
   const blocked: string[] = [];
   const metadata: MetadataChange[] = [];
   for (const path of METADATA_FILES) {
@@ -181,7 +236,7 @@ export function assemblePlan(repository: string, pack: PreviewPack, packs: reado
   // Native install may only append ignore rules; a rewrite would discard repository content.
   if (before['.gitignore'] !== undefined && ignore !== undefined && !ignore.startsWith(before['.gitignore'])) blocked.push('APM rewrote .gitignore instead of appending to it.');
   for (const change of staged.comparison.changes) if (change.operation === 'blocked') blocked.push(`${change.path}: ${change.conflict ?? 'conflict'}`);
-  const snapshot = { repository: staged.comparison.repository, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, action: change.action, name: pack, pack: change.reference ?? reference(pack), ...(change.from ? { from: change.from } : {}), packs: packs.map(reference), metadata, projections: staged.comparison.changes, blocked, audit: staged.audit, scope: 'staged-install-plan' as const };
+  const snapshot = { repository: staged.comparison.repository, target: 'codex' as const, apmVersion: SUPPORTED_APM_VERSION, action: change.action, name: pack, pack: change.reference ?? reference(pack), ...(change.from ? { from: change.from } : {}), packs: packs.map(reference), metadata, projections: staged.comparison.changes, ...(Object.keys(local).length ? { localSource: localSourceFiles(local) } : {}), blocked, audit: staged.audit, scope: 'staged-install-plan' as const };
   if (snapshot.repository !== canonicalRoot(repository)) throw new Error('Staged comparison is for a different repository.');
   return { ...snapshot, digest: digest(JSON.stringify(snapshot)) };
 }
@@ -216,12 +271,15 @@ export async function planPackInstall(repository: string, pack: PreviewPack, act
     const orphans = (locked.dependencies ?? []).map((entry) => entry.virtual_path).filter((name) => typeof name !== 'string' || !declared.has(name as PreviewPack));
     if (orphans.length) throw new ManifestRefusal('apm.lock.yaml records packages that apm.yml does not declare; reconcile them natively first.');
   }
-  const files: Record<string, string> = { 'apm.yml': planned.text };
+  // Local source is staged as validated bytes, so native APM reproduces its deployments and lock entries.
+  const local = readLocalSource(root);
+  const files: Record<string, string> = { 'apm.yml': planned.text, ...local };
   if (before['.gitignore'] !== undefined) files['.gitignore'] = before['.gitignore'];
-  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous);
+  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous, true);
   // Refuse a plan computed against metadata that changed while APM ran.
   const after = readMetadata(root);
   if (METADATA_FILES.some((path) => after[path] !== before[path])) throw new Error('Repository APM metadata changed while planning; plan again.');
+  if (JSON.stringify(readLocalSource(root)) !== JSON.stringify(local)) throw new Error('Local source under .apm changed while planning; plan again.');
   const existing = current.find((item) => item.pack === pack)?.reference;
-  return assemblePlan(root, pack, planned.packs, before, staged, action === 'remove' ? { action, reference: existing! } : action === 'update' ? { action, from: existing! } : { action });
+  return assemblePlan(root, pack, planned.packs, before, staged, action === 'remove' ? { action, reference: existing! } : action === 'update' ? { action, from: existing! } : { action }, local);
 }

@@ -5,7 +5,7 @@ import { ApprovalGate, type Approver, type ApprovalOutcome } from '@code-conduct
 import { conductorHome } from '@code-conductor/core/home';
 import { resolveExecutable } from '@code-conductor/core/processes';
 import { requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
-import { INSTALL_ACTIONS, planPackInstall, type InstallAction, type InstallPlan } from './install-plan.js';
+import { INSTALL_ACTIONS, localSourceFiles, planPackInstall, readLocalSource, type InstallAction, type InstallPlan } from './install-plan.js';
 import { auditRepositoryReadOnly, canonicalRoot, read, type PreviewPack } from './projection-preview.js';
 
 /**
@@ -72,6 +72,13 @@ function state(root: string, plan: InstallPlan, modes: boolean): string {
     return modes ? [path, sha(text), (lstatSync(join(root, path)).mode & 0o7777).toString(8)] : [path, sha(text)];
   })));
 }
+/** Paths and hashes of the project's current local source; the plan records the ones it staged. */
+function localState(root: string): string {
+  try { return sha(JSON.stringify(localSourceFiles(readLocalSource(root)))); } catch (error) {
+    throw new PlanRefusal(`Local source under .apm can no longer be read as planned; nothing was written. ${error instanceof Error ? error.message : ''}`.trim());
+  }
+}
+const plannedLocalState = (plan: InstallPlan) => sha(JSON.stringify(plan.localSource ?? []));
 function plannedState(plan: InstallPlan): string {
   const before = new Map<string, string | undefined>([...plan.metadata, ...plan.projections].map((change) => [change.path, change.beforeSha256]));
   return sha(JSON.stringify(plannedPaths(plan).map((path) => before.get(path) === undefined ? [path, null] : [path, before.get(path)])));
@@ -222,7 +229,7 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
     repository: root,
     revision: plan.digest,
     recipient: `repository ${root}`,
-    bindings: { planDigest: plan.digest, action, pack: plan.pack, ...(plan.from ? { from: plan.from } : {}), apm: (apm = identity()), repositoryState: state(root, plan, true), files: work.map((step) => `${step.operation} ${step.path}`).join('\n') },
+    bindings: { planDigest: plan.digest, action, pack: plan.pack, ...(plan.from ? { from: plan.from } : {}), apm: (apm = identity()), repositoryState: state(root, plan, true), localSource: localState(root), files: work.map((step) => `${step.operation} ${step.path}`).join('\n') },
     summary: `${action === 'add' ? 'Add' : action === 'update' ? `Update ${plan.from ?? 'the declared commit'} to` : 'Remove'} ${plan.pack}: write ${work.length} file change(s) (${counts('add')} add, ${counts('replace')} replace, ${counts('remove')} remove), exactly as planned by APM ${plan.apmVersion} in staging, then audit the repository natively. Nothing outside these paths is written.`,
   }]);
   const result = { repository: root, action, pack: plan.pack, planDigest: plan.digest, approvals: outcome.records };
@@ -230,6 +237,7 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
 
   // The approval bound the state it saw; that state must still be the one the plan was computed from.
   if (state(root, plan, false) !== plannedState(plan)) throw new PlanRefusal('Repository files changed since the plan was computed; nothing was written. Plan again.');
+  if (localState(root) !== plannedLocalState(plan)) throw new PlanRefusal('Local source under .apm changed since the plan was computed; nothing was written. Plan again.');
   const budget = { bytes: 64 * LIMIT };
   const before = new Map(work.map((step) => [step.path, read(root, step.path, budget)]));
   const evidence = new Evidence(options.evidenceDirectory ?? join(conductorHome(), 'apm-install'), plan, { repository: root, apm, approvals: outcome.records });

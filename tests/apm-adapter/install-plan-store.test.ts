@@ -78,6 +78,18 @@ describe('planReviewMarkdown', () => {
     expect(removal).toContain('### `apm.lock.yaml` (remove)\n\nRemoved: APM keeps no lock once no package is declared.');
     expect(removal).not.toContain('Declared before');
   });
+  it('lists the local source a plan staged, and ignores a saved plan with malformed local source', () => {
+    const directory = store();
+    const local = plan(hex(1), '/repo', { localSource: [{ path: '.apm/skills/notes/SKILL.md', sha256: '9'.repeat(64) }] });
+    const text = planReviewMarkdown(local);
+    expect(text).toContain('## Local source');
+    expect(text).toContain(`| \`.apm/skills/notes/SKILL.md\` | \`${'9'.repeat(16)}…\` |`);
+    expect(planReviewMarkdown(plan(hex(2)))).not.toContain('## Local source');
+    savePlan(local, directory);
+    writeFileSync(join(directory, `${hex(3)}.json`), JSON.stringify({ savedAt: 'x', plan: plan(hex(3), '/repo', { localSource: [{ path: '../escape.md', sha256: '9'.repeat(64) }] }) }));
+    writeFileSync(join(directory, `${hex(4)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...plan(hex(4)), localSource: 'all' } }));
+    expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([hex(1)]);
+  });
   it('lists every file and the metadata after-content, and says the plan is not approval', () => {
     const text = planReviewMarkdown(plan(hex(1)), '2026-12-10T00:00:00.000Z');
     expect(text).toContain(`**Plan digest:** \`${hex(1)}\``);

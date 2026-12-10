@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { conductorHome } from '@code-conductor/core/home';
 import { readCheckedFile } from '@code-conductor/context-optimizer/checked-read';
 import { INSTALL_ACTIONS, type InstallAction, type InstallPlan } from './install-plan.js';
-import { PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
+import { LOCAL_SOURCE, PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
 
 /**
  * Owner-private store of computed install plans, so a person can review one in VS Code and apply it
@@ -49,7 +49,8 @@ function isPlan(value: unknown): value is InstallPlan {
   const plan = value as Partial<InstallPlan>;
   return plan.scope === 'staged-install-plan' && typeof plan.digest === 'string' && DIGEST.test(plan.digest) && typeof plan.repository === 'string'
     && INSTALL_ACTIONS.includes(plan.action as InstallAction) && PREVIEW_PACKS.includes(plan.name as PreviewPack)
-    && typeof plan.pack === 'string' && Array.isArray(plan.metadata) && Array.isArray(plan.projections) && Array.isArray(plan.blocked);
+    && typeof plan.pack === 'string' && Array.isArray(plan.metadata) && Array.isArray(plan.projections) && Array.isArray(plan.blocked)
+    && (plan.localSource === undefined || (Array.isArray(plan.localSource) && plan.localSource.every((file) => !!file && typeof file === 'object' && typeof file.path === 'string' && LOCAL_SOURCE.test(file.path) && typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/.test(file.sha256))));
 }
 
 /** Read one saved plan by digest; undefined when absent or not a plan this version understands. */
@@ -102,6 +103,10 @@ export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string 
   if (plan.blocked.length) { lines.push('', '## Blocking conflicts', ''); for (const reason of plan.blocked) lines.push(`- ${cell(reason)}`); }
   lines.push('', '## Files', '', '| Operation | Path | SHA-256 after |', '|---|---|---|');
   for (const change of [...plan.projections, ...plan.metadata]) lines.push(`| ${change.operation} | \`${cell(change.path)}\` | ${change.afterSha256 ? `\`${change.afterSha256.slice(0, 16)}…\`` : '—'} |`);
+  if (plan.localSource?.length) {
+    lines.push('', '## Local source', '', 'The project\'s own skills under `.apm/skills`, staged with the plan exactly as read. Their projections are listed above; applying refuses if any of these files changes first.', '', '| Path | SHA-256 |', '|---|---|');
+    for (const file of plan.localSource) lines.push(`| \`${cell(file.path)}\` | \`${file.sha256.slice(0, 16)}…\` |`);
+  }
   lines.push('', '## Metadata after applying', '');
   for (const change of plan.metadata) lines.push(`### \`${cell(change.path)}\` (${change.operation})`, '', change.after === undefined ? 'Removed: APM keeps no lock once no package is declared.' : fenced(change.after, change.path.endsWith('.yml') || change.path.endsWith('.yaml') ? 'yaml' : ''), '');
   lines.push('## Audit', '', `The staged native audit passed (output SHA-256 \`${plan.audit.outputSha256}\`). It describes the staging copy; \`--apply\` audits the repository itself after writing.`, '');

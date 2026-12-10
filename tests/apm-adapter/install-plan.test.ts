@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assemblePlan, declaredPacks, ManifestRefusal, planManifest, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
+import { assemblePlan, declaredPacks, localSourceFiles, ManifestRefusal, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
 import { comparePackProjections, reference, type StagedInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '../../packages/apm-adapter/src/pins.js';
 
@@ -211,8 +211,67 @@ describe.skipIf(process.platform !== 'linux')('assemblePlan', () => {
     // While a pack remains declared, a missing staged lock still blocks.
     expect(assemblePlan(repo, github, [github], readMetadata(repo), staged).blocked).toContain('APM did not produce apm.lock.yaml in staging.');
   });
+  it('records the local source it staged in the digest-bound plan', () => {
+    const { repo, staged } = setup();
+    const result = staged('');
+    const source = { '.apm/skills/notes/SKILL.md': '# Notes\n' };
+    const plan = assemblePlan(repo, github, [github], readMetadata(repo), result, { action: 'add' }, source);
+    expect(plan.localSource).toEqual([{ path: '.apm/skills/notes/SKILL.md', sha256: sha('# Notes\n') }]);
+    const without = assemblePlan(repo, github, [github], readMetadata(repo), result);
+    expect(without.localSource).toBeUndefined();
+    expect(without.digest).not.toBe(plan.digest);
+    expect(assemblePlan(repo, github, [github], readMetadata(repo), result, { action: 'add' }, { '.apm/skills/notes/SKILL.md': '# Edited\n' }).digest).not.toBe(plan.digest);
+  });
   it('refuses a staged comparison computed for another repository', () => {
     const first = setup(); const second = setup();
     expect(() => assemblePlan(second.repo, github, [github], readMetadata(second.repo), first.staged(''))).toThrow(/different repository/);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('readLocalSource', () => {
+  function repository(files: Record<string, string> = {}) {
+    const repo = mkdtempSync(join(tmpdir(), 'cc-local-')); roots.push(repo);
+    for (const [path, text] of Object.entries(files)) { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text, { mode: 0o644 }); }
+    return repo;
+  }
+  const notes = '.apm/skills/notes/SKILL.md';
+  it('is empty without .apm and returns Markdown skills sorted by path', () => {
+    expect(readLocalSource(repository({ 'README.md': 'x' }))).toEqual({});
+    const repo = repository({ [notes]: '# Notes\n', '.apm/skills/notes/refs/style.md': 'Style\n', '.apm/skills/a/SKILL.md': '# A\n' });
+    const source = readLocalSource(repo);
+    expect(Object.keys(source)).toEqual(['.apm/skills/a/SKILL.md', notes, '.apm/skills/notes/refs/style.md']);
+    expect(localSourceFiles(source)).toEqual(Object.keys(source).map((path) => ({ path, sha256: sha(source[path]!) })));
+    // An .apm holding only an empty skills folder stages nothing.
+    const empty = repository(); mkdirSync(join(empty, '.apm/skills'), { recursive: true });
+    expect(readLocalSource(empty)).toEqual({});
+  });
+  it.each([
+    ['another primitive kind', { '.apm/agents/a.agent.md': 'x' }, /\.apm\/agents is not supported/],
+    ['a prompt folder', { '.apm/prompts/p.prompt.md': 'x' }, /\.apm\/prompts is not supported/],
+    ['a file directly in .apm', { '.apm/README.md': 'x' }, /\.apm\/README\.md is not supported/],
+    ['a script in a skill', { [notes]: 'x', '.apm/skills/notes/scripts/run.sh': 'x' }, /run\.sh is not supported/],
+    ['a non-Markdown file', { [notes]: 'x', '.apm/skills/notes/LICENSE': 'x' }, /LICENSE is not supported/],
+    ['a skill without SKILL.md', { '.apm/skills/notes/README.md': 'x' }, /\.apm\/skills\/notes has no SKILL\.md/],
+    ['an unsafe folder name', { '.apm/skills/no tes/SKILL.md': 'x' }, /not supported/],
+    ['folders nested too deep', { [notes]: 'x', '.apm/skills/notes/a/b/c/d/e/x.md': 'x' }, /not supported/],
+  ])('refuses %s', (_name, files, message) => {
+    const repo = repository(files);
+    expect(() => readLocalSource(repo)).toThrow(ManifestRefusal);
+    expect(() => readLocalSource(repo)).toThrow(message);
+  });
+  it('refuses executable, symlinked and hard-linked files, and a symlinked .apm', () => {
+    const executable = repository({ [notes]: 'x' }); chmodSync(join(executable, notes), 0o755);
+    expect(() => readLocalSource(executable)).toThrow(/executable/);
+    const linked = repository({ [notes]: 'x', 'outside.md': 'secret' }); symlinkSync(join(linked, 'outside.md'), join(linked, '.apm/skills/notes/link.md'));
+    expect(() => readLocalSource(linked)).toThrow(/link\.md is not supported/);
+    const hard = repository({ [notes]: 'x' }); linkSync(join(hard, notes), join(hard, '.apm/skills/notes/hard.md'));
+    expect(() => readLocalSource(hard)).toThrow(ManifestRefusal);
+    const folder = repository({ 'elsewhere/skills/notes/SKILL.md': 'x' }); symlinkSync(join(folder, 'elsewhere'), join(folder, '.apm'));
+    expect(() => readLocalSource(folder)).toThrow(/\.apm is not a plain directory/);
+  });
+  it('bounds the number of entries', () => {
+    const files: Record<string, string> = { [notes]: 'x' };
+    for (let index = 0; index < 205; index += 1) files[`.apm/skills/notes/f${index}.md`] = 'x';
+    expect(() => readLocalSource(repository(files))).toThrow(/more than 200 entries/);
   });
 });

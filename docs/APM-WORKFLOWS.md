@@ -126,6 +126,48 @@ pack each produced a tree identical to native `apm install` (plus `apm prune`) o
 the edited manifest, apart from the lock difference above. An edited skill blocked
 the removal with exit 2.
 
+#### Local source (the repository's own skills)
+
+APM also deploys a repository's own content from `.apm/`: for Codex, each folder
+under `.apm/skills/<name>/` is copied to `.agents/skills/<name>/`, and the lock
+records those files under `local_deployed_files` with owner `.`. A plan reproduces
+that. It copies the local source into staging so APM itself writes the local
+projections and lock entries, compares the local projections like the pack's, and
+lists every staged local file with its hash under **Local source** in the review.
+
+- **Supported:** regular, non-executable Markdown (`.md`) files in skill folders
+  under `.apm/skills/<name>/` (at most four nested folders, 200 entries in all), each
+  skill with a `SKILL.md` (ADR 0018 §2: local source is limited to non-executable
+  skills). Anything else under `.apm`, such as `.apm/agents`, prompts, instructions,
+  scripts, `LICENSE` files, symlinks, hard links or executable files, refuses the plan
+  with the path; move it out of `.apm` or plan natively.
+- **Bound to the plan:** the digest covers the local source. `--apply` recomputes the
+  plan, binds the local source into the approval, and refuses if it changed after
+  the approval was given; nothing is written then.
+- **Only additions:** a plan adds a local projection that is not there yet and keeps
+  one that is unchanged. It does not refresh or remove a deployed local projection
+  whose source was edited or deleted: APM 0.40.0 does that only with a deployment
+  receipt from its own earlier install in the same user home, which a staged plan
+  never has, and without one native APM keeps the file and refuses. Such a plan is
+  blocked (exit 2) with the remediation: move `.agents/skills/<name>/` aside (delete
+  it if it holds no edits), then plan again, which adds the current version.
+- **Last pack removed:** the lock stays, recording only the local deployments.
+
+Before this, a plan for a repository with its own `.apm/skills` silently dropped
+the local deployments from the planned lock, which would have left those files
+unowned.
+
+Verified on APM 0.40.0, 2026-12-10, by applying each plan in a pseudo-terminal and
+comparing with native `apm install` (plus `apm prune` for a removal) on a copy:
+adding the GitHub pack to a repository whose one local skill was never installed,
+and to one where it was already installed; adding it after the skill's source was
+edited, and after it was deleted, once the remediation above was followed; and then
+removing that last pack. Each applied tree was identical to native APM's, lock
+included; re-planning after the first add reported every file unchanged, and the
+edited and deleted cases were blocked before the remediation. The plan refused `.apm/agents`, `.apm/prompts`, a script in a skill, an
+executable `SKILL.md`, a skill without `SKILL.md`, a symlink, a hard link and a
+symlinked `.apm`.
+
 ### Applying a plan (CLI)
 
 ```sh

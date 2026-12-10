@@ -17,6 +17,11 @@ const LIMIT = 1024 * 1024;
 const TOTAL = 16 * LIMIT;
 const FILES = 1000;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+/**
+ * Supported local source (ADR 0018 §2): Markdown files of one skill under `.apm/skills/<name>/`.
+ * APM 0.40.0 deploys each such skill folder whole to `.agents/skills/<name>/` for Codex.
+ */
+export const LOCAL_SOURCE = /^\.apm\/skills\/[a-zA-Z0-9_-]+\/(?:[a-zA-Z0-9_-]+\/){0,4}[a-zA-Z0-9_-]+\.md$/;
 
 export interface ProjectionChange {
   path: string;
@@ -76,10 +81,15 @@ export function read(root: string, path: string, budget: { bytes: number }): str
   budget.bytes += LIMIT - Buffer.byteLength(text);
   return text;
 }
-interface Lock { text?: string; selected: Map<string, string>; other: Set<string> }
-export function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean): Lock {
+/** `local`: compared projections the project's own local source deployed (only filled with `local`). */
+interface Lock { text?: string; selected: Map<string, string>; other: Set<string>; local: Set<string> }
+/**
+ * `local`: the project's own (local source) projections are compared with the selected packs'
+ * rather than treated as another owner's.
+ */
+export function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean, local = false): Lock {
   const text = read(root, 'apm.lock.yaml', budget);
-  const result: Lock = { text, selected: new Map(), other: new Set() };
+  const result: Lock = { text, selected: new Map(), other: new Set(), local: new Set() };
   if (!text) { if (required) throw new Error('APM did not produce a lock.'); return result; }
   const value = yaml(text);
   if (!readableLockFormat(value) || value.apm_version !== SUPPORTED_APM_VERSION || !Array.isArray(value.dependencies) || value.dependencies.length > FILES) throw new Error('Unsupported APM lock.');
@@ -95,11 +105,24 @@ export function lock(root: string, selected: readonly string[], budget: { bytes:
       for (const path of entry.deployed_files as string[]) if (safePath(path) && !result.selected.has(path)) throw new Error('Recorded projection lacks a content hash.');
     } else recordedPaths(entry.deployed_files, result.other);
   }
-  hashes(value.local_deployed_file_hashes, result.other);
-  recordedPaths(value.local_deployed_files, result.other);
+  if (local) {
+    const owned = new Map<string, string>();
+    hashes(value.local_deployed_file_hashes, owned, required);
+    for (const [path, hash] of owned) {
+      if (result.selected.has(path) && result.selected.get(path) !== hash) throw new Error('Conflicting projection owners.');
+      result.selected.set(path, hash); result.local.add(path);
+    }
+    const recorded = new Set<string>();
+    recordedPaths(value.local_deployed_files, recorded);
+    for (const path of recorded) if (!owned.has(path)) throw new Error('Recorded projection lacks a content hash.');
+  } else {
+    hashes(value.local_deployed_file_hashes, result.other);
+    recordedPaths(value.local_deployed_files, result.other);
+  }
   if (value.deployments !== undefined) {
     if (!Array.isArray(value.deployments) || value.deployments.length > FILES) throw new Error('Unsupported deployment ownership.');
-    const identities = selected.map((pack) => `hybridcloudworks/proj-agentpacks/${pack}`);
+    // APM records the project's own package as owner `.`.
+    const identities = [...selected.map((pack) => `hybridcloudworks/proj-agentpacks/${pack}`), ...(local ? ['.'] : [])];
     for (const deployment of value.deployments) {
       if (!object(deployment)) throw new Error('Unsupported deployment ownership.');
       if (deployment.kind !== 'project-relative' || typeof deployment.value !== 'string' || !safePath(deployment.value)) continue;
@@ -132,12 +155,13 @@ function hashes(value: unknown, output: Map<string, string> | Set<string>, stric
  * Compare only reviewed Codex pack projections. Neither directory is written. `previous` names the
  * packs whose recorded repository files the comparison owns (default: `selected`); a pack in
  * `previous` but not `selected` is being removed, so its unshared, unmodified files become removals.
+ * With `local`, the project's own local-source projections are compared too (the stage holds the same local source).
  */
-export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[], previous: readonly PreviewPack[] = selected): ProjectionPreview {
+export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[], previous: readonly PreviewPack[] = selected, local = false): ProjectionPreview {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository); const stage = canonicalRoot(staged);
   const budget = { bytes: TOTAL };
-  const before = lock(root, previous, budget, false); const after = lock(stage, selected, budget, selected.length > 0);
+  const before = lock(root, previous, budget, false, local); const after = lock(stage, selected, budget, selected.length > 0, local);
   // Refuse unrecorded/extra generated files, rather than silently omitting a side effect.
   let count = 0;
   function walk(directory: string, prefix = '', depth = 0): void {
@@ -148,7 +172,8 @@ export function comparePackProjections(repository: string, staged: string, selec
         if (++count > 2000) throw new Error('Staged entry count exceeded.');
         const path = prefix + entry.name;
         // Native working state, never deployed: the package cache and (APM 0.40.0) the self-ignored install record.
-        if (!prefix && (entry.name === 'apm_modules' || entry.name === '.apm-local') && entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        // With `local`, `.apm` is the staged copy of the local source: input, never deployed.
+        if (!prefix && (entry.name === 'apm_modules' || entry.name === '.apm-local' || (local && entry.name === '.apm')) && entry.isDirectory() && !entry.isSymbolicLink()) continue;
         if (entry.isSymbolicLink()) throw new Error('Staged symlinks are unsupported.');
         if (entry.isDirectory()) walk(join(directory, entry.name), path + '/', depth + 1);
         else if (!entry.isFile() || (!['apm.yml', 'apm.lock.yaml', 'apm-policy.yml', '.gitignore'].includes(path) && !after.selected.has(path))) throw new Error('Unexpected staged output.');
@@ -168,7 +193,14 @@ export function comparePackProjections(repository: string, staged: string, selec
     const beforeSha256 = existing === undefined ? undefined : digest(existing);
     const afterSha256 = next === undefined ? undefined : digest(next);
     const conflict = existing !== undefined && beforeSha256 !== afterSha256 && (!before.selected.has(path) || before.selected.get(path) !== beforeSha256 || before.other.has(path));
-    changes.push({ path, operation: beforeSha256 === afterSha256 ? 'unchanged' : conflict ? 'blocked' : next === undefined ? 'remove' : existing === undefined ? 'add' : 'replace', ...(beforeSha256 ? { beforeSha256, before: existing } : {}), ...(afterSha256 ? { afterSha256, after: next } : {}), ...(conflict ? { conflict: 'Existing instructions are modified, unmanaged or shared with a retained owner.' } : {}) });
+    // APM 0.40.0 redeploys or removes a local-source projection only with a deployment receipt from
+    // its own earlier install in the user's home, which a staged plan never has; without one it keeps
+    // the file and refuses. Plans are never more permissive: only adding a local projection is planned.
+    const localChange = existing !== undefined && beforeSha256 !== afterSha256 && !conflict && (before.local.has(path) || after.local.has(path));
+    const skill = /^\.agents\/skills\/([^/]+)\//.exec(path)?.[1];
+    const reason = conflict ? 'Existing instructions are modified, unmanaged or shared with a retained owner.'
+      : localChange ? `Local source changed since this projection was deployed, and APM ${SUPPORTED_APM_VERSION} redeploys or removes a local skill only with its own deployment record. Move .agents/skills/${skill ?? '<skill>'}/ aside (delete it if it holds no edits), then plan again.` : undefined;
+    changes.push({ path, operation: beforeSha256 === afterSha256 ? 'unchanged' : reason ? 'blocked' : next === undefined ? 'remove' : existing === undefined ? 'add' : 'replace', ...(beforeSha256 ? { beforeSha256, before: existing } : {}), ...(afterSha256 ? { afterSha256, after: next } : {}), ...(reason ? { conflict: reason } : {}) });
   }
   const snapshot = { repository: root, target: 'codex' as const, packs: selected.map(reference), ...(after.text ? { stagedLockSha256: digest(after.text) } : {}), ...(before.text ? { previousLockSha256: digest(before.text) } : {}), changes, scope: 'selected-pack-projections-only' as const };
   return { ...snapshot, digest: digest(JSON.stringify(snapshot)) };
@@ -218,18 +250,20 @@ const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\n
  * Explicit network operation in a read-only filesystem sandbox; never touches the selected repository.
  * `files` are written into the private stage (an `apm.yml` is required); the strict staging policy is added here.
  * `selected` may be empty only when `previous` is not: the plan removes the last declared pack.
+ * With `local`, `files` may also hold validated local source (`LOCAL_SOURCE` paths), and the
+ * project's local-source projections are compared with the packs'.
  */
-export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected): Promise<StagedInstall> {
+export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected, local = false): Promise<StagedInstall> {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository);
   const catalog = (packs: readonly PreviewPack[]) => packs.length <= PREVIEW_PACKS.length && new Set(packs).size === packs.length && packs.every((pack) => PREVIEW_PACKS.includes(pack));
   if (!catalog(selected) || !catalog(previous) || (!selected.length && !previous.length)) throw new Error('Select reviewed packs from the fixed catalog.');
-  if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name))) throw new Error('Unsupported staged input.');
+  if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name) && !(local && LOCAL_SOURCE.test(name)))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
   if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
   // Comparison re-reads it after native work, so this is never a freshness claim.
-  lock(root, previous, { bytes: TOTAL }, false);
+  lock(root, previous, { bytes: TOTAL }, false, local);
   // Reject before conductorTempDirectory creates or chmods anything, including
   // existing symlink ancestry and child names beginning with two dots.
   if (inside(root, prospectiveCanonical(join(conductorHome(), 'tmp')))) throw new Error('Private staging must be outside the selected repository.');
@@ -239,7 +273,10 @@ export async function stagedNativeInstall(repository: string, selected: readonly
   if (inside(root, scratch)) { rmSync(scratch, { recursive: true, force: true }); throw new Error('Private staging must be outside the selected repository.'); }
   try {
     for (const name of ['project', 'apm-home', 'cache', 'temp']) mkdirSync(join(scratch, name), { mode: 0o700 });
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(stage, name), text, { mode: 0o600 });
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(stage, name)), { recursive: true, mode: 0o700 });
+      writeFileSync(join(stage, name), text, { mode: 0o600, flag: 'wx' });
+    }
     writeFileSync(join(stage, 'apm-policy.yml'), POLICY, { mode: 0o600 });
     const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', stage, '--', apm];
     const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: stage, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
@@ -249,7 +286,7 @@ export async function stagedNativeInstall(repository: string, selected: readonly
     if (!succeeded(install)) throw previewFailure('install', install);
     const audit = await execute(['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], 120000);
     if (!succeeded(audit)) throw previewFailure('audit', audit);
-    const comparison = comparePackProjections(root, stage, selected, previous);
+    const comparison = comparePackProjections(root, stage, selected, previous, local);
     const budget = { bytes: 4 * LIMIT };
     const captured = Object.fromEntries(capture.map((name) => {
       if (STAGING_ONLY.has(name) || !['apm.yml', 'apm.lock.yaml', '.gitignore'].includes(name)) throw new Error('Unsupported staged capture.');
