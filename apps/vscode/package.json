@@ -1,7 +1,7 @@
 {
   "name": "code-conductor-vscode",
-  "displayName": "Architect Code Coductor",
-  "description": "VS Code cockpit for the cloud-architect-first Architect Code Coductor workflow.",
+  "displayName": "Architect Code Conductor",
+  "description": "VS Code cockpit for the cloud-architect-first Architect Code Conductor workflow.",
   "version": "0.2.0",
   "private": true,
   "type": "module",
@@ -50,109 +50,109 @@
     "commands": [
       {
         "command": "codeConductor.refresh",
-        "title": "Architect Code Coductor: Refresh Local Discovery",
+        "title": "Architect Code Conductor: Refresh Local Discovery",
         "icon": "$(refresh)"
       },
       {
         "command": "codeConductor.refreshRuns",
-        "title": "Architect Code Coductor: Refresh Runs",
+        "title": "Architect Code Conductor: Refresh Runs",
         "icon": "$(refresh)"
       },
       {
         "command": "codeConductor.doctor",
-        "title": "Architect Code Coductor: Doctor",
+        "title": "Architect Code Conductor: Doctor",
         "icon": "$(heart)"
       },
       {
         "command": "codeConductor.validate",
-        "title": "Architect Code Coductor: Validate Repository",
+        "title": "Architect Code Conductor: Validate Repository",
         "icon": "$(verified)"
       },
       {
         "command": "codeConductor.plan",
-        "title": "Architect Code Coductor: Plan Task",
+        "title": "Architect Code Conductor: Plan Task",
         "icon": "$(add)"
       },
       {
         "command": "codeConductor.openDecisions",
-        "title": "Architect Code Coductor: Open Decision Register",
+        "title": "Architect Code Conductor: Open Decision Register",
         "icon": "$(book)"
       },
       {
         "command": "codeConductor.nextActions",
-        "title": "Architect Code Coductor: Show Next Actions for Run"
+        "title": "Architect Code Conductor: Show Next Actions for Run"
       },
       {
         "command": "codeConductor.performAction",
-        "title": "Architect Code Coductor: Perform Next Action"
+        "title": "Architect Code Conductor: Perform Next Action"
       },
       {
         "command": "codeConductor.openRun",
-        "title": "Architect Code Coductor: Open Run Summary"
+        "title": "Architect Code Conductor: Open Run Summary"
       },
       {
         "command": "codeConductor.openFile",
-        "title": "Architect Code Coductor: Open Configuration File"
+        "title": "Architect Code Conductor: Open Configuration File"
       },
       {
         "command": "codeConductor.signIn",
-        "title": "Architect Code Coductor: Official Sign-in Guidance"
+        "title": "Architect Code Conductor: Official Sign-in Guidance"
       },
       {
         "command": "codeConductor.selectWorkspace",
-        "title": "Architect Code Coductor: Select Repository",
+        "title": "Architect Code Conductor: Select Repository",
         "icon": "$(folder)"
       },
       {
         "command": "codeConductor.knowledge",
-        "title": "Architect Code Coductor: Browse Knowledge"
+        "title": "Architect Code Conductor: Browse Knowledge"
       },
       {
         "command": "codeConductor.connectKnowledge",
-        "title": "Architect Code Coductor: Connect Knowledge Vault"
+        "title": "Architect Code Conductor: Connect Knowledge Vault"
       },
       {
         "command": "codeConductor.searchKnowledge",
-        "title": "Architect Code Coductor: Search Knowledge Note Text"
+        "title": "Architect Code Conductor: Search Knowledge Note Text"
       },
       {
         "command": "codeConductor.disconnectKnowledge",
-        "title": "Architect Code Coductor: Disconnect Knowledge Vault"
+        "title": "Architect Code Conductor: Disconnect Knowledge Vault"
       },
       {
         "command": "codeConductor.inspectPacks",
-        "title": "Architect Code Coductor: Inspect Pack Provenance"
+        "title": "Architect Code Conductor: Inspect Pack Provenance"
       },
       {
         "command": "codeConductor.discoverPacks",
-        "title": "Architect Code Coductor: Discover APM Pack Catalog",
+        "title": "Architect Code Conductor: Discover APM Pack Catalog",
         "icon": "$(search)"
       },
       {
         "command": "codeConductor.validatePackSelection",
-        "title": "Architect Code Coductor: Validate APM Catalog Selection",
+        "title": "Architect Code Conductor: Validate APM Catalog Selection",
         "icon": "$(verified)"
       },
       {
         "command": "codeConductor.auditPacks",
-        "title": "Architect Code Coductor: Audit Packs"
+        "title": "Architect Code Conductor: Audit Packs"
       },
       {
         "command": "codeConductor.previewPacks",
-        "title": "Architect Code Coductor: Preview Pack Projections"
+        "title": "Architect Code Conductor: Preview Pack Projections"
       },
       {
         "command": "codeConductor.openEvidence",
-        "title": "Architect Code Coductor: Open Stored Gate Evidence"
+        "title": "Architect Code Conductor: Open Stored Gate Evidence"
       },
       {
         "command": "codeConductor.setupOrchestrator",
-        "title": "Architect Code Coductor: Orchestrator Interview / Redo",
+        "title": "Architect Code Conductor: Orchestrator Interview / Redo",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "codeConductor.inspectOrchestrator",
-        "title": "Architect Code Coductor: Inspect Orchestrator Status",
+        "title": "Architect Code Conductor: Inspect Orchestrator Status",
         "icon": "$(list-tree)"
       }
     ],
@@ -160,7 +160,7 @@
       "activitybar": [
         {
           "id": "codeConductor",
-          "title": "Architect Code Coductor",
+          "title": "Architect Code Conductor",
           "icon": "media/conductor.svg"
         }
       ]
@@ -171,19 +171,19 @@
           "id": "codeConductor.runs",
           "name": "Runs",
           "icon": "media/conductor.svg",
-          "contextualTitle": "Architect Code Coductor runs"
+          "contextualTitle": "Architect Code Conductor runs"
         },
         {
           "id": "codeConductor.workstation",
           "name": "Workstation",
           "icon": "media/conductor.svg",
-          "contextualTitle": "Architect Code Coductor workstation"
+          "contextualTitle": "Architect Code Conductor workstation"
         },
         {
           "id": "codeConductor.policy",
           "name": "Policy",
           "icon": "media/conductor.svg",
-          "contextualTitle": "Architect Code Coductor policy",
+          "contextualTitle": "Architect Code Conductor policy",
           "visibility": "collapsed"
         }
       ]
@@ -262,7 +262,7 @@
     "viewsWelcome": [
       {
         "view": "codeConductor.runs",
-        "contents": "Open a repository folder to use Architect Code Coductor.\n[Open Folder](command:vscode.openFolder)",
+        "contents": "Open a repository folder to use Architect Code Conductor.\n[Open Folder](command:vscode.openFolder)",
         "when": "workbenchState == empty"
       },
       {
@@ -282,7 +282,7 @@
       },
       {
         "view": "codeConductor.workstation",
-        "contents": "This workspace is in Restricted Mode. Architect Code Coductor discovers clients and runs processes only in a trusted workspace.\n[Manage Workspace Trust](command:workbench.trust.manage)",
+        "contents": "This workspace is in Restricted Mode. Architect Code Conductor discovers clients and runs processes only in a trusted workspace.\n[Manage Workspace Trust](command:workbench.trust.manage)",
         "when": "!isWorkspaceTrusted"
       }
     ]

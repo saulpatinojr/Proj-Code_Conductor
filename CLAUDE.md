@@ -1,10 +1,10 @@
-# Claude instructions for Architect Code Coductor
+# Claude instructions for Architect Code Conductor
 
 Welcome! This file tells Claude how to work in this repository. It is written for someone fairly new to the project, so if a word is unfamiliar, it is explained the first time it appears.
 
 ## What this repository is
 
-Architect Code Coductor is the cloud-architect-first product direction for this
+Architect Code Conductor is the cloud-architect-first product direction for this
 repository's VS Code-centered multi-agent orchestration system. The goal is to
 help architects carry requirements through evidence-backed options, reviewable
 architecture/IaC artifacts, independent challenge, deterministic checks, and

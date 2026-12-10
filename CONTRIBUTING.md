@@ -1,6 +1,6 @@
-# Contributing to Architect Code Coductor
+# Contributing to Architect Code Conductor
 
-Architect Code Coductor is developed through small, reviewable Git changes with deterministic validation and explicit separation of duties between implementation and approval.
+Architect Code Conductor is developed through small, reviewable Git changes with deterministic validation and explicit separation of duties between implementation and approval.
 
 Product changes must prioritize cloud architects according to
 [`docs/ARCHITECT-WORKFLOW.md`](docs/ARCHITECT-WORKFLOW.md) and ADR 0020 / D-081.
@@ -73,7 +73,7 @@ Every PR must:
 - state the risk class when runtime behavior changes;
 - identify validation performed;
 - update documentation when behavior, policy, or setup changes;
-- keep generated APM projections consistent with `.apm/` source (Architect Code Coductor's own skills; specialist agents live in Agent Packs, ADR 0015);
+- keep generated APM projections consistent with `.apm/` source (Architect Code Conductor's own skills; specialist agents live in Agent Packs, ADR 0015);
 - avoid secrets, tokens, state files, or credential material;
 - satisfy required GitHub Actions checks before merge.
 

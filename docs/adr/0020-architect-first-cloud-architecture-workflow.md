@@ -4,11 +4,12 @@
 - **Date:** 2026-11-10
 - **Scope:** Product priorities, architect workflow, and first-party product presentation
 - **Related:** ADR 0008, ADR 0009, ADR 0011, ADR 0019; D-081
+- **Correction (2026-12-09):** the name was first recorded as "Architect Code Coductor". The owner confirmed that was a typo for "Architect Code Conductor".
 
 ## Context
 
 The owner directed the product to focus on cloud architects and to use the
-user-facing name **Architect Code Coductor**. The product should optimize an
+user-facing name **Architect Code Conductor**. The product should optimize an
 architect's end-to-end workflow, while retaining the existing multi-agent
 orchestration foundations where they serve that goal.
 
@@ -38,7 +39,7 @@ to a provider-specific agent workflow.
    Cloud-specific workflows are not claimed as complete until independently
    validated against their requirements and evidence. No automatic cloud
    provisioning or production approval is introduced by this decision.
-6. Use **Architect Code Coductor** for maintained first-party product prose and
+6. Use **Architect Code Conductor** for maintained first-party product prose and
    display labels. Preserve compatibility identifiers, repository/package
    identities, commands, state paths, API/extension contracts, generated APM
    projections, official names, and immutable historical evidence as described

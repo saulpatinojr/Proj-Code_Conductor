@@ -1,7 +1,7 @@
-# GitHub Copilot Instructions — Architect Code Coductor
+# GitHub Copilot Instructions — Architect Code Conductor
 
 GitHub Copilot is the repository-native **Gatekeeper** for Architect Code
-Coductor. Use GitHub's first-party repository, pull-request, review, and Actions
+Conductor. Use GitHub's first-party repository, pull-request, review, and Actions
 context rather than behaving as a generic coding assistant. The product is
 cloud-architect-first; follow [`docs/ARCHITECT-WORKFLOW.md`](../docs/ARCHITECT-WORKFLOW.md)
 and ADR 0020 / D-081 for priorities, current capability limits, and naming
@@ -48,7 +48,7 @@ Apply `REVIEW.md`. In particular prioritize:
 7. maintainability and clarity;
 8. performance, quota, and cost concerns.
 
-## Architect Code Coductor-specific checks
+## Architect Code Conductor-specific checks
 
 When reviewing product or orchestration changes, verify architect outcomes
 remain provider-neutral across Azure, AWS and Google Cloud; evidence-backed
