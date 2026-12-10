@@ -247,8 +247,8 @@ native Git patch, as the accepted [ADR 0018 amendment](adr/0018-approved-apm-art
 (D-080) records.
 
 Verified in VS Code 1.150 with an installed VSIX on 2026-12-10: **Plan pack install**,
-the review, the modal, and the typed code in the task terminal, for an add and a
-removal with `targets: [claude, codex]`
+the review, the modal, and the typed code in the task terminal, for an add, an update
+and a removal with `targets: [claude, codex]`
 ([evidence](validation/2026-12-10-vscode-pack-apply-clickthrough.md)). After removing
 the last pack, a plan deletes `apm.lock.yaml`, as native APM 0.40.0 does when its
 `apm_modules/` cache is present. Without that cache, native keeps an empty format-2

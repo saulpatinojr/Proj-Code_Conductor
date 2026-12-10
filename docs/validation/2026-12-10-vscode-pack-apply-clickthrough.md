@@ -28,9 +28,8 @@ extension tests.
   Commands ran from their palette titles, and the code was read from the terminal screen
   and typed. The driver scripts were scratch files and are not committed.
 
-This run does not cover keyboard-only or screen-reader use, Windows, macOS or remote
-hosts (refused by design), or an **update** plan through the UI. Updates are covered by
-the CLI runs in [APM workflows](../APM-WORKFLOWS.md). VS Code ran as root in a
+This run does not cover keyboard-only or screen-reader use, or Windows, macOS and
+remote hosts (refused by design). VS Code ran as root in a
 container, so it showed its own "not recommended to run as root" notice.
 
 ## Results
@@ -44,6 +43,26 @@ container, so it showed its own "not recommended to run as root" notice.
 | 5 | Apply, **Continue in terminal**, type a wrong code | The terminal listed the actions and asked for the code. The wrong code exited 1, VS Code showed "task failed", and the repository was unchanged. |
 | 6 | Apply, **Continue in terminal**, type the shown code | Evidence `phase: installed`, 141 files written, native audit status 0. The tree was **identical** to native `apm install` run on a copy with the same `apm.yml`. |
 | 7 | Plan **Remove** of the same pack, then apply with the code | The picker offered "Remove … only files it deployed and that are unchanged". Plan `dc5aad65…` (1 replace, 139 remove) applied with `phase: installed`, 140 files written and 61 emptied folders removed. `.claude` and `.codex` were kept and `.agents` was removed. |
+
+## Update through the UI
+
+A second scratch repository declared `typescript-distinguished-engineer-pack` at the
+older full commit `bc62fd85fc69…`, with `targets: [claude, codex]`, and was installed by
+native APM 0.40.0 and committed. Native APM's `apm_modules/` cache was present. With the
+same VS Code, VSIX and profile:
+
+| # | Step | Observed |
+|---|---|---|
+| 8 | **Plan pack install** after trust | The picker offered Update and Remove for the pack. Plan `2fed97af…` was saved, and its review named the reviewed pin, **Declared before** `…#bc62fd85…`, and **Targets: claude, codex**. The repository was unchanged. |
+| 9 | **Apply a saved plan**, then **Continue in terminal** | The saved plan showed 13 add, 20 replace and 0 remove. The repository was still unchanged at the code prompt. |
+| 10 | Type the shown code | Evidence `phase: installed`, 33 files written, native audit status 0. The tree was **identical** to native `apm install` on a copy with the same `apm.yml`. |
+
+**Defect found and fixed:** the Update choice's description read `declared
+bc62fd85fc69… [28 more characters not shown] → reviewed 97758f943688`. The declared
+commit was shortened with the run-summary truncation, which appends a note. It is now
+cut to 12 characters like the reviewed pin, and an extension test checks the exact
+description. A VSIX rebuilt with the fix and opened on the same repository at the older
+commit showed `declared bc62fd85fc69 → reviewed 97758f943688`.
 
 ## Finding: lock after removing the last pack depends on APM's cache
 
