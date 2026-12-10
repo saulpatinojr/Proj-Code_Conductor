@@ -22,6 +22,27 @@ export interface NextAction {
   evidenceIds: string[];
 }
 
+/**
+ * The merge decision the stored evidence supports. A recorded `ready` is only kept when
+ * the approvals, results and blocking gates agree; otherwise it is demoted, so no surface
+ * (tree, summary, picker or `ccon next`) presents contradictory evidence as ready.
+ * Returns undefined when no decision is recorded.
+ */
+export function verifiedDecision(manifest: RunManifest): string | undefined {
+  const recorded = manifest.mergeDecision?.decision;
+  if (recorded !== 'ready') return recorded;
+  if (['R3', 'R4'].includes(manifest.task.risk)) return 'human_required';
+  if (manifest.approvals?.some((item) => item.status !== 'approved')) return 'human_required';
+  if (!manifest.assignments.length || manifest.assignments.some((assignment) => !manifest.results.some((item) => item.assignmentId === assignment.id && item.status === 'completed')) || manifest.results.some((item) => item.recommendation === 'human_required')) return 'human_required';
+  if (manifest.results.some((item) => item.recommendation === 'changes_required')) return 'changes_required';
+  if (manifest.results.some((item) => item.findings.some((finding) => finding.blocking)) || !manifest.gates.length || manifest.gates.some((gate) => gate.blocking === true && gate.status !== 'passed')) return 'changes_required';
+  // Legacy records lack the native gate-policy distinction. Do not infer it
+  // from a gate name or an advisory pass, even if the stored decision is ready.
+  if (manifest.gates.some((gate) => typeof gate.blocking !== 'boolean')) return 'human_required';
+  if (!manifest.gates.some((gate) => gate.blocking === true && gate.status === 'passed')) return 'changes_required';
+  return 'ready';
+}
+
 export interface NextActionOptions {
   /** Only worktrees under this directory are offered for native review (imported manifests may name arbitrary paths). */
   worktreeRoot?: string;
@@ -257,18 +278,22 @@ export function nextActions(manifest: RunManifest, options: NextActionOptions = 
   const results = new Map((manifest.results ?? []).map((result) => [result.assignmentId, result]));
   const committed = worktrees.filter((worktree) => (results.get(worktree.assignmentId)?.changes ?? []).length > 0);
   const builder = committed.find((worktree) => assignments.get(worktree.assignmentId)?.role === 'builder') ?? committed[0];
-  if (manifest.mergeDecision?.decision === 'ready' && builder && !gitStopped) {
+  const decision = verifiedDecision(manifest);
+  const demoted = manifest.mergeDecision?.decision === 'ready' && decision !== 'ready';
+  if (decision === 'ready' && builder && !gitStopped) {
     const action = {
       kind: 'prepare_pull_request' as const, title: 'Open a draft pull request',
       detail: 'Deterministic gates and required reviews passed locally. `ccon pr` previews the branch and scans exactly the commits it would push; with --create it asks in this terminal, pushes that commit and opens the draft. Pushing and opening a pull request are your actions; merge remains a GitHub decision under branch protection and review.',
-      surface: 'github' as const, assignmentId: builder.assignmentId, path: builder.path, evidenceIds: manifest.mergeDecision.evidenceIds,
+      surface: 'github' as const, assignmentId: builder.assignmentId, path: builder.path, evidenceIds: manifest.mergeDecision?.evidenceIds ?? [],
     };
     // Only plain identifiers go into a command: one such as `--create` would change what it does.
     actions.push(PLAIN_ID.test(manifest.runId) && PLAIN_ID.test(builder.assignmentId)
       ? withCommands(action, [['ccon', 'pr', '--run', manifest.runId, '--assignment', builder.assignmentId], ['ccon', 'pr', '--run', manifest.runId, '--assignment', builder.assignmentId, '--create']])
       : { ...action, detail: `${action.detail} (No command is shown because the run or assignment identifier is not plain.)` });
-  } else if (manifest.mergeDecision?.decision === 'human_required' && !actions.some((action) => action.kind === 'approve_interactively' || action.kind === 'decide' || action.kind === 'manual_handoff' || action.kind === 'github_review' || action.kind === 'inspect_git_configuration')) {
-    actions.push({ kind: 'decide', title: 'Human decision required', detail: manifest.mergeDecision.rationale, surface: 'github', evidenceIds: manifest.mergeDecision.evidenceIds });
+  } else if ((decision === 'human_required' || demoted) && manifest.mergeDecision && !actions.some((action) => action.kind === 'approve_interactively' || action.kind === 'decide' || action.kind === 'manual_handoff' || action.kind === 'github_review' || action.kind === 'inspect_git_configuration')) {
+    actions.push(demoted
+      ? { kind: 'decide', title: 'Human decision required', detail: `The run recorded "ready", but its stored approvals, results or blocking gates do not support it (${decision}). Review the run summary before opening a pull request.`, surface: 'github', evidenceIds: manifest.mergeDecision.evidenceIds }
+      : { kind: 'decide', title: 'Human decision required', detail: manifest.mergeDecision.rationale, surface: 'github', evidenceIds: manifest.mergeDecision.evidenceIds });
   }
   const shell = options.shell ?? DEFAULT_SHELL;
   return actions.map((action) => present(action, shell));

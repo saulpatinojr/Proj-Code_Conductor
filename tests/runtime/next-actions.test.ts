@@ -25,6 +25,8 @@ const manifest = (overrides: Partial<RunManifest> = {}): RunManifest => ({
   runId: 'CC-1', task: { id: 'T-1', objective: "Fix the 'flaky' test", repository: '/work/repo', acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: '2026-10-16T00:00:00Z' },
   assignments: [builder, reviewer], results: [], gates: [], ...overrides,
 });
+// A run the stored evidence supports as ready needs at least one passed blocking gate.
+const passedGate = { gate: 'tests', status: 'passed' as const, blocking: true, evidenceIds: ['E-1'] };
 const worktree = { assignmentId: 'A-1', path: `${ROOT}/abc/T-1/builder-codex`, branch: 'cc/T-1/builder-codex', baseSha: 'a'.repeat(40) };
 
 describe('next actions', () => {
@@ -97,23 +99,43 @@ describe('next actions', () => {
   });
 
   it('offers native diff review and a person-run draft pull request when ready', () => {
-    const actions = nextActions(manifest({ results: [result(builder, { changes: ['src/a.ts'] }), result(reviewer)], worktrees: [worktree], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: ['E-1'] } }), { worktreeRoot: ROOT });
+    const actions = nextActions(manifest({ results: [result(builder, { changes: ['src/a.ts'] }), result(reviewer)], worktrees: [worktree], gates: [passedGate], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: ['E-1'] } }), { worktreeRoot: ROOT });
     expect(actions.map((action) => action.kind)).toEqual(['review_changes', 'prepare_pull_request']);
     expect(actions[0]).toMatchObject({ surface: 'source_control', path: worktree.path });
     // ccon pr scans exactly what it pushes; a raw git push would publish whatever the branch holds now.
     expect(actions[1]?.commands).toEqual([['ccon', 'pr', '--run', 'CC-1', '--assignment', builder.id], ['ccon', 'pr', '--run', 'CC-1', '--assignment', builder.id, '--create']]);
   });
 
+  it('offers no pull request when stored evidence contradicts a recorded ready decision', () => {
+    const ready = (overrides: Partial<RunManifest>) => nextActions(manifest({ results: [result(builder, { changes: ['src/a.ts'] }), result(reviewer)], worktrees: [worktree], gates: [passedGate], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: ['E-1'] }, ...overrides }), { worktreeRoot: ROOT });
+    const approval = (status: ApprovalRecord['status']): ApprovalRecord => ({ requestDigest: 'f'.repeat(64), action: 'deployment', runId: 'CC-1', taskId: 'T-1', recipient: 'github', revision: 'b'.repeat(40), status, decidedAt: '2026-10-16T00:00:00Z' } as ApprovalRecord);
+    const contradictions: Array<[string, Partial<RunManifest>]> = [
+      ['no gates', { gates: [] }],
+      ['failed blocking gate', { gates: [{ ...passedGate, status: 'failed' }] }],
+      ['only advisory gates', { gates: [{ ...passedGate, blocking: false }] }],
+      ['legacy gate without policy', { gates: [{ gate: 'tests', status: 'passed', evidenceIds: [] }] }],
+      ['R3 risk', { task: { ...manifest().task, risk: 'R3' } }],
+      ...(['denied', 'missing', 'expired', 'changed'] as const).map((status): [string, Partial<RunManifest>] => [`${status} approval`, { approvals: [approval(status)] }]),
+    ];
+    expect(ready({}).map((action) => action.kind)).toEqual(['review_changes', 'prepare_pull_request']);
+    for (const [name, overrides] of contradictions) {
+      const actions = ready(overrides);
+      expect(actions.map((action) => action.kind), name).not.toContain('prepare_pull_request');
+      expect(actions.some((action) => action.kind === 'decide' || action.kind === 'approve_interactively'), name).toBe(true);
+    }
+    expect(ready({ gates: [] }).find((action) => action.kind === 'decide')?.detail).toContain('do not support it (changes_required)');
+  });
+
   it('shows no pull-request command for an identifier that is not plain', () => {
     const odd = assignment('--create', 'builder', 'codex', ['observe', 'recommend', 'modify_worktree']);
-    const actions = nextActions(manifest({ results: [result(odd, { changes: ['src/a.ts'] })], worktrees: [{ ...worktree, assignmentId: '--create' }], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: [] } }), { worktreeRoot: ROOT });
+    const actions = nextActions(manifest({ assignments: [odd], results: [result(odd, { changes: ['src/a.ts'] })], worktrees: [{ ...worktree, assignmentId: '--create' }], gates: [passedGate], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: [] } }), { worktreeRoot: ROOT });
     const pr = actions.find((action) => action.kind === 'prepare_pull_request');
     expect(pr?.commands).toBeUndefined();
     expect(pr?.detail).toContain('No command is shown because the run or assignment identifier is not plain.');
   });
 
   it('does not offer a pull request when the builder committed nothing', () => {
-    const actions = nextActions(manifest({ results: [result(builder), result(reviewer)], worktrees: [worktree], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: [] } }), { worktreeRoot: ROOT });
+    const actions = nextActions(manifest({ results: [result(builder), result(reviewer)], worktrees: [worktree], gates: [passedGate], mergeDecision: { decision: 'ready', rationale: 'ok', evidenceIds: [] } }), { worktreeRoot: ROOT });
     expect(actions.map((action) => action.kind)).toEqual(['review_changes']);
   });
 

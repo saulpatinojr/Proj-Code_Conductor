@@ -109,7 +109,9 @@ Required GitHub CI passed and independent code/architecture review plus GitHub
 review findings were addressed before merge.
 This is not an installed-VSIX desktop walkthrough or a repository installation.
 
-The official APM 0.33.0 Linux archive was checked against its published SHA-256.
+The official APM 0.33.0 Linux archive was checked against its published SHA-256
+(historical evidence; the supported pin is now 0.40.0 and the install findings below
+have not been re-verified on it).
 `apm targets`, native audit and the built CLI audit passed all 31 checks with no
 drift against this repository's unchanged package source/projections.
 
@@ -144,8 +146,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): a row contract
   test (`tests/vscode/extension-events.test.ts`) now walks every row of the three views and
   requires each command to be registered, contributed and to produce a visible result, and
-  each inert leaf to explain itself. Remaining: real installed-VSIX interaction and host
-  evidence (Windows plus one other host).
+  each inert leaf to explain itself. The Marketplace 0.2.0 package passed the 12-check
+  installed-VSIX smoke on Linux (VS Code 1.150.0) after a clean-machine watcher fix
+  ([evidence](validation/2026-12-10-marketplace-vsix-smoke.md)). Remaining: Windows host
+  evidence and a real click-through.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM

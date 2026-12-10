@@ -176,7 +176,7 @@ SOUL/MEMORY content cannot grant runtime authority or contain credentials.
 
 Catalog expansion and orchestration-file ownership/runtime integration require the
 reviewed boundaries in [ADR 0018](adr/0018-approved-apm-artifact-deployment.md) and
-the proposed [ADR 0019](adr/0019-pack-controls-and-orchestrator-blueprint.md).
+the accepted [ADR 0019](adr/0019-pack-controls-and-orchestrator-blueprint.md).
 
 [ADR 0018](adr/0018-approved-apm-artifact-deployment.md) defines the remaining
 preview/approval/artifact-application boundary. Native fixture testing reproduced
@@ -193,7 +193,9 @@ update/removal are still required. Existing APM owns resolution and lock generat
 Architect Code Conductor must not hand-edit the lock or overwrite human instructions.
 
 The official 0.33.0 CLI advertises `install --dry-run`, `--only apm`, `--target`,
-`--no-trust-bin` and `--root`. Before exposing installation, validate their actual
+`--no-trust-bin` and `--root`. These findings, and the reinstall behavior above, were
+observed on APM 0.33.0; the supported pin is now 0.40.0 (D-077), and they have not
+been re-verified on it. Before exposing installation, re-check them on the pinned version and validate their actual
 semantics using disposable repositories, conflict fixtures, hook/MCP boundaries
 and exact generated diffs. A package preview must not invoke a provider, start an
 MCP server or execute package hooks. A summary of package names alone is not an
