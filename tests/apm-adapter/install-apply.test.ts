@@ -151,7 +151,7 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
   it('never overwrites a human edit made after the write when restoring (ADR 0018 §9)', async () => {
     const { repo, ignore, options, evidence } = setup();
     const audit = async (root: string) => { writeFileSync(join(root, skill), 'my own notes\n'); return { passed: false, status: 1, outputSha256: 'd'.repeat(64) }; };
-    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(new RegExp(`left as they are: ${skill.replace(/\./g, '\\.')}`));
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(`left as they are: ${skill}.`);
     expect(readFileSync(join(repo, skill), 'utf8')).toBe('my own notes\n');
     expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toBe(ignore);
     expect(existsSync(join(repo, 'apm.lock.yaml'))).toBe(false);
