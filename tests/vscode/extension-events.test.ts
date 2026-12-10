@@ -425,6 +425,30 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.pickOptions.at(-1)?.placeHolder).toBe(`${run.runId}: changes_required`);
   });
 
+  it('lists recorded approvals as evidence that opens the summary and never acts', async () => {
+    const { runPath, run } = await setup(false);
+    const at = new Date().toISOString();
+    const record = (action: string, status: string, recipient?: string) => ({ requestDigest: 'f'.repeat(64), action, runId: run.runId, taskId: 'T', ...(recipient ? { recipient } : {}), revision: 'b'.repeat(40), status, approver: 'terminal', requestedAt: at, decidedAt: at, summary: `${action} \u001b[31mrecipient\u001b[0m` });
+    const approvals = [record('local_execution', 'approved', 'openai/codex@cli'), record('context_disclosure', 'denied', 'anthropic/claude@cli'), record('commit', 'missing'), record('deployment', 'expired', 'github'), record('local_execution', 'changed', 'local:deterministic-gates')];
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, approvals }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const node = rows().find((row: any) => row.contextValue === 'run').children.find((row: any) => row.label === 'Approvals');
+    expect(node.description).toBe('4 of 5 not approved');
+    expect(node.children.map((child: any) => [child.label, child.description.split(' · ')[0], child.icon])).toEqual([
+      ['local_execution → openai/codex@cli', 'approved', 'pass'],
+      ['context_disclosure → anthropic/claude@cli', 'denied', 'error'],
+      ['commit', 'missing', 'warning'],
+      ['deployment → github', 'expired', 'warning'],
+      ['local_execution → local:deterministic-gates', 'changed', 'warning'],
+    ]);
+    for (const child of node.children) {
+      expect(child.command.command).toBe('codeConductor.openRun');
+      expect(child.command.arguments).toEqual([run.runId]);
+      expect(String(child.tooltip)).not.toContain('\u001b');
+      expect(String(child.tooltip)).toContain('never authorizes another action');
+    }
+  });
+
   it('coalesces file changes and refreshes from stored evidence', async () => {
     const { runPath, run } = await setup(false);
     run.task.objective = 'Updated objective'; writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));
