@@ -142,6 +142,14 @@
         "title": "Architect Code Conductor: Preview Pack Projections"
       },
       {
+        "command": "codeConductor.planPackInstall",
+        "title": "Architect Code Conductor: Plan Pack Install"
+      },
+      {
+        "command": "codeConductor.applyPackInstall",
+        "title": "Architect Code Conductor: Apply a Saved Pack Install Plan"
+      },
+      {
         "command": "codeConductor.openEvidence",
         "title": "Architect Code Conductor: Open Stored Gate Evidence"
       },
