@@ -144,8 +144,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): a row contract
   test (`tests/vscode/extension-events.test.ts`) now walks every row of the three views and
   requires each command to be registered, contributed and to produce a visible result, and
-  each inert leaf to explain itself. Remaining: real installed-VSIX interaction and host
-  evidence (Windows plus one other host).
+  each inert leaf to explain itself. The Marketplace 0.2.0 package passed the 12-check
+  installed-VSIX smoke on Linux (VS Code 1.150.0) after a clean-machine watcher fix
+  ([evidence](validation/2026-12-10-marketplace-vsix-smoke.md)). Remaining: Windows host
+  evidence and a real click-through.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM

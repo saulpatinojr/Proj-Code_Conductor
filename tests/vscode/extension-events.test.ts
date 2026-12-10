@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
+  watchers: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -18,7 +18,7 @@ vi.mock('vscode', async () => {
     EventEmitter: class { handlers = new Set<(value: any) => void>(); event = (handler: (value: any) => void) => { this.handlers.add(handler); return { dispose: () => this.handlers.delete(handler) }; }; fire(value: any) { host.changes.push(value); for (const handler of this.handlers) handler(value); } },
     TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 },
     TaskScope: { Workspace: 1 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
-    Task: class { presentationOptions = {}; constructor(public definition: any) {} }, ProcessExecution: class {}, RelativePattern: class {},
+    Task: class { presentationOptions = {}; constructor(public definition: any) {} }, ProcessExecution: class {}, RelativePattern: class { constructor(public base: string, public pattern: string) {} },
     extensions: { getExtension: () => undefined },
     workspace: {
       get isTrusted() { return host.trusted; }, get textDocuments() { return [...host.documents.values()]; }, get workspaceFolders() { return host.folders; },
@@ -29,7 +29,7 @@ vi.mock('vscode', async () => {
         return host.documents.get(key);
       },
       onDidChangeWorkspaceFolders: listen('folders'), onDidGrantWorkspaceTrust: listen('trust'),
-      createFileSystemWatcher: () => ({ dispose() {}, onDidCreate: listen('fileCreate'), onDidChange: listen('fileChange'), onDidDelete: listen('fileDelete') }),
+      createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); return { dispose() {}, onDidCreate: listen('fileCreate'), onDidChange: listen('fileChange'), onDidDelete: listen('fileDelete') }; },
     },
     window: {
       createStatusBarItem: () => ({ show() {}, dispose() {} }),
@@ -68,7 +68,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
-  host.cloneTaskExecutions = false;
+  host.cloneTaskExecutions = false; host.watchers = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -378,6 +378,36 @@ describe('extension task, evidence and knowledge events', () => {
       expect(rows().some((row: any) => row.contextValue === 'run')).toBe(false);
     }
   });
+  it('starts watching the run store once it exists on a clean machine, without creating it', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-28T01:00:00Z'));
+    temp = mkdtempSync(join(tmpdir(), 'cc-host-'));
+    const repository = join(temp, 'repository'); mkdirSync(repository);
+    const extension = join(temp, 'extension'); mkdirSync(join(extension, 'dist'), { recursive: true }); writeFileSync(join(extension, 'dist/ccon.js'), '');
+    const runs = join(temp, 'home/runs');
+    vi.stubEnv('CODE_CONDUCTOR_HOME', join(temp, 'home'));
+    host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
+    await activate({ subscriptions, extensionPath: extension, workspaceState: { get: () => undefined, update: async () => {} } } as any);
+    // A watcher on a missing folder never receives events, and activation must not create private state.
+    expect(host.watchers).toEqual([]);
+    expect(existsSync(join(temp, 'home'))).toBe(false);
+    const write = (runId: string, objective: string) => {
+      mkdirSync(join(runs, runId), { recursive: true });
+      writeFileSync(join(runs, runId, 'manifest.json'), JSON.stringify({ runId, task: { id: 'T', objective, repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, assignments: [], results: [], gates: [] }));
+    };
+    write('CC-first', 'First run on a clean machine');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(host.watchers).toHaveLength(1);
+    expect(host.watchers[0].base).toBe(runs);
+    expect(JSON.stringify(rows())).toContain('First run on a clean machine');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(host.watchers).toHaveLength(1);
+    // The armed watcher now drives refresh without a manual command.
+    write('CC-second', 'Second run seen through the watcher');
+    host.listeners.get('fileCreate')!({ path: watcherPath(join(runs, 'CC-second', 'manifest.json')) });
+    await vi.advanceTimersByTimeAsync(151);
+    expect(JSON.stringify(rows())).toContain('Second run seen through the watcher');
+  });
+
   it('coalesces file changes and refreshes from stored evidence', async () => {
     const { runPath, run } = await setup(false);
     run.task.objective = 'Updated objective'; writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));

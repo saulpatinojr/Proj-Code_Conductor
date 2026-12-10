@@ -682,7 +682,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
 
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleRunRefresh = (): void => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { refreshTimer = undefined; void refreshViews(); }, 150);
+  };
+  let captureRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const changedRunFile = (uri: vscode.Uri): void => {
+    if (/\/(manifest\.json|events\.jsonl)$/.test(uri.path)) scheduleRunRefresh();
+    else if (/\/tool-output\/E-[A-Za-z0-9-]{8,80}\.(json|stdout|stderr)$/.test(uri.path) && !captureRefreshTimer) captureRefreshTimer = setTimeout(() => { captureRefreshTimer = undefined; evidence.refresh(); }, 150);
+  };
+  context.subscriptions.push({ dispose: () => { if (refreshTimer) clearTimeout(refreshTimer); if (captureRefreshTimer) clearTimeout(captureRefreshTimer); } });
+  // VS Code delivers no events for a watcher whose base folder did not exist when it was
+  // created, and on a clean machine the run store appears only with the first run. Arm the
+  // watcher once the folder exists; every refresh (including task end) checks again. Nothing
+  // is created here: activation never writes to the run store.
+  let runWatcherArmed = false;
+  const armRunWatcher = (): void => {
+    if (runWatcherArmed) return;
+    try { if (!lstatSync(runsDirectory()).isDirectory()) return; } catch { return; }
+    runWatcherArmed = true;
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(runsDirectory(), '{*/manifest.json,*/events.jsonl,*/tool-output/*}'));
+    context.subscriptions.push(watcher, watcher.onDidCreate(changedRunFile), watcher.onDidChange(changedRunFile), watcher.onDidDelete(changedRunFile));
+  };
+
   const refreshViews = async (): Promise<void> => {
+    armRunWatcher();
     runRows = runNodes();
     if (expiryTimer) clearTimeout(expiryTimer);
     const expiries = runRows.flatMap((node) => node.nextRefreshAt === undefined ? [] : [node.nextRefreshAt]);
@@ -696,18 +721,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   await refreshViews();
   context.subscriptions.push({ dispose: () => { if (expiryTimer) clearTimeout(expiryTimer); } });
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-  const scheduleRunRefresh = (): void => {
-    if (refreshTimer) clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => { refreshTimer = undefined; void refreshViews(); }, 150);
-  };
-  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(runsDirectory(), '{*/manifest.json,*/events.jsonl,*/tool-output/*}'));
-  let captureRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  const changedRunFile = (uri: vscode.Uri): void => {
-    if (/\/(manifest\.json|events\.jsonl)$/.test(uri.path)) scheduleRunRefresh();
-    else if (/\/tool-output\/E-[A-Za-z0-9-]{8,80}\.(json|stdout|stderr)$/.test(uri.path) && !captureRefreshTimer) captureRefreshTimer = setTimeout(() => { captureRefreshTimer = undefined; evidence.refresh(); }, 150);
-  };
-  context.subscriptions.push(watcher, watcher.onDidCreate(changedRunFile), watcher.onDidChange(changedRunFile), watcher.onDidDelete(changedRunFile), { dispose: () => { if (refreshTimer) clearTimeout(refreshTimer); if (captureRefreshTimer) clearTimeout(captureRefreshTimer); } });
   taskLifecycle = new TaskLifecycle((taskRoot, outcome) => {
     taskOutcomes.set(taskRoot, outcome);
     void refreshViews();
