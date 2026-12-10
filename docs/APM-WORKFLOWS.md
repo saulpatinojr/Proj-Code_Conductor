@@ -39,6 +39,44 @@ grants denied. It is not a confidential-read or network sandbox. An APM executab
 inside the hidden home may be unavailable; unsupported hosts/namespace setup fail
 explicitly. No prerequisite is installed automatically. See [ADR 0017](adr/0017-write-isolated-pack-projection-preview.md).
 
+APM 0.40.0 also deploys each skill's carried `LICENSE` beside its `SKILL.md`, and
+writes a self-ignored `.apm-local/` install record. The comparison accepts those
+licenses as projections and skips only a real root `.apm-local` directory, as it
+already skips `apm_modules`; any other unexpected staged output is still refused.
+
+### Install plan (CLI, staged; first step of #142)
+
+```sh
+ccon apm-install --plan --pack github-expert-engineer-pack --repo /absolute/repository
+```
+
+Computes, in the same write-isolated sandbox, the exact result of adding **one**
+reviewed pack: the bytes APM writes for `apm.yml`, `apm.lock.yaml` and `.gitignore`,
+every Codex projection with its operation, the staged audit result and a `digest`
+over all of it plus the repository's before-state hashes. Nothing in the repository
+is written, and a plan is not an approval.
+
+- **No `apm.yml`:** the plan proposes a minimal manifest named after the folder,
+  with `targets: [codex]`, the pinned pack and `compilation.source_attribution: true`
+  (the reviewed pack policy requires it).
+- **Existing `apm.yml`:** the pack reference is appended to `dependencies.apm`, and
+  comments, key order and every other byte are kept. Planning is refused, with the
+  cause, when the manifest declares anything but exactly `targets: [codex]`, lacks
+  `compilation.source_attribution: true`, declares MCP dependencies, scripts or other
+  unsupported keys, uses YAML aliases, or lists a dependency that is not a reviewed
+  pack at its reviewed pin. Plan those manifests natively instead. An existing
+  `apm.lock.yaml` that records packages the manifest does not declare is also refused.
+- **`.gitignore`:** the repository's file is staged so the plan shows APM's exact
+  append (`apm_modules/`). A rewrite instead of an append blocks the plan.
+- **Exit status:** `0` plan computed and applicable; `2` plan computed but `blocked`
+  lists modified, unmanaged or shared files; `1` refused or failed. The repository's
+  metadata is re-read after APM runs, and a change during planning fails the plan.
+
+Re-planning after the plan's bytes are in place reports every file `unchanged`
+(verified on APM 0.40.0, 2026-12-10). `.apm-local/` is APM's own working state and
+is not part of a plan. **Applying** a plan (digest-bound approval, constrained write,
+re-hash and deployment audit) is the next slice and is not implemented yet.
+
 ## Orchestrator blueprint generation
 
 The internal runtime renderer produces the ten `.agent/` context files,
@@ -186,8 +224,9 @@ The reviewed design keeps generation in staging and requires complete per-file o
 fresh approval, constrained application and deployment-correlated native audit.
 The design is accepted; the install action remains unimplemented.
 
-The first fixed-catalog Codex projection comparison is available; complete
-installation diffs including metadata/local source/all targets, digest-bound
+The fixed-catalog Codex projection comparison and the single-pack install plan
+(exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and Codex projections, Codex-only
+manifests) are available; diffs for other targets and local sources, digest-bound
 installation approval, audit evidence tied to the actual deployment, and safe
 update/removal are still required. Existing APM owns resolution and lock generation;
 Architect Code Conductor must not hand-edit the lock or overwrite human instructions.
