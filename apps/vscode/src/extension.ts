@@ -460,7 +460,7 @@ async function showNextActions(context: vscode.ExtensionContext, runId: unknown)
   try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); }
   catch { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
   if (!actions.length) { await vscode.window.showInformationMessage(`${runId}: ${printable(manifest.mergeDecision?.rationale ?? 'Planned only; nothing was executed.', 600, false)}`); return; }
-  const picked = await vscode.window.showQuickPick(actions.map((action) => ({ label: printable(action.title, 200, false), detail: printable(action.detail, 600, false), description: action.surface.replace('_', ' '), action })), { placeHolder: `${runId}: ${printable(manifest.mergeDecision?.decision ?? 'planned', 40)}`, matchOnDetail: true });
+  const picked = await vscode.window.showQuickPick(actions.map((action) => ({ label: printable(action.title, 200, false), detail: printable(action.detail, 600, false), description: action.surface.replace('_', ' '), action })), { placeHolder: `${runId}: ${printable(displayedDecision(manifest, storedProgress(runId)), 40)}`, matchOnDetail: true });
   if (picked && sameRepository(manifest.task.repository, workspaceRoot())) await performNextAction(context, picked.action);
 }
 

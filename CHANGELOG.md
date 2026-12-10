@@ -4,6 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Never offer "Open a draft pull request" or show "ready" for a run whose recorded ready decision is contradicted by its stored evidence (#140). A denied, missing, expired or changed approval, an R3/R4 risk class, an incomplete assignment, or no passed blocking gate now demotes the decision the same way in the Runs tree, the run summary, the next-actions picker and `ccon next`, which offers a human decision instead. The check moved to `verifiedDecision` in `@code-conductor/runtime/next-actions` so every surface shares one rule.
 - Fix live updates of the Runs and evidence views on a clean machine (#139). The run-store watcher was created at activation on a folder that did not exist yet, so VS Code never delivered its events until a reload. It is now armed once the folder exists, and activation still creates nothing. Found by the installed-VSIX smoke of the Marketplace 0.2.0 package ([evidence](docs/validation/2026-12-10-marketplace-vsix-smoke.md)).
 
 ## 0.2.0 (2026-12-10)

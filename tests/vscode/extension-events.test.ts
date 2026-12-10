@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  watchers: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -36,7 +36,7 @@ vi.mock('vscode', async () => {
       registerTreeDataProvider: (id: string, tree: any) => { host.trees.set(id, tree); return disposable(); },
       showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
       showInputBox: async () => { host.prompts += 1; return undefined; },
-      showQuickPick: async (items: any[]) => { const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
+      showQuickPick: async (items: any[], options?: any) => { host.pickOptions.push(options); const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
       showTextDocument: async () => {},
       showErrorMessage: vi.fn(), showWarningMessage: vi.fn(), showInformationMessage: vi.fn(),
     },
@@ -68,7 +68,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
-  host.cloneTaskExecutions = false; host.watchers = [];
+  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -406,6 +406,23 @@ describe('extension task, evidence and knowledge events', () => {
     host.listeners.get('fileCreate')!({ path: watcherPath(join(runs, 'CC-second', 'manifest.json')) });
     await vi.advanceTimersByTimeAsync(151);
     expect(JSON.stringify(rows())).toContain('Second run seen through the watcher');
+  });
+
+  it('never shows a recorded ready decision that the stored evidence contradicts', async () => {
+    const { runPath, run } = await setup(false);
+    const write = (extra: object) => writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, ...extra }));
+    const completed = (run.assignments as any[]).map((assignment: any) => ({ taskId: 'T', assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, billingChannel: assignment.billingChannel, status: 'completed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'continue' }));
+    const ready = { results: completed, gates: [{ gate: 'tests', status: 'passed', blocking: true, evidenceIds: [] }], mergeDecision: { decision: 'ready', rationale: 'Recorded ready.', evidenceIds: [] } };
+    const denied = { requestDigest: 'f'.repeat(64), action: 'deployment', runId: run.runId, taskId: 'T', recipient: 'github', revision: 'b'.repeat(40), status: 'denied', approver: 'terminal', requestedAt: new Date().toISOString(), decidedAt: new Date().toISOString(), summary: 'Open a draft pull request' };
+    write({ ...ready, approvals: [denied] });
+    host.picks.push(undefined);
+    await host.commands.get('codeConductor.nextActions')!(run.runId);
+    expect(host.pickOptions.at(-1)?.placeHolder).toBe(`${run.runId}: human_required`);
+    // A passed advisory gate is not a passed blocking gate.
+    write({ ...ready, gates: [{ gate: 'tests', status: 'passed', blocking: false, evidenceIds: [] }] });
+    host.picks.push(undefined);
+    await host.commands.get('codeConductor.nextActions')!(run.runId);
+    expect(host.pickOptions.at(-1)?.placeHolder).toBe(`${run.runId}: changes_required`);
   });
 
   it('coalesces file changes and refreshes from stored evidence', async () => {
