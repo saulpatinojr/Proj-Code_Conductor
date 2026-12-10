@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +30,7 @@ function setup() {
   writeFileSync(join(repo, '.gitignore'), ignore); chmodSync(join(repo, '.gitignore'), 0o644);
   const files = { 'apm.yml': 'name: repo\n', 'apm.lock.yaml': "lockfile_version: '4'\n", '.gitignore': `${ignore}\n# APM dependencies\napm_modules/\n` };
   const plan: InstallPlan = {
-    repository: repo, target: 'codex', apmVersion: SUPPORTED_APM_VERSION, pack: reference(pack), packs: [reference(pack)],
+    repository: repo, target: 'codex', apmVersion: SUPPORTED_APM_VERSION, action: 'add', name: pack, pack: reference(pack), packs: [reference(pack)],
     metadata: [
       { path: 'apm.yml', operation: 'add', afterSha256: sha(files['apm.yml']), after: files['apm.yml'] },
       { path: 'apm.lock.yaml', operation: 'add', afterSha256: sha(files['apm.lock.yaml']), after: files['apm.lock.yaml'] },
@@ -173,5 +173,72 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
     expect(readdirSync(outside)).toEqual([]);
     expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toBe(ignore);
     expect(existsSync(join(repo, 'apm.lock.yaml'))).toBe(false);
+  });
+
+  describe('removal plans', () => {
+    const agent = '.codex/agents/github-expert-engineer.toml';
+    function removal() {
+      const repo = temporary('cc-remove-');
+      const evidence = join(temporary('cc-remove-home-'), 'apm-install');
+      const manifest = 'name: repo\ndependencies:\n  apm:\n    - x\n';
+      const after = 'name: repo\ndependencies:\n  apm: []\n';
+      const lock = "lockfile_version: '4'\n";
+      const deployed: Record<string, string> = { [skill]: '# Skill\n', [license]: 'MIT\n', [agent]: 'name = "x"\n' };
+      for (const [path, text] of Object.entries({ ...deployed, 'apm.yml': manifest, 'apm.lock.yaml': lock, '.gitignore': 'apm_modules/\n' })) { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text); }
+      // The client's own folder and anything else in it are never removed.
+      writeFileSync(join(repo, '.codex', 'config.toml'), 'model = "x"\n');
+      const plan: InstallPlan = {
+        repository: repo, target: 'codex', apmVersion: SUPPORTED_APM_VERSION, action: 'remove', name: pack, pack: reference(pack), packs: [],
+        metadata: [
+          { path: 'apm.yml', operation: 'replace', beforeSha256: sha(manifest), afterSha256: sha(after), after },
+          { path: 'apm.lock.yaml', operation: 'remove', beforeSha256: sha(lock) },
+          { path: '.gitignore', operation: 'unchanged', beforeSha256: sha('apm_modules/\n'), afterSha256: sha('apm_modules/\n'), after: 'apm_modules/\n' },
+        ],
+        projections: Object.entries(deployed).map(([path, text]) => ({ path, operation: 'remove' as const, beforeSha256: sha(text), before: text })),
+        blocked: [], audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest: DIGEST, scope: 'staged-install-plan',
+      };
+      const planner = vi.fn(async () => plan);
+      const options = (extra: ApplyOptions = {}): ApplyOptions => ({ action: 'remove', plan: planner, audit: passing, apmIdentity: () => APM, evidenceDirectory: evidence, ...extra });
+      return { repo, plan, deployed, manifest, lock, after, options, planner, evidence };
+    }
+    it('removes exactly the planned files and the lock last, then only the directories they left empty', async () => {
+      const { repo, options, planner, after } = removal();
+      const decide = vi.fn(approve.decide);
+      const audit = vi.fn(async (root: string) => { expect(existsSync(join(root, 'apm.lock.yaml'))).toBe(false); return passing(); });
+      const result = await applyPackInstall(repo, pack, DIGEST, options({ approver: { decide }, audit }));
+      expect(planner).toHaveBeenCalledWith(repo, pack, 'remove');
+      expect(result).toMatchObject({ status: 'applied', action: 'remove' });
+      expect(result.written.map((file) => `${file.operation} ${file.path}`)).toEqual([`remove ${skill}`, `remove ${license}`, `remove ${agent}`, 'replace apm.yml', 'remove apm.lock.yaml']);
+      const [request] = decide.mock.calls[0]![0];
+      expect(request!.bindings).toMatchObject({ action: 'remove', planDigest: DIGEST });
+      expect(request!.summary).toMatch(/^Remove /);
+      expect(readFileSync(join(repo, 'apm.yml'), 'utf8')).toBe(after);
+      expect(readdirSync(repo).sort()).toEqual(['.codex', '.gitignore', 'apm.yml']);
+      expect(readdirSync(join(repo, '.codex'))).toEqual(['config.toml']);
+      expect(result.removedDirectories).toEqual(['.agents/skills/testing', '.codex/agents', '.agents/skills', '.agents']);
+    });
+    it('keeps a directory that still holds anything else', async () => {
+      const { repo, options } = removal();
+      writeFileSync(join(repo, '.agents', 'skills', 'testing', 'notes.md'), 'mine\n');
+      const result = await applyPackInstall(repo, pack, DIGEST, options({ approver: approve }));
+      expect(readdirSync(join(repo, '.agents', 'skills', 'testing'))).toEqual(['notes.md']);
+      expect(result.removedDirectories).toEqual(['.codex/agents']);
+    });
+    it('restores every removed file and the lock when the audit fails, and removes no directory', async () => {
+      const { repo, options, deployed, manifest, lock, evidence } = removal();
+      chmodSync(join(repo, skill), 0o640);
+      await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit: async () => ({ passed: false, status: 1, outputSha256: 'd'.repeat(64) }) }))).rejects.toThrow(/every file this attempt wrote was restored/);
+      for (const [path, text] of Object.entries({ ...deployed, 'apm.yml': manifest, 'apm.lock.yaml': lock })) expect(readFileSync(join(repo, path), 'utf8')).toBe(text);
+      expect(statSync(join(repo, skill)).mode & 0o777).toBe(0o640);
+      expect(record(evidence).value).toMatchObject({ phase: 'restored', action: 'remove' });
+    });
+    it('refuses a recomputed plan for another action or pack before asking anyone', async () => {
+      const { repo, options } = removal();
+      const decide = vi.fn(approve.decide);
+      await expect(applyPackInstall(repo, pack, DIGEST, options({ action: 'add', approver: { decide } }))).rejects.toThrow(/not a plan to add github-expert-engineer-pack/);
+      await expect(applyPackInstall(repo, pack, DIGEST, options({ action: 'delete' as never, approver: { decide } }))).rejects.toThrow(PlanRefusal);
+      expect(decide).not.toHaveBeenCalled();
+      expect(existsSync(join(repo, 'apm.lock.yaml'))).toBe(true);
+    });
   });
 });

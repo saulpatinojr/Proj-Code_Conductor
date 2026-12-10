@@ -19,14 +19,19 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   local Linux, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
   selected repository remains unchanged. Available without existing APM metadata
   through the command palette.
-- **Plan Pack Install:** choose one reviewed pack. A task runs
-  `ccon apm-install --plan` (below); when it finishes, the saved plan opens as a
-  read-only review listing every file, the metadata after applying and the digest.
+- **Plan Pack Install:** choose one change to one reviewed pack. The picker offers
+  only what fits the repository's `apm.yml`: **Add** for a pack it does not declare,
+  **Remove** for one it does, and **Update** for one declared at another commit
+  (while such a pack exists, only that pack can be changed). A task runs
+  `ccon apm-install --plan [--update|--remove]` (below); when it finishes, the saved
+  plan opens as a read-only review naming the action and listing every file, the
+  metadata after applying and the digest. A manifest no plan can reproduce is
+  explained instead, and nothing starts.
   Offered under **Packs** in every trusted local Linux workspace, including one with
   no APM files yet. The repository is unchanged.
 - **Apply a Saved Plan:** choose one of this repository's saved plans; its review
   opens, a blocked plan stops there, and an applicable one asks you to continue in a
-  terminal. That task runs `ccon apm-install --apply <digest>`, which recomputes the
+  terminal. That task runs `ccon apm-install --apply <digest>` with the plan's action, which recomputes the
   plan and asks you in that terminal to type a confirmation code. Continuing in
   VS Code is not approval, and VS Code never answers the prompt.
 
@@ -54,7 +59,7 @@ writes a self-ignored `.apm-local/` install record. The comparison accepts those
 licenses as projections and skips only a real root `.apm-local` directory, as it
 already skips `apm_modules`; any other unexpected staged output is still refused.
 
-### Install plan (CLI, staged; first step of #142)
+### Install, update and removal plans (CLI, staged; #142)
 
 ```sh
 ccon apm-install --plan --pack github-expert-engineer-pack --repo /absolute/repository
@@ -86,11 +91,43 @@ Re-planning after the plan's bytes are in place reports every file `unchanged`
 (verified on APM 0.40.0, 2026-12-10). `.apm-local/` is APM's own working state and
 is not part of a plan.
 
+```sh
+ccon apm-install --plan --update --pack typescript-distinguished-engineer-pack --repo /absolute/repository
+ccon apm-install --plan --remove --pack github-expert-engineer-pack --repo /absolute/repository
+```
+
+- **`--update`** moves a pack that `apm.yml` declares at another full 40-character
+  commit to its reviewed pin, editing that one entry in place (its comments stay; a
+  comment naming the old version is left for you to correct). The old commit is never
+  downloaded: the lock's recorded per-file hashes decide which files still hold
+  exactly what it deployed, and only those are replaced or removed. Abbreviated
+  commits, tags and branches are refused.
+- **`--remove`** drops the pack from `apm.yml`. A file it deployed is removed only
+  while it still holds the recorded bytes and no retained package owns it; an edited
+  file blocks the plan (exit 2), and a file without a recorded hash refuses it.
+  Removing the last pack leaves `dependencies.apm: []` and removes `apm.lock.yaml`,
+  which is what a fresh APM 0.40.0 install of that manifest produces and what
+  `apm prune` leaves. (An in-place native `apm install` instead keeps an empty
+  format-2 lock, which Code Conductor does not read.)
+- **One stale pack at a time:** while any pack is declared at a commit other than its
+  reviewed pin, every plan except updating or removing that pack is refused, because
+  staging installs every other declared pack and only reviewed pins may be installed.
+  Adding a pack declared at another commit is refused with a pointer to `--update`.
+
+Verified on APM 0.40.0, 2026-12-10, against native APM on copies of the same
+repository: updating the TypeScript pack from v1.5.0 (`bc62fd8`) to the reviewed pin,
+removing the GitHub pack while the TypeScript pack stayed, and removing the last
+pack each produced a tree identical to native `apm install` (plus `apm prune`) on
+the edited manifest, apart from the lock difference above. An edited skill blocked
+the removal with exit 2.
+
 ### Applying a plan (CLI)
 
 ```sh
-ccon apm-install --apply <plan-digest> --pack github-expert-engineer-pack --repo /absolute/repository
+ccon apm-install --apply <plan-digest> [--update|--remove] --pack github-expert-engineer-pack --repo /absolute/repository
 ```
+
+Pass the same `--update` or `--remove` as the plan; the action is part of the digest.
 
 1. Recomputes the plan in staging and refuses if its digest is not the one you reviewed,
    or if it is blocked. An unchanged plan applies nothing and asks nothing.
@@ -103,14 +140,18 @@ ccon apm-install --apply <plan-digest> --pack github-expert-engineer-pack --repo
    through a symlink, existing modes kept, new files `0600`.
 4. Re-hashes every written file, runs `apm audit --ci` with the reviewed policy against
    the repository mounted read-only, and checks the hashes again.
-5. On any failure, restores only files that still hold exactly what it wrote; a file
-   edited in the meantime is left alone and listed for inspection with the evidence path.
+5. On any failure, restores only files that still hold exactly what it wrote (a removed
+   file is recreated with its earlier mode); a file edited in the meantime is left alone
+   and listed for inspection with the evidence path.
+6. After a successful update or removal, removes the directories that removed files
+   left empty, one at a time and never recursively; the repository root and `.codex`
+   are kept, as native APM keeps `.codex`.
 
 Exit 0 means installed and audited; 1 means not installed (refused, not approved,
 failed and restored, or left for inspection as stated). Nothing is staged or committed:
 review the result in Source Control. This writes files directly instead of applying a
 native Git patch, as the accepted [ADR 0018 amendment](adr/0018-approved-apm-artifact-deployment.md)
-(D-080) records. Updating or removing a pack is not available yet.
+(D-080) records.
 
 ## Orchestrator blueprint generation
 
@@ -258,13 +299,14 @@ without `--force`; direct customer-tree reinstall is unsuitable for this workflo
 The reviewed design keeps generation in staging and requires complete per-file ownership,
 fresh approval, constrained application and deployment-correlated native audit.
 The design is accepted. The single-pack Codex install (`ccon apm-install --plan`, then
-`--apply`) is implemented with direct verified writes under the accepted 2026-12-10
-ADR 0018 amendment; update and removal remain unimplemented.
+`--apply`, with `--update` and `--remove`) is implemented with direct verified writes
+under the accepted 2026-12-10 ADR 0018 amendment.
 
 The fixed-catalog Codex projection comparison and the single-pack install plan
 (exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and Codex projections, Codex-only
-manifests) and its digest-bound, audited apply are available; diffs for other targets
-and local sources, a VS Code surface, and safe update/removal are still required. Existing APM owns resolution and lock generation;
+manifests) and its digest-bound, audited apply are available for adding, updating and
+removing one reviewed pack, from the CLI and VS Code; diffs for other targets and local
+sources are still required. Existing APM owns resolution and lock generation;
 Architect Code Conductor must not hand-edit the lock or overwrite human instructions.
 
 The official 0.33.0 CLI advertises `install --dry-run`, `--only apm`, `--target`,

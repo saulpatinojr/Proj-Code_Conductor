@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { conductorHome } from '@code-conductor/core/home';
 import { readCheckedFile } from '@code-conductor/context-optimizer/checked-read';
-import type { InstallPlan } from './install-plan.js';
+import { INSTALL_ACTIONS, type InstallAction, type InstallPlan } from './install-plan.js';
+import { PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
 
 /**
  * Owner-private store of computed install plans, so a person can review one in VS Code and apply it
@@ -19,6 +20,9 @@ export function planStoreDirectory(home = conductorHome()): string { return join
 export interface SavedPlanSummary {
   digest: string;
   repository: string;
+  action: InstallAction;
+  /** Catalog name of the pack the plan acts on. */
+  name: PreviewPack;
   pack: string;
   savedAt: string;
   counts: { add: number; replace: number; remove: number; unchanged: number };
@@ -44,6 +48,7 @@ function isPlan(value: unknown): value is InstallPlan {
   if (!value || typeof value !== 'object') return false;
   const plan = value as Partial<InstallPlan>;
   return plan.scope === 'staged-install-plan' && typeof plan.digest === 'string' && DIGEST.test(plan.digest) && typeof plan.repository === 'string'
+    && INSTALL_ACTIONS.includes(plan.action as InstallAction) && PREVIEW_PACKS.includes(plan.name as PreviewPack)
     && typeof plan.pack === 'string' && Array.isArray(plan.metadata) && Array.isArray(plan.projections) && Array.isArray(plan.blocked);
 }
 
@@ -72,7 +77,7 @@ export function listSavedPlans(repository: string, directory = planStoreDirector
     if (!saved || saved.plan.repository !== repository) continue;
     const counts = { add: 0, replace: 0, remove: 0, unchanged: 0 };
     for (const change of [...saved.plan.metadata, ...saved.plan.projections]) if (change.operation in counts) counts[change.operation as keyof typeof counts] += 1;
-    summaries.push({ digest, repository, pack: saved.plan.pack, savedAt: saved.savedAt, counts, blocked: saved.plan.blocked.length, path: join(directory, name) });
+    summaries.push({ digest, repository, action: saved.plan.action, name: saved.plan.name, pack: saved.plan.pack, savedAt: saved.savedAt, counts, blocked: saved.plan.blocked.length, path: join(directory, name) });
   }
   return summaries.sort((a, b) => (a.savedAt < b.savedAt ? 1 : a.savedAt > b.savedAt ? -1 : 0));
 }
@@ -88,7 +93,8 @@ const cell = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/[\\|]/g,
 
 /** Plain Markdown source for review. Opened as text, never rendered as HTML by Code Conductor. */
 export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string {
-  const lines = [`# APM install plan`, '', `- **Pack:** \`${cell(plan.pack)}\``, `- **Repository:** \`${cell(plan.repository)}\``, `- **Plan digest:** \`${plan.digest}\``, `- **APM:** ${cell(plan.apmVersion)} (staged, Codex target)`];
+  const action = plan.action === 'remove' ? `Remove ${plan.name} and the files only it deployed` : plan.action === 'update' ? `Update ${plan.name} to its reviewed pin` : `Add ${plan.name}`;
+  const lines = [`# APM install plan`, '', `- **Action:** ${cell(action)}`, `- **Pack:** \`${cell(plan.pack)}\``, ...(plan.from ? [`- **Declared before:** \`${cell(plan.from)}\``] : []), `- **Repository:** \`${cell(plan.repository)}\``, `- **Plan digest:** \`${plan.digest}\``, `- **APM:** ${cell(plan.apmVersion)} (staged, Codex target)`];
   if (savedAt) lines.push(`- **Computed:** ${cell(savedAt)}`);
   lines.push('', plan.blocked.length
     ? `> **Blocked.** This plan cannot be applied. Resolve the files below, then plan again.`
@@ -97,7 +103,7 @@ export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string 
   lines.push('', '## Files', '', '| Operation | Path | SHA-256 after |', '|---|---|---|');
   for (const change of [...plan.projections, ...plan.metadata]) lines.push(`| ${change.operation} | \`${cell(change.path)}\` | ${change.afterSha256 ? `\`${change.afterSha256.slice(0, 16)}…\`` : '—'} |`);
   lines.push('', '## Metadata after applying', '');
-  for (const change of plan.metadata) lines.push(`### \`${cell(change.path)}\` (${change.operation})`, '', fenced(change.after, change.path.endsWith('.yml') || change.path.endsWith('.yaml') ? 'yaml' : ''), '');
+  for (const change of plan.metadata) lines.push(`### \`${cell(change.path)}\` (${change.operation})`, '', change.after === undefined ? 'Removed: APM keeps no lock once no package is declared.' : fenced(change.after, change.path.endsWith('.yml') || change.path.endsWith('.yaml') ? 'yaml' : ''), '');
   lines.push('## Audit', '', `The staged native audit passed (output SHA-256 \`${plan.audit.outputSha256}\`). It describes the staging copy; \`--apply\` audits the repository itself after writing.`, '');
   return `${lines.join('\n')}\n`;
 }
