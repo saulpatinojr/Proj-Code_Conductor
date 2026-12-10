@@ -252,6 +252,31 @@ export async function stagedNativeInstall(repository: string, selected: readonly
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
+/**
+ * Native `apm audit` of the repository itself, with the reviewed pack policy, in the same sandbox:
+ * the repository is mounted read-only, so the audit can observe the deployment but never change it.
+ */
+export async function auditRepositoryReadOnly(repository: string): Promise<{ status: number | null; passed: boolean; outputSha256: string }> {
+  requireDescriptorLocation('APM deployment audit');
+  const root = canonicalRoot(repository);
+  const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
+  if (!apm || !bwrap) throw new Error(`Audit requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
+  if (inside(root, prospectiveCanonical(join(conductorHome(), 'tmp')))) throw new Error('Private staging must be outside the selected repository.');
+  const scratch = realpathSync(conductorTempDirectory('cc-apm-audit-'));
+  if (inside(root, scratch)) { rmSync(scratch, { recursive: true, force: true }); throw new Error('Private staging must be outside the selected repository.'); }
+  try {
+    for (const name of ['apm-home', 'cache', 'temp']) mkdirSync(join(scratch, name), { mode: 0o700 });
+    const policy = join(scratch, 'apm-policy.yml');
+    writeFileSync(policy, POLICY, { mode: 0o600 });
+    const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', root, '--', apm];
+    const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: root, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
+    const version = await execute(['--version'], 5000);
+    if (!succeeded(version) || !reportsSupportedApm(version.stdout)) throw previewFailure('version', version);
+    const audit = await execute(['audit', '--ci', '--policy', policy, '--no-fail-fast'], 120000);
+    return { status: audit.status, passed: succeeded(audit), outputSha256: audit.sha256 };
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
 /** Selected-pack projection comparison only; the synthetic manifest is never a proposed repository file. */
 export async function previewPacks(repository: string, selected: readonly PreviewPack[]): Promise<ProjectionPreview> {
   const manifest = stringify({ name: 'code-conductor-pack-preview', version: '0.1.0', description: 'Isolated selected-pack projection comparison', author: 'Code Conductor', license: 'Apache-2.0', targets: ['codex'], dependencies: { apm: selected.map(reference), mcp: [] }, executables: { allow: {} }, compilation: { source_attribution: true } });

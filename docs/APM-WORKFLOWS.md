@@ -74,8 +74,33 @@ is written, and a plan is not an approval.
 
 Re-planning after the plan's bytes are in place reports every file `unchanged`
 (verified on APM 0.40.0, 2026-12-10). `.apm-local/` is APM's own working state and
-is not part of a plan. **Applying** a plan (digest-bound approval, constrained write,
-re-hash and deployment audit) is the next slice and is not implemented yet.
+is not part of a plan.
+
+### Applying a plan (CLI; prepared, pending ADR 0018 amendment)
+
+```sh
+ccon apm-install --apply <plan-digest> --pack github-expert-engineer-pack --repo /absolute/repository
+```
+
+1. Recomputes the plan in staging and refuses if its digest is not the one you reviewed,
+   or if it is blocked. An unchanged plan applies nothing and asks nothing.
+2. Asks in this terminal: you type the confirmation code shown with the exact file list.
+   The approval binds the plan digest, the APM executable's path and SHA-256, and the
+   current bytes and permission bits of every planned path; a change while you decide
+   rejects it. A non-interactive terminal cannot approve.
+3. Records the before-state privately under `<conductor home>/apm-install/` (mode 0600),
+   then writes exactly the planned bytes: projections first, `apm.lock.yaml` last, never
+   through a symlink, existing modes kept, new files `0600`.
+4. Re-hashes every written file, runs `apm audit --ci` with the reviewed policy against
+   the repository mounted read-only, and checks the hashes again.
+5. On any failure, restores only files that still hold exactly what it wrote; a file
+   edited in the meantime is left alone and listed for inspection with the evidence path.
+
+Exit 0 means installed and audited; 1 means not installed (refused, not approved,
+failed and restored, or left for inspection as stated). Nothing is staged or committed:
+review the result in Source Control. This writes files directly instead of applying a
+native Git patch, which the [proposed ADR 0018 amendment](adr/0018-approved-apm-artifact-deployment.md)
+records for the owner's decision. Updating or removing a pack is not available yet.
 
 ## Orchestrator blueprint generation
 
@@ -222,13 +247,14 @@ unowned-file deletion and annotated-skill overwrite during same-version reinstal
 without `--force`; direct customer-tree reinstall is unsuitable for this workflow.
 The reviewed design keeps generation in staging and requires complete per-file ownership,
 fresh approval, constrained application and deployment-correlated native audit.
-The design is accepted; the install action remains unimplemented.
+The design is accepted. The single-pack Codex install (`ccon apm-install --plan`, then
+`--apply`) is implemented with direct verified writes, pending the owner's decision on
+the proposed ADR 0018 amendment; update and removal remain unimplemented.
 
 The fixed-catalog Codex projection comparison and the single-pack install plan
 (exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and Codex projections, Codex-only
-manifests) are available; diffs for other targets and local sources, digest-bound
-installation approval, audit evidence tied to the actual deployment, and safe
-update/removal are still required. Existing APM owns resolution and lock generation;
+manifests) and its digest-bound, audited apply are available; diffs for other targets
+and local sources, a VS Code surface, and safe update/removal are still required. Existing APM owns resolution and lock generation;
 Architect Code Conductor must not hand-edit the lock or overwrite human instructions.
 
 The official 0.33.0 CLI advertises `install --dry-run`, `--only apm`, `--target`,
