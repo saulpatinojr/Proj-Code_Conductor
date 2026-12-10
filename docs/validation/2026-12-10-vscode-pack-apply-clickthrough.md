@@ -1,0 +1,73 @@
+# VS Code pack plan and apply click-through — Linux, 2026-12-10
+
+## Scope
+
+The real VS Code walkthrough of **Plan pack install** and **Apply a saved plan**: the
+pickers, the plan review, the modal, and the confirmation code typed into the task
+terminal (#142). Until now that path was covered only by CLI pseudo-terminal runs and
+extension tests.
+
+- **Host:** VS Code **1.150.0**, commit `c1c08d4bc39acf595a956a93846b9cd257d466af`,
+  Linux x64. This is the official stable archive from Microsoft's update service, run
+  under Xvfb with a clean user-data folder and extensions folder.
+- **Extension:** a VSIX packaged from `main` at `e02deac` with
+  `scripts/package-vscode.mjs`. It used a placeholder publisher ID, so it was never
+  published. Installed with `code --install-extension`.
+
+  | File | SHA-256 |
+  |---|---|
+  | extension.js | `918310f205188b853b00a0ee730bf62765af6e54903bdfdf958cd7d3dc881c1b` |
+  | ccon.js | `9aa2299f5cb428aca4845fbb4f860ed4d25d5c9513a017950c480a62a55a27c0` |
+
+- **Tools:** APM 0.40.0 (`bd170df`) and bubblewrap 0.9.0 on `PATH`. A private Code
+  Conductor home and APM home.
+- **Repository:** a new Git repository holding only `apm.yml`, with
+  `targets: [claude, codex]`, `apm: []` and `compilation: { source_attribution: true }`.
+- **Driver:** Playwright's Electron launcher drove the window with the command palette,
+  quick-pick rows, the modal's buttons, and keystrokes into the integrated terminal.
+  Commands ran from their palette titles, and the code was read from the terminal screen
+  and typed. The driver scripts were scratch files and are not committed.
+
+This run does not cover keyboard-only or screen-reader use, Windows, macOS or remote
+hosts (refused by design), or an **update** plan through the UI. Updates are covered by
+the CLI runs in [APM workflows](../APM-WORKFLOWS.md). VS Code ran as root in a
+container, so it showed its own "not recommended to run as root" notice.
+
+## Results
+
+| # | Step | Observed |
+|---|---|---|
+| 1 | **Plan pack install** in Restricted Mode | Refused with "Planning a pack install requires a trusted local Linux workspace, APM 0.40.0 and bubblewrap." No task started. |
+| 2 | Trust granted through **Workspaces: Manage Workspace Trust** | Status bar showed **Conductor Ready**. |
+| 3 | Plan an add | The picker offered `Add typescript-distinguished-engineer-pack · reviewed pin 97758f943688 · claude, codex` and the same for the GitHub pack. The task saved plan `9162a479…` (140 add, 1 replace), and its review opened by itself and named **Targets: claude, codex**. The repository was unchanged (`git status` was empty). |
+| 4 | **Apply a saved plan**, then **Cancel** in the modal | The modal named the digest, the action and the pack, and said continuing is not approval. Cancel started no task and changed no file. |
+| 5 | Apply, **Continue in terminal**, type a wrong code | The terminal listed the actions and asked for the code. The wrong code exited 1, VS Code showed "task failed", and the repository was unchanged. |
+| 6 | Apply, **Continue in terminal**, type the shown code | Evidence `phase: installed`, 141 files written, native audit status 0. The tree was **identical** to native `apm install` run on a copy with the same `apm.yml`. |
+| 7 | Plan **Remove** of the same pack, then apply with the code | The picker offered "Remove … only files it deployed and that are unchanged". Plan `dc5aad65…` (1 replace, 139 remove) applied with `phase: installed`, 140 files written and 61 emptied folders removed. `.claude` and `.codex` were kept and `.agents` was removed. |
+
+## Finding: lock after removing the last pack depends on APM's cache
+
+After step 7, the plan had deleted `apm.lock.yaml`. Native APM 0.40.0 (`apm install`
+then `apm prune` on a copy) does one of two things after the last package is removed:
+
+- With its download cache `apm_modules/` present, as after a native install, it
+  **deletes** `apm.lock.yaml`. Against that run, step 7's tree was **identical**. The
+  earlier CLI remove-last comparisons in APM workflows also ran with the cache present.
+- With `apm_modules/` absent, as after an apply by Code Conductor (which never creates
+  it), it **keeps** a format-2 `apm.lock.yaml` that has an empty `dependencies` list.
+
+Both are native outcomes. Code Conductor reads the empty format-2 lock, so neither one
+breaks later plans. Whether a plan should keep the empty lock when the cache is absent is
+an owner decision, not part of this change.
+
+## Incidental: VS Code closed during the audit
+
+On a first attempt at step 7, the driver closed VS Code while the apply was still
+running. It had matched the "Terminal will be reused" line of an earlier hidden
+terminal. The evidence record stopped at `phase: auditing`. Every planned write had
+been made and checked, and the read-only native audit was running. Removing the
+emptied folders happens after the audit, so it did not run, and nothing recovered
+automatically. That matches the documented contract: the before-state stays in the
+private evidence record for the owner to inspect. The fixture was reset to its
+committed state and step 7 was repeated with a driver that reads only the visible
+terminal. The table above records that repeated run.
