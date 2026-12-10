@@ -250,6 +250,9 @@ describe('extension task, evidence and knowledge events', () => {
     await host.commands.get('codeConductor.applyPackInstall')!();
     expect(warn.mock.calls.at(-1)![0]).toBe(`Apply plan ${digest.slice(0, 12)}: remove github-expert-engineer-pack?`);
     expect(cliArgs(host.tasks[1])).toEqual(['apm-install', '--apply', digest, '--remove', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
+    // The apply terminal asks for the confirmation code, so it takes keyboard focus; the plan task does not.
+    expect(host.tasks[1].presentationOptions).toMatchObject({ focus: true });
+    expect(host.tasks[0].presentationOptions.focus).toBeUndefined();
   });
   it.skipIf(process.platform !== 'linux')('names the targets apm.yml declares when offering to add a pack, and Codex for a new apm.yml', async () => {
     const { run } = await setup(false);

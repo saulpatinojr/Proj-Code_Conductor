@@ -582,7 +582,8 @@ async function openWorkspaceFile(path: unknown, relative: unknown): Promise<void
 }
 
 /** Starts the bundled CLI as a task; returns its launch id when the task was started. */
-async function runCli(context: vscode.ExtensionContext, root: string, args: string[], title: string, beforeStart?: (launchId: string) => void): Promise<string | undefined> {
+/** `focus` moves keyboard focus to the task terminal, for commands that ask there for input such as a confirmation code. */
+async function runCli(context: vscode.ExtensionContext, root: string, args: string[], title: string, beforeStart?: (launchId: string) => void, focus = false): Promise<string | undefined> {
   const runtime = join(context.extensionPath, 'dist', 'ccon.js');
   if (!existsSync(runtime)) {
     await vscode.window.showErrorMessage('Architect Code Conductor runtime bundle is missing. Reinstall the extension; customer repositories should never build the runtime themselves.');
@@ -594,7 +595,7 @@ async function runCli(context: vscode.ExtensionContext, root: string, args: stri
     const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.fsPath === root);
     const launchId = randomUUID();
     const task = new vscode.Task({ type: 'code-conductor', operation: args[0] ?? 'unknown', launchId }, folder ?? vscode.TaskScope.Workspace, title, 'Architect Code Conductor', execution);
-    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, echo: false };
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, echo: false, ...(focus ? { focus: true } : {}) };
     launchedTasks.set(launchId, root);
     // Task events can arrive before executeTask resolves, so callers register interest first.
     beforeStart?.(launchId);
@@ -1070,7 +1071,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       detail: 'A terminal opens. Architect Code Conductor recomputes the plan with APM, refuses if it no longer matches this digest, and asks you there to type a confirmation code. Nothing is written before you approve in that terminal; continuing here is not approval.',
     }, 'Continue in terminal');
     if (choice !== 'Continue in terminal' || !sameRepository(root(), r) || !packInstallHost()) return;
-    await runCli(context, r, ['apm-install', '--apply', plan.digest, ...(plan.action === 'add' ? [] : [`--${plan.action}`]), '--pack', pack, '--repo', r], 'Architect Code Conductor Pack Install Apply');
+    await runCli(context, r, ['apm-install', '--apply', plan.digest, ...(plan.action === 'add' ? [] : [`--${plan.action}`]), '--pack', pack, '--repo', r], 'Architect Code Conductor Pack Install Apply', undefined, true);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.auditPacks', async () => {
     const r = root(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');

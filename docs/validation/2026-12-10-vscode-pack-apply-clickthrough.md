@@ -28,7 +28,7 @@ extension tests.
   Commands ran from their palette titles, and the code was read from the terminal screen
   and typed. The driver scripts were scratch files and are not committed.
 
-This run does not cover keyboard-only or screen-reader use, or Windows, macOS and
+This run does not cover use with a screen reader, or Windows, macOS and
 remote hosts (refused by design). VS Code ran as root in a
 container, so it showed its own "not recommended to run as root" notice.
 
@@ -63,6 +63,29 @@ commit was shortened with the run-summary truncation, which appends a note. It i
 cut to 12 characters like the reviewed pin, and an extension test checks the exact
 description. A VSIX rebuilt with the fix and opened on the same repository at the older
 commit showed `declared bc62fd85fc69 → reviewed 97758f943688`.
+
+## Keyboard only
+
+The same update repository, reset to the older commit, was driven with key presses only,
+with no clicks. Keyboard focus was recorded after each key.
+
+| # | Keys | Observed |
+|---|---|---|
+| 11 | Ctrl+Shift+P, the command title, Enter | The pack picker opened with focus in its input and the first choice preselected. Its accessible name is the full choice, for example `Update typescript-distinguished-engineer-pack, declared bc62fd85fc69 → reviewed 97758f943688`. |
+| 12 | Enter | The plan was saved and its review took focus. The repository was unchanged. |
+| 13 | Ctrl+Shift+P, **Apply a Saved Pack Install Plan**, Enter, Enter | The modal took focus with **Continue in terminal** preselected, and Tab moved between it and **Cancel**. Continuing is not approval. |
+| 14 | Escape | The modal closed and no apply terminal opened. Nothing was written. |
+| 15 | Enter on **Continue in terminal** | The apply terminal opened and asked for the code. The repository was unchanged. |
+| 16 | The code, then Enter | Evidence `phase: installed`, 33 files written, audit status 0. The tree was identical to native APM. |
+
+**Defect found and fixed:** at step 15, focus stayed in the editor, so a keyboard or
+screen-reader user had to press Ctrl+` (**Focus Terminal**) before typing the code.
+Otherwise the code went into the editor. The apply task now asks VS Code to focus its
+terminal (`focus: true` in its presentation options). Only the apply task does this,
+because it is the one that asks for input; the plan task leaves focus on the review it
+opens. An extension test checks both. With a VSIX rebuilt with the fix, steps 11 to 16
+were repeated with no Ctrl+`. Focus was in the apply terminal at the prompt, and the code
+typed straight in applied the update identically to native APM.
 
 ## Finding: lock after removing the last pack depends on APM's cache
 

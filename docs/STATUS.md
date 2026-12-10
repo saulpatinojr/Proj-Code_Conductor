@@ -144,7 +144,8 @@ and a wrong code wrote nothing, and the add matched native APM
 ([evidence](validation/2026-12-10-vscode-pack-apply-clickthrough.md)). Open owner
 decision: after the last pack is removed, native APM keeps an empty lock only when its
 `apm_modules/` cache is absent, and plans always delete it. An update through the UI
-also matched native APM. Not covered: keyboard-only and screen-reader use. The empty format-2 lock an in-place native removal
+also matched native APM, and so did a keyboard-only run once the apply terminal took
+focus (fixed). Not covered: use with a screen reader. The empty format-2 lock an in-place native removal
 leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work
