@@ -235,6 +235,49 @@ Two reasons:
 
 Implementation may treat a native refusal in staging as a blocking conflict for the plan. The Consequences section's "APM 0.33.0" host baseline now reads as the pinned version in D-077.
 
+## Amendment 2026-12-10: verified direct writes instead of a native Git patch
+
+- **Status:** Accepted by the owner on 2026-12-10. It replaces the native Git patch mechanism of Decision §4, §6 and §7 for `ccon apm-install --apply`; every other section stands. D-080 is updated to match.
+
+The first apply implementation (`packages/apm-adapter/src/install-apply.ts`) writes the
+planned bytes directly instead of generating and applying a native Git binary patch
+(Decision §4, §6 and §7). It meets the remaining sections as follows:
+
+- **§3, §4 exact material:** the plan carries the exact after-bytes and SHA-256 of every
+  file, and the before-hash of every planned path; the person reviews that plan and its
+  digest. No text hunk or context is involved, because no diff is applied.
+- **§5 approval:** `ApprovalGate`/`TerminalApprover` (confirmation code, TTL, refusal when
+  non-interactive, single use). The request binds the repository, plan digest, pack, the
+  APM executable path and SHA-256, the exact operation list and a hash of the current
+  bytes and permission bits of every planned path. The gate rebuilds all of it after the
+  decision; any difference is `changed`. The Git revision is not bound: reading it would
+  run Git in the customer repository, and the bound file state is the stronger check.
+- **§6 Git isolation:** satisfied by not running Git at all, so no customer filter,
+  attribute, hook or configuration can act.
+- **§7 constrained write:** only planned paths; every ancestor must be a real directory
+  (no symlink is followed); each file is written to a new temporary file and renamed;
+  existing modes are kept and new files are `0600`; the per-file before-hash is checked
+  again immediately before each write; projections first and `apm.lock.yaml` last. No
+  directory is removed recursively; nothing is staged or committed.
+- **§8 audit:** every written file is re-hashed, then native `apm audit --ci` runs with
+  the reviewed policy against the repository mounted read-only, then the hashes are
+  checked again. Only a matching deployment plus a passing audit is reported installed.
+- **§9 recovery:** the before-state (bytes of replaced files) and each phase are kept in
+  an owner-private record under `<conductor home>/apm-install/` before the first write.
+  On failure, a path is restored only while it still holds exactly what this attempt
+  wrote; any other content is a later edit and is left alone and listed for inspection.
+
+What a native Git patch would add and this does not: an independent replay of a single
+patch artifact against the approved preimage, and Git's own whole-patch preimage check.
+Here the equivalent check is per file, immediately before each write, so a concurrent
+writer between two file writes is detected only at the re-hash and audit steps. Like
+the patch design (Consequences), this is not a multi-file filesystem transaction.
+
+Real APM 0.40.0 runs on 2026-12-10 applied both reviewed packs to fresh repositories:
+37 and 60 projections plus metadata, all byte-identical to the plan; the native audit
+passed; and a re-plan reported every file unchanged. A non-interactive terminal, a
+wrong confirmation code and a stale digest each wrote nothing.
+
 Official pinned sources:
 
 - [Native skill promotion](https://github.com/microsoft/apm/blob/v0.33.0/src/apm_cli/integration/skill_integrator.py)

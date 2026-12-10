@@ -121,9 +121,11 @@ packages but explicitly omits per-package stale-file cleanup; it is not an exact
 projected-file diff. The prepared comparison adds fixed-catalog selection and
 exact selected Codex projection/conflict evidence, and `ccon apm-install --plan` now
 adds the exact manifest, lock and `.gitignore` bytes for one reviewed pack on a
-Codex-only manifest (read-only, digest-bound). Remaining: local-source/all-target
-plans, applying a plan with action-bound install approval,
-deployment-correlated audit evidence and safe update/removal remain required
+Codex-only manifest (read-only, digest-bound). `ccon apm-install --apply <digest>`
+writes that plan after a fresh digest-bound terminal approval and a passing
+read-only native audit (direct verified writes, accepted ADR 0018 amendment /
+D-080). Remaining: local-source/all-target plans, a VS Code
+surface and safe update/removal remain required
 under #142. See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work

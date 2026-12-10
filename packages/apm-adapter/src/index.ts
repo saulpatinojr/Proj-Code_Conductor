@@ -88,7 +88,8 @@ export {
   type NativeScope,
 } from './inventory.js';
 
-export { PREVIEW_PACKS, previewPacks, comparePackProjections, type PreviewPack, type ProjectionPreview, type ProjectionChange } from './projection-preview.js';
+export { PREVIEW_PACKS, previewPacks, comparePackProjections, auditRepositoryReadOnly, type PreviewPack, type ProjectionPreview, type ProjectionChange } from './projection-preview.js';
+export { applyPackInstall, PlanRefusal, type InstallApplication, type AppliedFile, type ApplyOptions } from './install-apply.js';
 export { planPackInstall, planManifest, assemblePlan, readMetadata, ManifestRefusal, METADATA_FILES, type InstallPlan, type MetadataChange, type MetadataFile } from './install-plan.js';
 
 export { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, REVIEWED_PACK_PINS, releaseApmCompatible, reportsSupportedApm, type ReviewedPack } from './pins.js';
