@@ -138,8 +138,13 @@ APM on a copy (2026-12-10). Plans also cover every combination of the six
 validated targets (`copilot`, `claude`, `codex`, `kiro`, `antigravity`,
 `agent-skills`) that `apm.yml` declares, with an exact per-target projection allowlist;
 each verified six-target and subset case matched native APM on a copy (2026-12-10).
-Remaining: a real VS Code click-through of that terminal confirmation (covered by CLI
-pseudo-terminal runs and extension tests only) remains required under #142. The empty format-2 lock an in-place native removal
+A real VS Code 1.150 click-through of the installed VSIX (2026-12-10) planned and
+applied an add and a removal, typing the confirmation code in the task terminal. Cancel
+and a wrong code wrote nothing, and the add matched native APM
+([evidence](validation/2026-12-10-vscode-pack-apply-clickthrough.md)). Open owner
+decision: after the last pack is removed, native APM keeps an empty lock only when its
+`apm_modules/` cache is absent, and plans always delete it. Not covered:
+keyboard-only and screen-reader use, and an update through the UI. The empty format-2 lock an in-place native removal
 leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work
