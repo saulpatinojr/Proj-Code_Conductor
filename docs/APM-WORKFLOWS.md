@@ -194,8 +194,11 @@ Architect Code Conductor must not hand-edit the lock or overwrite human instruct
 
 The official 0.33.0 CLI advertises `install --dry-run`, `--only apm`, `--target`,
 `--no-trust-bin` and `--root`. These findings, and the reinstall behavior above, were
-observed on APM 0.33.0; the supported pin is now 0.40.0 (D-077), and they have not
-been re-verified on it. Before exposing installation, re-check them on the pinned version and validate their actual
+observed on APM 0.33.0. Re-verified on the 0.40.0 pin on 2026-12-10: native reinstall,
+upgrade and uninstall now keep unowned and locally edited files without `--force`, while
+`--force` still overwrites annotations and `--dry-run` still omits stale-file cleanup
+([evidence](validation/2026-12-10-apm-0.40.0-install-behavior.md); ADR 0018 amendment).
+Before exposing installation, validate their actual
 semantics using disposable repositories, conflict fixtures, hook/MCP boundaries
 and exact generated diffs. A package preview must not invoke a provider, start an
 MCP server or execute package hooks. A summary of package names alone is not an

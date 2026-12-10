@@ -46,6 +46,10 @@ packaged-default navigation in an unrelated empty repository.
 
 Runs show the stored assignment dependencies, provider, surface and authority.
 The summary includes a dependency table and plain-text evidence references.
+Recorded pre-action approvals appear under **Approvals** (first 50 per run) as
+`action → recipient` with status and times: approved, denied, missing, expired or
+changed. They are evidence only; each row opens the run summary and none can
+approve, retry or perform anything. Approvals are given only in an interactive terminal.
 Stored tool/test references also appear under **Stored gate evidence** (first 50
 per run), opening read-only plain text bound to the selected trusted repository.
 The viewer verifies the evidence ID/source/digest against the manifest and reads

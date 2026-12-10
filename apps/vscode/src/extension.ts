@@ -204,6 +204,24 @@ function runNode(runId: string): Node {
     const policy = gate.blocking === true ? 'blocking' : gate.blocking === false ? 'advisory' : 'blocking policy unknown';
     children.push({ label: `gate · ${printable(gate.gate, 60)}`, description: `${printable(gate.status, 20)} · ${policy}${gate.summary ? ` · ${printable(gate.summary, 80, false)}` : ''}`, tooltip: `${policy}: ${printable(gate.summary ?? gate.status, 600, false)}`, ...statusLook(gate.status), command: open });
   }
+  // Approval records are evidence of past decisions only; no row here can approve or retry anything.
+  const approvals = manifest.approvals ?? [];
+  if (approvals.length) {
+    const refused = approvals.filter((record) => record.status !== 'approved').length;
+    children.push({
+      label: 'Approvals', description: refused ? `${refused} of ${approvals.length} not approved` : `${approvals.length} approved`,
+      icon: refused ? 'warning' : 'pass', color: refused ? 'charts.yellow' : 'charts.green',
+      tooltip: 'Recorded pre-action approval decisions. Evidence only: a record never authorizes another action, and approvals are only given in an interactive terminal.',
+      children: approvals.slice(0, 50).map((record): Node => ({
+        label: `${printable(record.action, 40)}${record.recipient ? ` → ${printable(record.recipient, 60)}` : ''}`,
+        description: `${printable(record.status, 20)}${record.decidedAt ? ` · ${printable(record.decidedAt, 30)}` : ''}${record.expiresAt ? ` · expires ${printable(record.expiresAt, 30)}` : ''}`,
+        tooltip: `${printable(record.summary, 600, false)}\n\nEvidence only; never authorizes another action.`,
+        icon: record.status === 'approved' ? 'pass' : record.status === 'denied' ? 'error' : 'warning',
+        color: record.status === 'approved' ? 'charts.green' : record.status === 'denied' ? 'charts.red' : 'charts.yellow',
+        command: open,
+      })),
+    });
+  }
   const captures = manifest.results.flatMap((result) => result.evidence).filter((item) => isCaptureId(item.id) && ['test', 'tool'].includes(item.kind) && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256));
   if (captures.length) children.push({ label: 'Stored gate evidence', description: `${captures.length} reference(s)${captures.length > 50 ? "; showing first 50" : ""} · verify on open`, icon: 'output', children: captures.slice(0, 50).map((item) => ({ label: printable(item.id, 90), description: printable(item.source, 100, false), icon: 'file-text', tooltip: 'Open only the captured output matching this manifest digest. Evidence URIs are not followed.', command: { command: 'codeConductor.openEvidence', title: 'Open stored gate evidence', arguments: [runId, item.id] } })), command: open });
   children.push({ label: 'Related knowledge', icon: 'book', tooltip: 'Find manually mapped local notes; no private run content is copied.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId] } });
