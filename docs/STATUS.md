@@ -119,8 +119,10 @@ A disposable single-pack Codex fixture confirmed that native installation create
 agent/skill projections, a lock and `.gitignore`. Native `install --dry-run` lists
 packages but explicitly omits per-package stale-file cleanup; it is not an exact
 projected-file diff. The prepared comparison adds fixed-catalog selection and
-exact selected Codex projection/conflict evidence. Full native diffs including
-manifest/lock/local-source/all-target merging, action-bound install approval,
+exact selected Codex projection/conflict evidence, and `ccon apm-install --plan` now
+adds the exact manifest, lock and `.gitignore` bytes for one reviewed pack on a
+Codex-only manifest (read-only, digest-bound). Remaining: local-source/all-target
+plans, applying a plan with action-bound install approval,
 deployment-correlated audit evidence and safe update/removal remain required
 under #142. See [APM workflows](APM-WORKFLOWS.md).
 

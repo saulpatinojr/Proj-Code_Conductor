@@ -89,6 +89,7 @@ export {
 } from './inventory.js';
 
 export { PREVIEW_PACKS, previewPacks, comparePackProjections, type PreviewPack, type ProjectionPreview, type ProjectionChange } from './projection-preview.js';
+export { planPackInstall, planManifest, assemblePlan, readMetadata, ManifestRefusal, METADATA_FILES, type InstallPlan, type MetadataChange, type MetadataFile } from './install-plan.js';
 
 export { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, REVIEWED_PACK_PINS, releaseApmCompatible, reportsSupportedApm, type ReviewedPack } from './pins.js';
 export { packInventory, packInventoryText, type PackRecord, type PackInventory } from './pack-state.js';

@@ -11,7 +11,7 @@ import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS,
 /** Reviewed catalog, not an arbitrary URL or floating-ref input. */
 export const PREVIEW_PACKS = Object.keys(REVIEWED_PACK_PINS) as ReviewedPack[];
 export type PreviewPack = ReviewedPack;
-const reference = (name: PreviewPack) => `hybridcloudworks/Proj-AgentPacks/${name}#${REVIEWED_PACK_PINS[name]}`;
+export const reference = (name: PreviewPack) => `hybridcloudworks/Proj-AgentPacks/${name}#${REVIEWED_PACK_PINS[name]}`;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const LIMIT = 1024 * 1024;
 const TOTAL = 16 * LIMIT;
@@ -51,14 +51,15 @@ function yaml(text: string): Record<string, unknown> {
 function safePath(path: string): boolean {
   return path.length < 500 && !path.includes('\\') && !/[\u0000-\u001f\u007f]/.test(path)
     && !path.split('/').some((part) => !part || part === '.' || part === '..')
-    && (/^\.codex\/agents\/[a-zA-Z0-9_-]+\.toml$/.test(path) || /^\.agents\/skills\/[a-zA-Z0-9_/-]+\.md$/.test(path));
+    // APM 0.40.0 also deploys each skill's carried LICENSE (lock `carried_licenses`).
+    && (/^\.codex\/agents\/[a-zA-Z0-9_-]+\.toml$/.test(path) || /^\.agents\/skills\/[a-zA-Z0-9_/-]+(?:\.md|\/LICENSE)$/.test(path));
 }
-function canonicalRoot(root: string): string {
+export function canonicalRoot(root: string): string {
   if (!isAbsolute(root) || !lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink()) throw new Error('Select an existing local directory.');
   return realpathSync(root);
 }
 /** No symlink traversal, including intermediate path components. */
-function read(root: string, path: string, budget: { bytes: number }): string | undefined {
+export function read(root: string, path: string, budget: { bytes: number }): string | undefined {
   let current = root;
   for (const part of path.split('/')) {
     current = join(current, part);
@@ -75,7 +76,7 @@ function read(root: string, path: string, budget: { bytes: number }): string | u
   return text;
 }
 interface Lock { text?: string; selected: Map<string, string>; other: Set<string> }
-function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean): Lock {
+export function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean): Lock {
   const text = read(root, 'apm.lock.yaml', budget);
   const result: Lock = { text, selected: new Map(), other: new Set() };
   if (!text) { if (required) throw new Error('APM did not produce a lock.'); return result; }
@@ -141,7 +142,8 @@ export function comparePackProjections(repository: string, staged: string, selec
       for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
         if (++count > 2000) throw new Error('Staged entry count exceeded.');
         const path = prefix + entry.name;
-        if (!prefix && entry.name === 'apm_modules' && entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        // Native working state, never deployed: the package cache and (APM 0.40.0) the self-ignored install record.
+        if (!prefix && (entry.name === 'apm_modules' || entry.name === '.apm-local') && entry.isDirectory() && !entry.isSymbolicLink()) continue;
         if (entry.isSymbolicLink()) throw new Error('Staged symlinks are unsupported.');
         if (entry.isDirectory()) walk(join(directory, entry.name), path + '/', depth + 1);
         else if (!entry.isFile() || (!['apm.yml', 'apm.lock.yaml', 'apm-policy.yml', '.gitignore'].includes(path) && !after.selected.has(path))) throw new Error('Unexpected staged output.');
@@ -198,11 +200,24 @@ function prospectiveCanonical(path: string): string {
   return join(realpathSync(ancestor), ...suffix);
 }
 
-/** Explicit network operation in a read-only filesystem sandbox; never touches the selected repository. */
-export async function previewPacks(repository: string, selected: readonly PreviewPack[]): Promise<ProjectionPreview> {
+export interface StagedInstall {
+  comparison: ProjectionPreview;
+  audit: { status: 0; outputSha256: string };
+  /** Exact staged bytes of the native metadata files named in `capture`, read before staging is removed. */
+  captured: Record<string, string | undefined>;
+}
+const STAGING_ONLY = new Set(['apm-policy.yml']);
+const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\nfetch_failure: block\ndependencies:\n  require_pinned_constraint: true\ncompilation:\n  source_attribution: true\nsecurity:\n  integrity:\n    require_hashes: true\n  audit:\n    fail_on_drift: true\n';
+
+/**
+ * Explicit network operation in a read-only filesystem sandbox; never touches the selected repository.
+ * `files` are written into the private stage (an `apm.yml` is required); the strict staging policy is added here.
+ */
+export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = []): Promise<StagedInstall> {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository);
   if (!selected.length || selected.length > PREVIEW_PACKS.length || new Set(selected).size !== selected.length || selected.some((pack) => !PREVIEW_PACKS.includes(pack))) throw new Error('Select reviewed packs from the fixed catalog.');
+  if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
   if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
@@ -217,8 +232,8 @@ export async function previewPacks(repository: string, selected: readonly Previe
   if (inside(root, scratch)) { rmSync(scratch, { recursive: true, force: true }); throw new Error('Private staging must be outside the selected repository.'); }
   try {
     for (const name of ['project', 'apm-home', 'cache', 'temp']) mkdirSync(join(scratch, name), { mode: 0o700 });
-    writeFileSync(join(stage, 'apm.yml'), stringify({ name: 'code-conductor-pack-preview', version: '0.1.0', description: 'Isolated selected-pack projection comparison', author: 'Code Conductor', license: 'Apache-2.0', targets: ['codex'], dependencies: { apm: selected.map(reference), mcp: [] }, executables: { allow: {} }, compilation: { source_attribution: true } }), { mode: 0o600 });
-    writeFileSync(join(stage, 'apm-policy.yml'), 'name: code-conductor-preview\nversion: "1"\nenforcement: block\nfetch_failure: block\ndependencies:\n  require_pinned_constraint: true\ncompilation:\n  source_attribution: true\nsecurity:\n  integrity:\n    require_hashes: true\n  audit:\n    fail_on_drift: true\n', { mode: 0o600 });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(stage, name), text, { mode: 0o600 });
+    writeFileSync(join(stage, 'apm-policy.yml'), POLICY, { mode: 0o600 });
     const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', stage, '--', apm];
     const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: stage, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
     const version = await execute(['--version'], 5000);
@@ -228,7 +243,19 @@ export async function previewPacks(repository: string, selected: readonly Previe
     const audit = await execute(['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], 120000);
     if (!succeeded(audit)) throw previewFailure('audit', audit);
     const comparison = comparePackProjections(root, stage, selected);
-    const snapshot = { ...comparison, audit: { status: 0 as const, outputSha256: audit.sha256 } };
-    return { ...snapshot, digest: digest(JSON.stringify({ ...snapshot, digest: undefined })) };
+    const budget = { bytes: 4 * LIMIT };
+    const captured = Object.fromEntries(capture.map((name) => {
+      if (STAGING_ONLY.has(name) || !['apm.yml', 'apm.lock.yaml', '.gitignore'].includes(name)) throw new Error('Unsupported staged capture.');
+      return [name, read(stage, name, budget)];
+    }));
+    return { comparison, audit: { status: 0 as const, outputSha256: audit.sha256 }, captured };
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+/** Selected-pack projection comparison only; the synthetic manifest is never a proposed repository file. */
+export async function previewPacks(repository: string, selected: readonly PreviewPack[]): Promise<ProjectionPreview> {
+  const manifest = stringify({ name: 'code-conductor-pack-preview', version: '0.1.0', description: 'Isolated selected-pack projection comparison', author: 'Code Conductor', license: 'Apache-2.0', targets: ['codex'], dependencies: { apm: selected.map(reference), mcp: [] }, executables: { allow: {} }, compilation: { source_attribution: true } });
+  const { comparison, audit } = await stagedNativeInstall(repository, selected, { 'apm.yml': manifest });
+  const snapshot = { ...comparison, audit };
+  return { ...snapshot, digest: digest(JSON.stringify({ ...snapshot, digest: undefined })) };
 }

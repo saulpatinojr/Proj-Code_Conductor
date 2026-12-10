@@ -89,6 +89,19 @@ describe.skipIf(process.platform !== 'linux')('exact selected-pack projection co
     write(repo, path, 'local'); const second = compare().digest; expect(first).not.toBe(second);
     lock(repo, { [path]: 'local' }); expect(compare().digest).not.toBe(second);
   });
+  it('accepts APM 0.40.0 carried skill licenses and ignores only its root .apm-local install record', () => {
+    const license = '.agents/skills/testing/LICENSE';
+    const { stage, compare } = fixture({ [skill]: '# Instructions\n', [license]: 'MIT\n' });
+    write(stage, '.apm-local/.gitignore', '*\n'); write(stage, '.apm-local/installation', '0'.repeat(32));
+    expect(compare().changes.map((change) => [change.path, change.operation])).toEqual([[license, 'add'], [skill, 'add']]);
+    write(stage, '.agents/.apm-local/installation', 'x'); expect(compare).toThrow(/Unexpected/);
+  });
+  it('rejects non-license, non-markdown skill files and a symlinked .apm-local', () => {
+    const notice = '.agents/skills/testing/NOTICE';
+    expect(fixture({ [notice]: 'x' }).compare).toThrow(/Unsupported selected projection path/);
+    const { root, stage, compare } = fixture(); mkdirSync(join(root, 'elsewhere'));
+    symlinkSync(join(root, 'elsewhere'), join(stage, '.apm-local')); expect(compare).toThrow();
+  });
   it('rejects missing, modified and unrecorded staged files', () => {
     const { stage, compare } = fixture(); write(stage, path, 'tampered'); expect(compare).toThrow(/hash/);
     rmSync(join(stage, path)); expect(compare).toThrow(/hash/);
