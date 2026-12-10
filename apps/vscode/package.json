@@ -2,7 +2,7 @@
   "name": "code-conductor-vscode",
   "displayName": "Architect Code Conductor",
   "description": "VS Code cockpit for the cloud-architect-first Architect Code Conductor workflow.",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
