@@ -12,6 +12,7 @@ type TerminalOutput = Writable & { isTTY?: boolean };
 // Bound values are untrusted: each is kept on one line with control, format and
 // line-separator characters replaced and non-ASCII escaped.
 const MAX_SUMMARY = 2000;
+const LEAD_IN_PAUSE_MS = 300;
 const shown = (value: string, limit = 600): string => printable(value, limit, true, '; the full value is bound by the digest');
 
 /**
@@ -23,8 +24,18 @@ export function confirmationCode(requests: readonly ApprovalRequest[]): string {
   return createHash('sha256').update(requests.map(approvalDigest).join(',')).digest('hex').slice(0, 6);
 }
 
+/**
+ * The first line printed, kept short and written on its own: a screen reader skips a terminal
+ * insertion longer than about 1,000 characters (Orca 46 ignores it whole), so the code at the
+ * end of a long list is not read aloud. This line says where the code is without giving it,
+ * so it cannot be typed before the requests are shown.
+ */
+export function approvalLeadIn(count: number): string {
+  return `Architect Code Conductor: ${count} action(s) need your approval. Review them below, then type the confirmation code shown on the last line. In VS Code, Shift+Alt+F2 opens the full output for reading.`;
+}
+
 export function describeApprovalRequests(requests: readonly ApprovalRequest[]): string {
-  const lines = ['', 'Architect Code Conductor pre-action approval required:'];
+  const lines = ['Architect Code Conductor pre-action approval required:'];
   for (const request of requests) {
     lines.push(`  • ${request.action}${request.recipient ? ` → ${shown(request.recipient)}` : ''}`);
     // Summaries lead with counts (for example how many changed files can affect later
@@ -57,6 +68,10 @@ export class TerminalApprover implements Approver {
   async decide(requests: readonly ApprovalRequest[]): Promise<ApprovalDecision | undefined> {
     if (!this.#input.isTTY || !this.#output.isTTY) return undefined;
     const code = confirmationCode(requests);
+    // The pause lets the terminal render the lead-in as its own short insertion, which a
+    // screen reader reads, before the long description that it skips.
+    this.#output.write(`\n${approvalLeadIn(requests.length)}\n`);
+    await new Promise((resolve) => setTimeout(resolve, LEAD_IN_PAUSE_MS));
     this.#output.write(describeApprovalRequests(requests));
     const prompt = createInterface({ input: this.#input, output: this.#output, terminal: true });
     // question() does not settle when the input closes, so end of input (Ctrl-D)

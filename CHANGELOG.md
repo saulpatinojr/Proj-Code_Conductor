@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Open every terminal approval prompt with one short line that a screen reader reads: how many actions need approval, that the confirmation code is on the last line, and that Shift+Alt+F2 opens the full output in VS Code (#142). It is written on its own before the requests and does not contain the code. Orca skips a terminal insertion longer than 1,000 characters, so it never read the code at the end of a long request list. Found by an Orca 46.1 click-through of **Apply a saved plan**, which otherwise read every step ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#screen-reader-orca)).
+
 - Focus the terminal when **Apply a saved plan** continues there (#142). Before, focus stayed in the editor, so you had to press Ctrl+` before typing the confirmation code, or the code went into the editor. Found by a keyboard-only click-through in VS Code 1.150, which otherwise reached every step and matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#keyboard-only)).
 
 - Fix the **Update** choice in **Plan pack install** (#142), which showed the declared commit as `bc62fd85fc69… [28 more characters not shown]`. It now shows 12 characters, like the reviewed pin. Found by the VS Code click-through, where an update planned and applied through the UI matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#update-through-the-ui)).

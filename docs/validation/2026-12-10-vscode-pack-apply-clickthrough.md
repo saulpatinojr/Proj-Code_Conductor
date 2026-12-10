@@ -28,8 +28,8 @@ extension tests.
   Commands ran from their palette titles, and the code was read from the terminal screen
   and typed. The driver scripts were scratch files and are not committed.
 
-This run does not cover use with a screen reader, or Windows, macOS and
-remote hosts (refused by design). VS Code ran as root in a
+This run does not cover NVDA, JAWS or VoiceOver, or Windows, macOS and remote hosts
+(refused by design). VS Code ran as root in a
 container, so it showed its own "not recommended to run as root" notice.
 
 ## Results
@@ -86,6 +86,44 @@ because it is the one that asks for input; the plan task leaves focus on the rev
 opens. An extension test checks both. With a VSIX rebuilt with the fix, steps 11 to 16
 were repeated with no Ctrl+`. Focus was in the apply terminal at the prompt, and the code
 typed straight in applied the update identically to native APM.
+
+## Screen reader (Orca)
+
+The update was repeated with **Orca 46.1** and the AT-SPI accessibility bus from Ubuntu
+24.04's archive, installed only in the test container. VS Code was started with
+`--force-renderer-accessibility` and `editor.accessibilitySupport: on`, and driven with
+key presses. The container has no audio, so Orca's debug log, which records every
+utterance (`SPEECH OUTPUT`), stood in for speech.
+
+| # | Step | Orca said |
+|---|---|---|
+| 17 | **Plan Pack Install** picker, arrow keys | "Update typescript-distinguished-engineer-pack, declared bc62fd85fc69 → reviewed 97758f943688." and the Remove choice. |
+| 18 | Plan the update | "Command Succeeded". The repository was unchanged. |
+| 19 | **Apply a saved plan** picker | "Update typescript-distinguished-engineer-pack, 13 add · 20 replace · 0 remove, Plan 2fed97af… computed …" |
+| 20 | The modal, VS Code's default `window.dialogStyle: native` | "alert Warning. Apply plan 2fed97af6589: update typescript-distinguished-engineer-pack? A terminal opens. …" (the full detail), then "Continue in terminal push button." |
+| 21 | The modal, `window.dialogStyle: custom` | Only "Continue in terminal push button." and, after Tab, "Cancel push button." The dialog has `role=dialog` with its message and detail as label and description, but they were not read. This is VS Code's custom dialog with Orca, not something the extension sets. |
+| 22 | Continue in terminal | "Terminal 2, Architect Code Conductor Pack Install Apply …" (focus from step 15's fix), then the lead-in described below. |
+| 23 | Shift+Alt+F2 (VS Code's accessible view of the terminal) | "… Type 38e7e9 to approve these 1 action(s); anything else denies:" |
+| 24 | Escape, the code, Enter | "Command Succeeded". Evidence `phase: installed`, 33 files written. The tree was identical to native APM. |
+
+**Defect found and fixed:** the confirmation code is on the last line, after the full
+file list. Orca skips a terminal insertion longer than 1,000 characters (its log says
+"Ignoring because inserted text has more than 1000 chars"), so the code was never read
+aloud. Before the fix, Orca read only the first insertion, which was 992 characters of the
+description. The approval prompt now first writes one short line on its own, waits 300 ms
+so the terminal reports it as a separate insertion, and then writes the requests:
+
+> Architect Code Conductor: 1 action(s) need your approval. Review them below, then type
+> the confirmation code shown on the last line. In VS Code, Shift+Alt+F2 opens the full
+> output for reading.
+
+It names neither the code nor the requests, so nothing can be approved before they are
+shown. A first version put this line in the same write as the description. That pushed
+the first insertion past 1,000 characters, and Orca then read none of the prompt in
+3 runs out of 3. With the separate write, Orca read the lead-in in 3 runs out of 3. In
+each run, step 23 read the code and the update applied identically to native APM. The
+prompt is shared, so the lead-in also appears before approvals for running a task and
+opening a draft pull request.
 
 ## Finding: lock after removing the last pack depends on APM's cache
 
