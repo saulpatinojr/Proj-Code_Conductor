@@ -22,14 +22,14 @@ before relying on a stage as implemented.
 ## Status
 
 **Target:** architect-first workflow, built incrementally on the v0.1 workstation/VS Code foundation.
-**Current checkpoint:** [Code Conductor 0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3) is published on GitHub (2026-11-07), not on the Marketplace, under the compatibility identity; it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
+**Current checkpoint:** [Architect Code Conductor 0.2.0](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) is published on the Visual Studio Marketplace (2026-12-10) under the compatibility identifier `hybridcloudworks.code-conductor-vscode`, with the same signed package attached to the [v0.2.0 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0); it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
 
 See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub issue **#7** for the durable product roadmap/backlog, and the [architect-prioritized open-issue assessment](docs/ARCHITECT-ISSUE-PRIORITIES.md) for evidence-based feasibility and priority.
 
 The GitHub repository remains `Proj-Code_Conductor`, and the immutable VS Code
 extension/package identifier remains `code-conductor-vscode`. Current-source
-development builds use the display name **Architect Code Conductor**; released
-v0.1.3 remains branded **Code Conductor** and exposes **Code Conductor: Doctor**.
+builds and the released 0.2.0 use the display name **Architect Code Conductor**;
+v0.1.3 and earlier remain branded **Code Conductor** and expose **Code Conductor: Doctor**.
 The `ccon` command, public contracts, package IDs, configuration, and local
 state paths are not renamed. Exact historical release records and accepted
 ADRs retain their original wording. See the naming/compatibility policy in the
@@ -82,7 +82,7 @@ Architect Code Conductor v0.x is intentionally **not another standalone desktop 
 - VS Code is the primary graphical cockpit.
 - The Architect Code Conductor extension stays thin and deep-links into native provider/editor/terminal/diff/SCM/PR surfaces.
 - An optional thin `ccon` CLI/TUI uses the same versioned core/runtime.
-- The packaged extension bundles the compiled runtime; clean-machine installation remains unverified, and Marketplace publication is blocked by the publisher permission recorded in [`docs/STATUS.md`](docs/STATUS.md).
+- The packaged extension bundles the compiled runtime; it is published on the Marketplace from 0.2.0; clean-machine installation remains unverified (see [`docs/STATUS.md`](docs/STATUS.md)).
 - First run performs explicit local discovery/bootstrap; subsequent starts use cached non-secret state and lazy provider/MCP/APM activation.
 
 ### Sibling product: Code Workflow
@@ -147,8 +147,8 @@ New here? Install the extension, add the agent packs you need, and plan a first
 task from the command palette. The npm commands further down are only for working
 on Architect Code Conductor itself.
 
-To use Architect Code Conductor in your own repositories, install the VS Code extension from a
-release `.vsix`; no clone or build is needed. Prerequisites, compatibility, updates and
+To use Architect Code Conductor in your own repositories, install the VS Code extension from the
+[Marketplace](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) or a release `.vsix`; no clone or build is needed. Prerequisites, compatibility, updates and
 uninstalling are in [`docs/INSTALL.md`](docs/INSTALL.md).
 
 Prerequisites for repository development are Git, Node.js 22+ (Node 24 recommended), GitHub CLI, and APM 0.40.0 (the version Agent Packs pins, D-077). Subscription-backed execution additionally requires the official vendor clients/surfaces described in [`docs/WORKSTATION-VALIDATION.md`](docs/WORKSTATION-VALIDATION.md).

@@ -16,13 +16,13 @@ architect-prioritized [open-issue assessment](ARCHITECT-ISSUE-PRIORITIES.md)
 records which open work is feasible now. The historical 0.1.3 release and
 validation evidence below retain their original compatibility identity.
 
-**0.1.3 is published on GitHub. Reliability, stored execution monitoring, optional
+**0.2.0 is published on the Visual Studio Marketplace and attached to its GitHub release. Reliability, stored execution monitoring, optional
 pack provenance/audit and read-only local knowledge navigation are merged on
 main. The full workstreams and release validation are not complete.**
 
 | Area | Evidence-backed status |
 |---|---|
-| Published release | [v0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3), published November 7 from `7556349`, with VSIX, SBOM and checksums. Later development changes are unreleased. |
+| Published release | [v0.2.0](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0) from `31e367b`, with VSIX, SBOM, checksums and build-provenance attestation. [Release run 48488772378](https://github.com/saulpatinojr/Proj-Code_Conductor/actions/runs/48488772378): candidate, attestation and draft passed; the Marketplace publish passed on attempt 2 (2026-12-10) and logged `Published hybridcloudworks.code-conductor-vscode v0.2.0`. The public gallery query returned display name Architect Code Conductor, version 0.2.0, flag `public`. Earlier: [v0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3), GitHub only. |
 | Dependency remediation | [#136](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/136) merged at `f9130e8`: ACP 2.0.1 and dependency fixes. Local/CI validation is recorded in that PR. |
 | Initial cockpit reliability | [#143](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/143) merged at `e3a145c`: task-end refresh, repository-scoped runs, multi-root selection and effective read-only configuration. |
 | Stored execution overview | [#144](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/144) merged at `04ad126`: approved start observations, dependency/provider/authority details, evidence refresh, one-shot stale expiry and inert summary text. No new scheduler. |
@@ -40,7 +40,8 @@ succeeded, then the Marketplace publisher denied the principal permission to
 publish new extensions to `hybridcloudworks`. GitHub release publication does
 not prove Marketplace availability. Marketplace listing and clean-machine
 installation remain unverified; no permission change, retry or publication was
-initiated by this status check. Marketplace prerelease packaging remains
+initiated by this status check. That permission was granted for v0.2.0 (above);
+the v0.1.3 record is kept as history. Marketplace prerelease packaging remains
 separate work under #14.
 
 ## Merged evidence recovery
@@ -160,9 +161,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
   the v0.1.3 release's checksums and build-provenance attestation verify, and its
   release, attest and draft jobs passed. The Marketplace publish was denied because
-  the workflow's Entra application is not yet a Contributor of the `hybridcloudworks`
-  publisher (Step 5 of [Marketplace publishing](MARKETPLACE-PUBLISHING.md)); that and
-  removing two stray draft v0.1.3 releases are owner steps.
+  the workflow's Entra application was not yet a member of the `hybridcloudworks`
+  publisher (Step 5 of [Marketplace publishing](MARKETPLACE-PUBLISHING.md)). The owner
+  added it and removed the stray drafts; v0.2.0 published to the Marketplace on
+  2026-12-10. Clean-machine installation from the Marketplace is still unverified.
 
 ## Limits to retain
 

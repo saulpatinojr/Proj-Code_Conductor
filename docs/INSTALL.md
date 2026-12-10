@@ -12,17 +12,23 @@ backend: everything runs, and is stored, on the machine where your workspace liv
 
 ## Get the beta
 
-The current GitHub release is [0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3). Download `code-conductor-0.1.3.vsix` and `SHA256SUMS` from it, then:
+The current release is 0.2.0. Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode), or from the command line:
+
+```bash
+code --install-extension hybridcloudworks.code-conductor-vscode
+```
+
+To verify the package yourself first, download `code-conductor-0.2.0.vsix` and `SHA256SUMS` from the [v0.2.0 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0), then:
 
 ```bash
 sha256sum -c SHA256SUMS
-gh attestation verify code-conductor-0.1.3.vsix --repo saulpatinojr/Proj-Code_Conductor
-code --install-extension code-conductor-0.1.3.vsix
+gh attestation verify code-conductor-0.2.0.vsix --repo saulpatinojr/Proj-Code_Conductor
+code --install-extension code-conductor-0.2.0.vsix
 ```
 
-`sha256sum` does not exist in Windows PowerShell. There, run `Get-FileHash .\code-conductor-0.1.3.vsix -Algorithm SHA256` and `Get-Content .\SHA256SUMS`, and check that the hash printed by the first command matches the `.vsix` line in the second. The release notes carry the full, exact `gh attestation verify` command, and [`RELEASE.md`](RELEASE.md) explains it.
+`sha256sum` does not exist in Windows PowerShell. There, run `Get-FileHash .\code-conductor-0.2.0.vsix -Algorithm SHA256` and `Get-Content .\SHA256SUMS`, and check that the hash printed by the first command matches the `.vsix` line in the second. The release notes carry the full, exact `gh attestation verify` command, and [`RELEASE.md`](RELEASE.md) explains it.
 
-The extension does not put `ccon` on `PATH`; run the bundled runtime by path, for example in PowerShell `function ccon { node "$env:USERPROFILE\.vscode\extensions\hybridcloudworks.code-conductor-vscode-0.1.3\dist\ccon.js" @args }`. The Marketplace publish job for the v0.1.3 workflow was denied by publisher permission; GitHub release availability does not establish a Marketplace listing. See [`STATUS.md`](STATUS.md) for the recorded evidence.
+The extension does not put `ccon` on `PATH`; run the bundled runtime by path, for example in PowerShell `function ccon { node "$env:USERPROFILE\.vscode\extensions\hybridcloudworks.code-conductor-vscode-0.2.0\dist\ccon.js" @args }`. See [`STATUS.md`](STATUS.md) for the recorded release evidence.
 
 ## Prerequisites
 
@@ -51,6 +57,9 @@ needed only by the gate profiles that use them ([`GATE-PROFILES.md`](GATE-PROFIL
 
 ## Install
 
+From the Marketplace: search **Architect Code Conductor** in the Extensions view, or run
+`code --install-extension hybridcloudworks.code-conductor-vscode`.
+
 From a release `.vsix`:
 
 ```sh
@@ -58,14 +67,13 @@ code --install-extension code-conductor-<version>.vsix
 ```
 
 You can also use the Extensions view: open its `…` menu and choose **Install from
-VSIX…**. Then open any repository and trust it. On the released v0.1.3 extension,
-run **Code Conductor: Doctor**; its shipped command title predates the new
-Architect Code Conductor development display name. Builds from the current source
-use **Architect Code Conductor: Doctor**. The command displays each client's
+VSIX…**. Then open any repository and trust it, and run
+**Architect Code Conductor: Doctor** (0.1.3 and earlier name it
+**Code Conductor: Doctor**). The command displays each client's
 installed, signed-in, healthy and trusted state, and what to do next.
 
-The extension is not verified as available on the Marketplace. Releases are attached to GitHub releases,
-with checksums, an SBOM and a provenance attestation to verify first
+Since 0.2.0 the extension is [listed on the Marketplace](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode). Each release's `.vsix` is also
+attached to its GitHub release, with checksums, an SBOM and a provenance attestation to verify first
 ([`RELEASE.md`](RELEASE.md#verify-a-package)). CI also packages it under a
 validation-only publisher on every pull request.
 
@@ -89,7 +97,8 @@ the step names instead.
 
 ## Update
 
-Install the newer `.vsix` the same way; VS Code replaces the installed version. Your local
+A Marketplace install updates through VS Code's normal extension updates. For a `.vsix`
+install, install the newer `.vsix` the same way; VS Code replaces the installed version. Your local
 evidence and settings stay. Workstation trust is bound to each provider client's version,
 not the extension's. After you upgrade a client, run its smoke tests again.
 

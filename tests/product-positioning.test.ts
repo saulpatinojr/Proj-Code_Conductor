@@ -14,8 +14,8 @@ describe('architect-first product positioning', () => {
     expect(readme).toContain('docs/ARCHITECT-WORKFLOW.md');
     expect(readme).toContain('docs/ARCHITECT-ISSUE-PRIORITIES.md');
     expect(readme).toContain('extension/package identifier remains `code-conductor-vscode`');
-    expect(readme).toContain('development builds use the display name **Architect Code Conductor**');
-    expect(readme).toMatch(/released\s+v0\.1\.3 remains branded \*\*Code Conductor\*\*/);
+    expect(readme).toMatch(/builds and the released 0\.2\.0 use the display name \*\*Architect Code Conductor\*\*/);
+    expect(readme).toMatch(/v0\.1\.3 and earlier remain branded \*\*Code Conductor\*\*/);
     expect(readme).toContain('**Code Conductor: Doctor**');
     expect(workflow).toContain('Current capability versus direction');
     expect(workflow).toContain('No automatic IaC generation');
@@ -92,7 +92,8 @@ describe('architect-first product positioning', () => {
     const manifestText = read('apps/vscode/package.json');
     const fixture = read('docs/DOGFOOD-FIXTURE.md');
 
-    expect(install).toContain('released v0.1.3 extension');
+    expect(install).toContain('**Architect Code Conductor: Doctor**');
+    expect(install).toMatch(/0\.1\.3 and earlier name it\s+\*\*Code Conductor: Doctor\*\*/);
     expect(install).toContain('**Code Conductor: Doctor**');
     expect(workstation).toContain('Use the title matching the installed build.');
     expect(workstation).toContain('**Code Conductor: Doctor**');
