@@ -16,10 +16,10 @@ import { nextActions, printable, type NextAction } from '@code-conductor/runtime
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
-import { isCatalogVersionId, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
+import { isCatalogVersionId, listSavedPlans, planReviewMarkdown, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type SavedPlanSummary } from '@code-conductor/apm-adapter';
 import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
 import * as vscode from 'vscode';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -58,6 +58,8 @@ const RUN_SCHEME = 'code-conductor-run';
 let taskLifecycle: TaskLifecycle | undefined;
 const taskOutcomes = new Map<string, string>();
 const launchedTasks = new Map<string, string>();
+/** Plan tasks whose saved plan opens for review when they finish. */
+const pendingPlanReviews = new Map<string, { root: string; pack: string; since: string }>();
 
 class ConductorItem extends vscode.TreeItem {
   constructor(readonly node: Node) {
@@ -327,6 +329,21 @@ function gateNodes(root: string): Node[] {
   }));
 }
 
+/** Saved plans for this repository; the store holds plans keyed by the canonical repository path. */
+function savedPlans(root: string): SavedPlanSummary[] {
+  try { return listSavedPlans(realpathSync(root)); } catch { return []; }
+}
+
+function packInstallNodes(root: string, unavailable: string | undefined): Node[] {
+  if (unavailable) return [{ label: 'Pack install unavailable', description: unavailable, tooltip: `Planning and applying a pack install ${unavailable}. No APM process was started.`, icon: 'info' }];
+  const plans = savedPlans(root);
+  const applicable = plans.filter((plan) => !plan.blocked).length;
+  return [
+    { label: 'Plan pack install', description: 'one reviewed pack · Codex · read-only', tooltip: `APM computes, in private staging, the exact apm.yml, apm.lock.yaml, .gitignore and Codex files that adding one reviewed pack would write. Repository files are unchanged and nothing is approved. Requires APM ${SUPPORTED_APM_VERSION} and bubblewrap.`, icon: 'list-ordered', command: { command: 'codeConductor.planPackInstall', title: 'Plan pack install' } },
+    { label: 'Apply a saved plan', description: plans.length ? `${applicable} applicable · ${plans.length - applicable} blocked` : 'no saved plan', tooltip: plans.length ? 'Review a saved plan, then continue in a terminal. The plan is recomputed and must match; you approve there by typing a confirmation code. Nothing is written before that approval.' : 'Plan a pack install first.', icon: 'cloud-download', ...(plans.length ? { command: { command: 'codeConductor.applyPackInstall', title: 'Apply a saved pack install plan' } } : {}) },
+  ];
+}
+
 function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
   const inventory = packInventory(root);
   const inspect: vscode.Command = { command: 'codeConductor.inspectPacks', title: 'Inspect pack provenance' };
@@ -335,7 +352,6 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     { label: 'Discover public pack catalog', description: 'on demand · read-only', tooltip: 'Explicitly fetch bounded public catalog metadata from the canonical mirror. Results are untrusted candidates, not an integrity, audit, trust or runtime-eligibility claim. No package is installed.', icon: 'search', command: { command: 'codeConductor.discoverPacks', title: 'Discover APM pack catalog' } },
     { label: 'Validate catalog selection', description: 'on demand · metadata only', tooltip: 'Paste a compound version ID from catalog output. The CLI refetches canonical membership and validates package metadata. Validation does not install a package or establish runtime eligibility.', icon: 'verified', command: { command: 'codeConductor.validatePackSelection', title: 'Validate APM catalog selection' } },
   ];
-  if (!inventory.manifestSha256 && !inventory.lockSha256 && !inventory.diagnostics.length) return [{ label: 'No APM packaging', description: 'optional', tooltip: 'Basic handoffs work without APM. Click for packaging requirements.', icon: 'package', command: inspect }, ...catalogActions, orchestrator];
   const apmAvailability = discovery?.commands.apm === true
     ? `APM CLI was found at ${discovery.capturedAt}; use Doctor/Refresh to verify current availability.`
     : discovery?.commands.apm === false
@@ -346,6 +362,8 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     : vscode.env.remoteName ? 'requires a local workspace'
       : process.platform !== 'linux' ? 'requires local Linux'
         : !auditAvailable ? 'APM CLI unavailable or not discovered' : undefined;
+  const installActions = packInstallNodes(root, previewUnavailable);
+  if (!inventory.manifestSha256 && !inventory.lockSha256 && !inventory.diagnostics.length) return [{ label: 'No APM packaging', description: 'optional', tooltip: 'Basic handoffs work without APM. Click for packaging requirements.', icon: 'package', command: inspect }, ...catalogActions, ...installActions, orchestrator];
   let ownSkills: number | undefined;
   try {
     const parent = lstatSync(join(root, '.apm'), { throwIfNoEntry: false });
@@ -363,6 +381,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     ...inventory.packs.map((pack): Node => ({ label: printable(pack.name, 80, false), description: `${pack.state} · ${pack.commit?.slice(0, 12) ?? 'no locked commit'}`, tooltip: `Declared: ${printable(pack.reference, 300, false)}. Lock association only; audit unknown.`, icon: pack.state === 'mismatch' || pack.state === 'unsupported' ? 'warning' : 'package', command: inspect })),
     { label: 'Targets', description: inventory.targets.map((target) => printable(target, 40)).join(', ') || 'none', icon: 'symbol-array', command: openFile(root, 'apm.yml', 'Open apm.yml') },
     { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
+    ...installActions,
     { label: 'Audit', description: auditAvailable ? 'unknown · run explicitly' : 'unavailable · APM CLI not discovered', tooltip: `${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
     ...inventory.diagnostics.map((message): Node => ({ label: 'APM metadata needs attention', tooltip: printable(message, 500, false), icon: 'warning', command: inspect })),
     { label: 'Pack provenance', description: 'read-only', icon: 'info', command: inspect },
@@ -562,11 +581,12 @@ async function openWorkspaceFile(path: unknown, relative: unknown): Promise<void
   await vscode.window.showInformationMessage(`${typeof relative === 'string' ? relative : 'That file'} is absent. Check repository setup; optional APM files require explicit installation.`);
 }
 
-async function runCli(context: vscode.ExtensionContext, root: string, args: string[], title: string): Promise<void> {
+/** Starts the bundled CLI as a task; returns its launch id when the task was started. */
+async function runCli(context: vscode.ExtensionContext, root: string, args: string[], title: string, beforeStart?: (launchId: string) => void): Promise<string | undefined> {
   const runtime = join(context.extensionPath, 'dist', 'ccon.js');
   if (!existsSync(runtime)) {
     await vscode.window.showErrorMessage('Architect Code Conductor runtime bundle is missing. Reinstall the extension; customer repositories should never build the runtime themselves.');
-    return;
+    return undefined;
   }
   try {
     const spec = cliProcessSpec(root, runtime, args, vscode.workspace.isTrusted);
@@ -576,10 +596,14 @@ async function runCli(context: vscode.ExtensionContext, root: string, args: stri
     const task = new vscode.Task({ type: 'code-conductor', operation: args[0] ?? 'unknown', launchId }, folder ?? vscode.TaskScope.Workspace, title, 'Architect Code Conductor', execution);
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, echo: false };
     launchedTasks.set(launchId, root);
+    // Task events can arrive before executeTask resolves, so callers register interest first.
+    beforeStart?.(launchId);
     try { await vscode.tasks.executeTask(task); }
-    catch (error) { launchedTasks.delete(launchId); throw error; }
+    catch (error) { launchedTasks.delete(launchId); pendingPlanReviews.delete(launchId); throw error; }
+    return launchId;
   } catch (error) {
     await vscode.window.showErrorMessage(error instanceof Error ? error.message : 'Architect Code Conductor command failed to start.');
+    return undefined;
   }
 }
 
@@ -632,6 +656,29 @@ class PackInventoryProvider implements vscode.TextDocumentContentProvider {
     if (!vscode.workspace.workspaceFolders?.some((folder) => folder.uri.fsPath === uri.query)) return 'Repository is no longer open.';
     return packInventoryText(uri.query);
   }
+}
+
+const PLAN_SCHEME = 'code-conductor-plan';
+/** Read-only review of a saved install plan; the query is the workspace folder it belongs to. */
+class PlanReviewProvider implements vscode.TextDocumentContentProvider {
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.fsPath === uri.query);
+    if (!folder) return 'Repository is no longer open.';
+    const saved = readSavedPlan(uri.path.replace(/^\//, '').replace(/\.md$/, ''));
+    let repository: string;
+    try { repository = realpathSync(folder.uri.fsPath); } catch { return 'Repository is unavailable.'; }
+    if (!saved || saved.plan.repository !== repository) return 'This saved plan is unavailable or belongs to another repository. Plan the install again.';
+    return planReviewMarkdown(saved.plan, saved.savedAt);
+  }
+}
+async function openPlanReview(root: string, digest: string): Promise<void> {
+  const uri = vscode.Uri.from({ scheme: PLAN_SCHEME, path: `/${digest}.md`, query: root });
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
+}
+/** Catalog name of a pinned reviewed reference, or undefined for anything else. */
+function reviewedPackName(reference: string): keyof typeof REVIEWED_PACK_PINS | undefined {
+  const name = /\/([a-z0-9-]+)#[a-f0-9]{40}$/.exec(reference)?.[1];
+  return name && Object.hasOwn(REVIEWED_PACK_PINS, name) && reference.endsWith(`#${REVIEWED_PACK_PINS[name as keyof typeof REVIEWED_PACK_PINS]}`) ? name as keyof typeof REVIEWED_PACK_PINS : undefined;
 }
 
 class EvidenceProvider implements vscode.TextDocumentContentProvider {
@@ -697,6 +744,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.registerTextDocumentContentProvider('code-conductor-packs', packs),
     vscode.workspace.registerTextDocumentContentProvider('code-conductor-evidence', evidence),
     vscode.workspace.registerTextDocumentContentProvider('code-conductor-config', configurations),
+    vscode.workspace.registerTextDocumentContentProvider(PLAN_SCHEME, new PlanReviewProvider()),
   );
   await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
 
@@ -756,6 +804,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.tasks.onDidEndTaskProcess((event) => {
       const launchId: unknown = event.execution.task.definition.launchId;
       if (typeof launchId === 'string') taskLifecycle?.end(launchId, event.exitCode);
+      const review = typeof launchId === 'string' ? pendingPlanReviews.get(launchId) : undefined;
+      if (typeof launchId === 'string') pendingPlanReviews.delete(launchId);
+      // Exit 0 is an applicable plan and 2 a blocked one; both were saved and are worth reviewing.
+      if (review && (event.exitCode === 0 || event.exitCode === 2) && sameRepository(root(), review.root)) {
+        const plan = savedPlans(review.root).find((item) => reviewedPackName(item.pack) === review.pack && item.savedAt >= review.since);
+        if (plan) void openPlanReview(review.root, plan.digest);
+      }
     }),
     vscode.tasks.onDidEndTask((event) => {
       const launchId: unknown = event.execution.task.definition.launchId;
@@ -961,6 +1016,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ], { canPickMany: true, title: 'Preview public pack downloads; repository files stay unchanged', ignoreFocusOut: true });
     if (!selected?.length || !sameRepository(root(), r) || !vscode.workspace.isTrusted || vscode.env.remoteName) return;
     await runCli(context, r, ['apm-preview', '--repo', r, '--packs', selected.map((item) => item.pack).join(',')], 'Architect Code Conductor Pack Projection Preview');
+  }));
+  const packInstallHost = (): string | undefined => !vscode.workspace.isTrusted || vscode.env.remoteName || process.platform !== 'linux' ? undefined : root();
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.planPackInstall', async () => {
+    const r = packInstallHost();
+    if (!r) { await vscode.window.showWarningMessage(`Planning a pack install requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    const picked = await vscode.window.showQuickPick((Object.keys(REVIEWED_PACK_PINS) as (keyof typeof REVIEWED_PACK_PINS)[]).map((pack) => ({ label: pack, pack, description: `Reviewed mirror · ${REVIEWED_PACK_PINS[pack].slice(0, 12)} · Codex` })),
+      { title: 'Plan installing one reviewed pack; repository files stay unchanged', ignoreFocusOut: true });
+    if (!picked || !sameRepository(root(), r) || !packInstallHost()) return;
+    const since = new Date().toISOString();
+    await runCli(context, r, ['apm-install', '--plan', '--pack', picked.pack, '--repo', r], 'Architect Code Conductor Pack Install Plan', (launchId) => pendingPlanReviews.set(launchId, { root: r, pack: picked.pack, since }));
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.applyPackInstall', async () => {
+    const r = packInstallHost();
+    if (!r) { await vscode.window.showWarningMessage(`Applying a pack install requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    const plans = savedPlans(r);
+    if (!plans.length) { await vscode.window.showInformationMessage('No saved plan for this repository. Run Plan pack install first.'); return; }
+    const picked = await vscode.window.showQuickPick(plans.map((plan) => ({
+      label: `${plan.blocked ? '$(warning) ' : ''}${reviewedPackName(plan.pack) ?? printable(plan.pack, 80, false)}`,
+      description: plan.blocked ? `blocked · ${plan.blocked} conflict(s)` : `${plan.counts.add} add · ${plan.counts.replace} replace · ${plan.counts.remove} remove`,
+      detail: `Plan ${plan.digest.slice(0, 16)}… computed ${plan.savedAt}`,
+      plan,
+    })), { title: 'Choose a saved plan to review and apply', ignoreFocusOut: true });
+    if (!picked || !sameRepository(root(), r)) return;
+    const { plan } = picked;
+    await openPlanReview(r, plan.digest);
+    const pack = reviewedPackName(plan.pack);
+    if (plan.blocked || !pack) { await vscode.window.showWarningMessage(plan.blocked ? 'This plan is blocked by conflicting files and cannot be applied. Resolve them, then plan again.' : 'This plan is not for a reviewed pack and cannot be applied.'); return; }
+    const choice = await vscode.window.showWarningMessage(`Apply plan ${plan.digest.slice(0, 12)} for ${pack}?`, {
+      modal: true,
+      detail: 'A terminal opens. Architect Code Conductor recomputes the plan with APM, refuses if it no longer matches this digest, and asks you there to type a confirmation code. Nothing is written before you approve in that terminal; continuing here is not approval.',
+    }, 'Continue in terminal');
+    if (choice !== 'Continue in terminal' || !sameRepository(root(), r) || !packInstallHost()) return;
+    await runCli(context, r, ['apm-install', '--apply', plan.digest, '--pack', pack, '--repo', r], 'Architect Code Conductor Pack Install Apply');
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.auditPacks', async () => {
     const r = root(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');

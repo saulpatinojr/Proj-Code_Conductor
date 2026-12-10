@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -18,7 +18,7 @@ vi.mock('vscode', async () => {
     EventEmitter: class { handlers = new Set<(value: any) => void>(); event = (handler: (value: any) => void) => { this.handlers.add(handler); return { dispose: () => this.handlers.delete(handler) }; }; fire(value: any) { host.changes.push(value); for (const handler of this.handlers) handler(value); } },
     TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 },
     TaskScope: { Workspace: 1 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
-    Task: class { presentationOptions = {}; constructor(public definition: any) {} }, ProcessExecution: class {}, RelativePattern: class { constructor(public base: string, public pattern: string) {} },
+    Task: class { presentationOptions = {}; constructor(public definition: any, public scope?: any, public name?: string, public source?: string, public execution?: any) {} }, ProcessExecution: class { constructor(public process?: string, public args?: string[], public options?: any) {} }, RelativePattern: class { constructor(public base: string, public pattern: string) {} },
     extensions: { getExtension: () => undefined },
     workspace: {
       get isTrusted() { return host.trusted; }, get textDocuments() { return [...host.documents.values()]; }, get workspaceFolders() { return host.folders; },
@@ -62,6 +62,9 @@ vi.mock('vscode', async () => {
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: vi.fn(() => ({ status: 1 })) }));
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
+import { savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
+import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
+import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
 let temp: string; let subscriptions: any[] = [];
 afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
@@ -86,6 +89,11 @@ async function setup(withStart: boolean) {
   const state = new Map<string, unknown>();
   await activate({ subscriptions, extensionPath: extension, workspaceState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { if (value === undefined) state.delete(key); else state.set(key, value); } } } as any);
   return { runPath, run, state };
+}
+/** The bundled-CLI arguments a launched task runs (decoded from the bootstrap payload). */
+function cliArgs(task: any): string[] { return (JSON.parse(Buffer.from(task.execution.args.at(-1), 'base64url').toString('utf8')) as { args: string[] }).args.slice(1); }
+function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', digest: string, blocked: string[] = []): InstallPlan {
+  return { repository: realpathSync(repository), target: 'codex', apmVersion: '0.40.0', pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
@@ -144,6 +152,78 @@ describe('extension task, evidence and knowledge events', () => {
   it.skipIf(process.platform !== 'linux')('launches one preview task for the selected reviewed packs', async () => {
     await setup(false); host.picks = [(items: any[]) => [items[1]]];
     await host.commands.get('codeConductor.previewPacks')!(); expect(host.tasks).toHaveLength(1);
+  });
+  it.skipIf(process.platform !== 'linux')('plans one reviewed pack in a task and opens only that run\'s saved plan for review', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository;
+    savePlan(installPlan(repository, 'github-expert-engineer-pack', '1'.repeat(64)));
+    vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
+    host.picks = [(items: any[]) => { savePlan(installPlan(repository, 'github-expert-engineer-pack', '2'.repeat(64))); return items.find((item) => item.pack === 'github-expert-engineer-pack'); }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--plan', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
+    const review = host.opened.at(-1);
+    expect(review.scheme).toBe('code-conductor-plan');
+    expect(review.path).toBe(`/${'2'.repeat(64)}.md`);
+    const text = host.documents.get(review.toString()).getText();
+    expect(text).toContain('# APM install plan');
+    expect(text).toContain('2'.repeat(64));
+    expect(text).toContain('It is not approved yet');
+  });
+  it.skipIf(process.platform !== 'linux')('opens no review when the finished plan task saved no new plan', async () => {
+    const { run } = await setup(false);
+    savePlan(installPlan(run.task.repository, 'github-expert-engineer-pack', '1'.repeat(64)));
+    vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
+    host.picks = ['first'];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(host.opened.filter((uri: any) => uri.scheme === 'code-conductor-plan')).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'linux')('applies a saved plan in a terminal task only after its review and an explicit Continue', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository; const digest = '3'.repeat(64);
+    savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', digest));
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    host.picks = ['first']; warn.mockResolvedValueOnce(undefined as any);
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.opened.at(-1).path).toBe(`/${digest}.md`);
+    expect(host.tasks).toHaveLength(0);
+    const [message, options] = warn.mock.calls.at(-1)! as any[];
+    expect(message).toBe(`Apply plan ${digest.slice(0, 12)} for typescript-distinguished-engineer-pack?`);
+    expect(options).toMatchObject({ modal: true });
+    expect(options.detail).toContain('continuing here is not approval');
+    host.picks = ['first']; warn.mockResolvedValueOnce('Continue in terminal' as any);
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--apply', digest, '--pack', 'typescript-distinguished-engineer-pack', '--repo', repository]);
+  });
+  it.skipIf(process.platform !== 'linux')('never applies a blocked plan, and rechecks trust and the repository before starting', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository;
+    savePlan(installPlan(repository, 'github-expert-engineer-pack', '4'.repeat(64), ['.agents/skills/x/SKILL.md: modified']));
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    host.picks = ['first'];
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.tasks).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith('This plan is blocked by conflicting files and cannot be applied. Resolve them, then plan again.');
+    expect(host.documents.get(host.opened.at(-1).toString()).getText()).toContain('**Blocked.**');
+    vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
+    savePlan(installPlan(repository, 'github-expert-engineer-pack', '5'.repeat(64)));
+    host.picks = ['first']; warn.mockImplementationOnce(async () => { host.trusted = false; return 'Continue in terminal' as any; });
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.tasks).toHaveLength(0);
+  });
+  it('refuses pack install planning and applying in Restricted Mode and on remote hosts', async () => {
+    await setup(false); host.trusted = false;
+    await host.commands.get('codeConductor.planPackInstall')!();
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    host.trusted = true; host.remoteName = 'ssh-remote';
+    await host.commands.get('codeConductor.planPackInstall')!();
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.tasks).toHaveLength(0);
+    expect(host.pickOptions).toHaveLength(0);
   });
   it('blocks pack preview in Restricted Mode and on remote hosts', async () => {
     await setup(false); host.trusted = false;

@@ -19,6 +19,16 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   local Linux, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
   selected repository remains unchanged. Available without existing APM metadata
   through the command palette.
+- **Plan Pack Install:** choose one reviewed pack. A task runs
+  `ccon apm-install --plan` (below); when it finishes, the saved plan opens as a
+  read-only review listing every file, the metadata after applying and the digest.
+  Offered under **Packs** in every trusted local Linux workspace, including one with
+  no APM files yet. The repository is unchanged.
+- **Apply a Saved Plan:** choose one of this repository's saved plans; its review
+  opens, a blocked plan stops there, and an applicable one asks you to continue in a
+  terminal. That task runs `ccon apm-install --apply <digest>`, which recomputes the
+  plan and asks you in that terminal to type a confirmation code. Continuing in
+  VS Code is not approval, and VS Code never answers the prompt.
 
 CLI equivalent:
 
