@@ -159,9 +159,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   navigation validation on a real install, and reviewed note-template/write
   workflows, which need an ADR for vault-write authority first. No automatic vault write is authorized
   by connection.
-- #137/#138 capture additional Second Brain/sidebar requests. Cloud sync needs
-  separate reviewed architecture and protected deployment gates; it is not
-  activated by the local adapter.
+- #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
+  owner confirmed it was never Code Conductor scope. #138 stays open for the sidebar's
+  run/next-action overview, workstation and policy status, and accessible narrow-sidebar
+  behavior; its Second Brain item is out of scope. The optional local knowledge
+  navigation (#141) is unaffected.
 - #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
   the v0.1.3 release's checksums and build-provenance attestation verify, and its
   release, attest and draft jobs passed. The Marketplace publish was denied because
