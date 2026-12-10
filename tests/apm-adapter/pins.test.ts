@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
-import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, releaseApmCompatible, reportsSupportedApm } from '../../packages/apm-adapter/src/pins.js';
+import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, readableLockFormat, releaseApmCompatible, reportsSupportedApm } from '../../packages/apm-adapter/src/pins.js';
 
 const repository = join(import.meta.dirname, '..', '..');
 const read = (path: string) => readFileSync(join(repository, path), 'utf8');
@@ -46,5 +46,20 @@ describe('APM version rules', () => {
     expect(reportsSupportedApm(`Agent Package Manager (APM) CLI version ${SUPPORTED_APM_VERSION} (bd170df)`)).toBe(true);
     expect(reportsSupportedApm(SUPPORTED_APM_VERSION)).toBe(true);
     for (const output of ['APM 0.33.0', 'version 0.40.01', 'version 10.40.0', 'version 0x40x0', '']) expect(reportsSupportedApm(output), output).toBe(false);
+  });
+  it('reads formats 1 and 4, and format 2 only in the empty form an in-place removal of the last package writes', () => {
+    const empty = { lockfile_version: '2', apm_version: SUPPORTED_APM_VERSION, manifest_targets: ['codex'], dependencies: [], deployments: [] };
+    for (const version of ['1', '4']) expect(readableLockFormat({ lockfile_version: version, dependencies: [{ virtual_path: 'x' }] })).toBe(true);
+    expect(readableLockFormat(empty)).toBe(true);
+    expect(readableLockFormat({ lockfile_version: '2', dependencies: [] })).toBe(true);
+    for (const variant of [
+      { ...empty, dependencies: [{ virtual_path: 'x' }] },
+      { ...empty, dependencies: undefined },
+      { ...empty, deployments: [{ kind: 'project-relative', value: '.codex/agents/x.toml' }] },
+      { ...empty, local_deployed_files: ['.agents/skills/x/SKILL.md'] },
+      { ...empty, local_deployed_file_hashes: { '.agents/skills/x/SKILL.md': 'sha256:' + '0'.repeat(64) } },
+      { ...empty, replacements: [{ from: 'a', to: 'b' }] },
+      { ...empty, lockfile_version: '3' },
+    ]) expect(readableLockFormat(variant), JSON.stringify(variant)).toBe(false);
   });
 });

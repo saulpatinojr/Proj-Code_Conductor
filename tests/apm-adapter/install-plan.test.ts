@@ -34,6 +34,12 @@ describe('planManifest', () => {
     const existing = `name: app\ntargets: [codex]\ndependencies:\n  apm:\n    - ${reference(github)}\n  mcp: []\n${governed}`;
     expect(planManifest(existing, 'x', typescript).text).toBe(existing.replace(`  mcp: []`, `    - ${reference(typescript)}\n  mcp: []`));
   });
+  it('adds to an empty or one-line list as a block list instead of wrapping brackets', () => {
+    const empty = `name: app\ntargets: [codex]\ndependencies:\n  apm: []\n  mcp: []\n${governed}`;
+    expect(planManifest(empty, 'x', github).text).toBe(empty.replace('  apm: []\n', `  apm:\n    - ${reference(github)}\n`));
+    const inline = `name: app\ntargets: [codex]\ndependencies:\n  apm: [${reference(github)}]\n  mcp: []\n${governed}`;
+    expect(planManifest(inline, 'x', typescript).text).toBe(inline.replace(`  apm: [${reference(github)}]\n`, `  apm:\n    - ${reference(github)}\n    - ${reference(typescript)}\n`));
+  });
   it('returns the manifest byte-for-byte when the pack is already declared', () => {
     const existing = `name: app\ntargets: [codex]\ndependencies:\n  apm: [${reference(github)}]\n${governed}`;
     expect(planManifest(existing, 'x', github)).toEqual({ text: existing, packs: [github] });
@@ -127,6 +133,16 @@ describe.skipIf(process.platform !== 'linux')('comparePackProjections across a r
     expect(preview.stagedLockSha256).toBeUndefined();
     // A selected pack must still have a staged lock.
     expect(() => comparePackProjections(repo, stage, [github])).toThrow(/did not produce a lock/);
+  });
+  it('plans adding a pack over the empty format-2 lock an in-place native removal leaves, and refuses a populated one', () => {
+    const emptyV2 = "lockfile_version: '2'\napm_version: " + SUPPORTED_APM_VERSION + "\nmanifest_targets:\n- codex\ndependencies: []\ndeployments: []\n";
+    const stageLock = lockOf([{ pack: github, commit: REVIEWED_PACK_PINS[github], files: { [skill]: '# Skill\n' } }]);
+    const { repo, stage } = trees({ 'apm.lock.yaml': emptyV2 }, { [skill]: '# Skill\n', 'apm.lock.yaml': stageLock });
+    const preview = comparePackProjections(repo, stage, [github], []);
+    expect(preview.changes).toEqual([expect.objectContaining({ path: skill, operation: 'add' })]);
+    expect(preview.previousLockSha256).toBe(sha(emptyV2));
+    writeFileSync(join(repo, 'apm.lock.yaml'), emptyV2.replace('dependencies: []', `dependencies:\n- virtual_path: ${github}`));
+    expect(() => comparePackProjections(repo, stage, [github], [])).toThrow(/Unsupported APM lock/);
   });
   it('replaces files an older commit deployed unchanged and removes ones the reviewed commit dropped', () => {
     const oldCommit = 'b'.repeat(40);

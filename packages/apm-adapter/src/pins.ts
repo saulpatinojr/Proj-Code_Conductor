@@ -15,9 +15,25 @@ export const SUPPORTED_APM_VERSION = '0.40.0';
  * Lock formats whose fields this package reads. APM 0.33.0 wrote format 1; APM 0.40.0 writes
  * format 4, which adds `manifest_targets`, `package_targets` and `carried_licenses` and keeps
  * every field read here (`dependencies[].virtual_path`, `repo_url`, `resolved_commit`,
- * `deployed_files`, `deployed_file_hashes`, `deployments`, `local_deployed_*`).
+ * `deployed_files`, `deployed_file_hashes`, `deployments`, `local_deployed_*`). Format 2 is read
+ * only in its empty form; use `readableLockFormat` rather than this list.
  */
 export const SUPPORTED_LOCKFILE_VERSIONS: readonly string[] = ['1', '4'];
+
+/**
+ * Whether this package can read a parsed lock's format. Formats 1 and 4 are read in full. Format 2 is
+ * read only when it records nothing: APM 0.40.0 never lowers a rewritten lock below format 2 once it
+ * was at 2 or later, so removing the last package in place rewrites a format-4 lock as an empty
+ * format-2 one (`apm_cli/deps/lockfile.py`, `_required_lockfile_version` and `version_floor`). A
+ * format-2 lock that records packages comes from registry or semver sources, which are not supported.
+ */
+export function readableLockFormat(lock: Readonly<Record<string, unknown>>): boolean {
+  const version = String(lock.lockfile_version);
+  if (SUPPORTED_LOCKFILE_VERSIONS.includes(version)) return true;
+  const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0) || (!!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
+  return version === '2' && Array.isArray(lock.dependencies) && lock.dependencies.length === 0
+    && ['deployments', 'local_deployed_files', 'local_deployed_file_hashes', 'replacements'].every((key) => empty(lock[key]));
+}
 
 /** Reviewed Agent Packs mirror commits, one per pack, matching this repository's `apm.yml`. */
 export const REVIEWED_PACK_PINS = {

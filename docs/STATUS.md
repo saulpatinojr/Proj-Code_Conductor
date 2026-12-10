@@ -132,8 +132,8 @@ its reviewed pin and removing a pack (the lock too, once no pack remains); on AP
 **Apply a saved plan**, which continues in a terminal for the typed confirmation.
 Remaining: a real VS Code click-through of that terminal confirmation (covered by
 CLI pseudo-terminal runs and extension tests only) and local-source/all-target plans
-remain required under #142. A repository left with an empty format-2 lock by an
-in-place native removal is refused until that lock is removed. See [APM workflows](APM-WORKFLOWS.md).
+remain required under #142. The empty format-2 lock an in-place native removal
+leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work
 

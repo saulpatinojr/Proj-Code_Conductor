@@ -93,6 +93,6 @@ export { savePlan, readSavedPlan, listSavedPlans, planReviewMarkdown, planStoreD
 export { applyPackInstall, PlanRefusal, type InstallApplication, type AppliedFile, type ApplyOptions } from './install-apply.js';
 export { planPackInstall, planManifest, assemblePlan, readMetadata, declaredPacks, ManifestRefusal, METADATA_FILES, INSTALL_ACTIONS, type InstallAction, type InstallPlan, type MetadataChange, type MetadataFile, type DeclaredPack, type PlannedChange } from './install-plan.js';
 
-export { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, REVIEWED_PACK_PINS, releaseApmCompatible, reportsSupportedApm, type ReviewedPack } from './pins.js';
+export { SUPPORTED_APM_VERSION, SUPPORTED_LOCKFILE_VERSIONS, readableLockFormat, REVIEWED_PACK_PINS, releaseApmCompatible, reportsSupportedApm, type ReviewedPack } from './pins.js';
 export { packInventory, packInventoryText, type PackRecord, type PackInventory } from './pack-state.js';
 export { CATALOG_MIRROR, CATALOG_SOURCE, CatalogError, catalogVersionId, isCatalogVersionId, fetchPackCatalog, fetchCatalogSelections, locallyPresentCatalogVersions, type PackCatalog, type CatalogVersion, type CatalogSelection, type InstalledCatalogVersion, type CatalogOptions, type CatalogRequest } from './catalog.js';

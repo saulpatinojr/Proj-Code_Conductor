@@ -17,7 +17,7 @@ import { SUPPORTED_APM_VERSION } from './pins.js';
  * - remove: drop the pack from apm.yml. Files it deployed are removed only while they still hold the
  *   recorded bytes and no retained package owns them. Removing the last pack removes the lock: that is
  *   what a fresh APM 0.40.0 install of the edited manifest produces, and what `apm prune` leaves. An
- *   in-place native `apm install` instead keeps an empty format-2 lock, which this adapter does not read.
+ *   in-place native `apm install` instead keeps an empty format-2 lock, which `readableLockFormat` accepts.
  */
 export type InstallAction = 'add' | 'update' | 'remove';
 export const INSTALL_ACTIONS: readonly InstallAction[] = ['add', 'update', 'remove'];
@@ -120,8 +120,11 @@ export function planManifest(existing: string | undefined, repositoryName: strin
     return { text: stringify({ name, version: '0.1.0', targets: ['codex'], dependencies: { apm: [ref], mcp: [] }, compilation: { source_attribution: true } }), packs: [pack] };
   }
   const { document, declared } = inspectManifest(existing);
-  // Serialize with whichever flow-collection spacing reproduces the owner's bytes, so `[codex]` is not rewritten as `[ codex ]`.
-  const style = [{ flowCollectionPadding: false }, { flowCollectionPadding: true }].find((options) => document.toString(options) === existing) ?? {};
+  // Serialize with whichever flow-collection spacing reproduces the owner's bytes, so `[codex]` is not rewritten as `[ codex ]`;
+  // when neither reproduces them exactly, follow the spacing the file mostly uses.
+  const padded = (existing.match(/[[{] /g) ?? []).length;
+  const compact = (existing.match(/[[{][^\s\]}]/g) ?? []).length;
+  const style = [{ flowCollectionPadding: false }, { flowCollectionPadding: true }].find((options) => document.toString(options) === existing) ?? { flowCollectionPadding: padded > compact };
   const target = declared.find((item) => item.pack === pack);
   // Staging installs every other declared pack, and only reviewed pins may be installed.
   const stale = declared.find((item) => item.pack !== pack && !item.reviewed);
@@ -132,8 +135,11 @@ export function planManifest(existing: string | undefined, repositoryName: strin
   if (action === 'add') {
     if (target?.reviewed) return { text: existing, packs };
     if (target) throw new ManifestRefusal(`apm.yml declares ${pack} at a commit other than its reviewed pin; plan updating it instead.`);
-    if (isSeq(list)) list.add(document.createNode(ref));
-    else document.setIn(['dependencies', 'apm'], document.createNode([ref]));
+    if (isSeq(list)) {
+      // A pinned reference does not fit a one-line `[...]` list (APM-written `apm: []` included), so an added entry turns it into a block list.
+      list.flow = false;
+      list.add(document.createNode(ref));
+    } else document.setIn(['dependencies', 'apm'], document.createNode([ref]));
     return { text: document.toString(style), packs: [...packs, pack] };
   }
   if (!target || !isSeq(list) || index < 0) throw new ManifestRefusal(`apm.yml does not declare ${pack}; plan adding it instead.`);
