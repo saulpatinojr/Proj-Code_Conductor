@@ -260,7 +260,8 @@ planned bytes directly instead of generating and applying a native Git binary pa
   again immediately before each write; projections first and `apm.lock.yaml` last. No
   directory is removed recursively; nothing is staged or committed. After a verified,
   audited update or removal, directories its removed files left empty are removed one
-  at a time with a non-recursive removal, never the repository root or `.codex`.
+  at a time with a non-recursive removal, never the repository root or a client folder
+  native APM keeps (`.claude`, `.codex`, `.github`, `.kiro`).
 - **§8 audit:** every written file is re-hashed, then native `apm audit --ci` runs with
   the reviewed policy against the repository mounted read-only, then the hashes are
   checked again. Only a matching deployment plus a passing audit is reported installed.

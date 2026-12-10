@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assemblePlan, declaredPacks, localSourceFiles, ManifestRefusal, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
+import { assemblePlan, declaredPacks, localSourceFiles, ManifestRefusal, manifestTargets, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
 import { comparePackProjections, reference, type StagedInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '../../packages/apm-adapter/src/pins.js';
 
@@ -42,11 +42,22 @@ describe('planManifest', () => {
   });
   it('returns the manifest byte-for-byte when the pack is already declared', () => {
     const existing = `name: app\ntargets: [codex]\ndependencies:\n  apm: [${reference(github)}]\n${governed}`;
-    expect(planManifest(existing, 'x', github)).toEqual({ text: existing, packs: [github] });
+    expect(planManifest(existing, 'x', github)).toEqual({ text: existing, packs: [github], targets: ['codex'] });
+  });
+  it('keeps every validated target the manifest declares, in its order, and reports them', () => {
+    const existing = `name: app\ntargets:\n  - claude\n  - copilot\n  - codex\n  - kiro\n  - antigravity\n  - agent-skills\ndependencies:\n  apm: []\n  mcp: []\n${governed}`;
+    const planned = planManifest(existing, 'x', github);
+    expect(planned.targets).toEqual(['claude', 'copilot', 'codex', 'kiro', 'antigravity', 'agent-skills']);
+    expect(parse(planned.text).targets).toEqual(planned.targets);
+    expect(manifestTargets(existing)).toEqual(planned.targets);
+    expect(manifestTargets(undefined)).toEqual(['codex']);
   });
   it.each([
-    ['multiple targets', `name: a\ntargets: [codex, claude]\n${governed}`, /targets: \[codex\]/],
-    ['no targets', `name: a\n${governed}`, /targets: \[codex\]/],
+    ['a target outside the validated six', `name: a\ntargets: [codex, cursor]\n${governed}`, /distinct targets from copilot, claude, codex, kiro, antigravity, agent-skills/],
+    ['a repeated target', `name: a\ntargets: [codex, codex]\n${governed}`, /distinct targets/],
+    ['an empty target list', `name: a\ntargets: []\n${governed}`, /distinct targets/],
+    ['a scalar target', `name: a\ntargets: codex\n${governed}`, /distinct targets/],
+    ['no targets', `name: a\n${governed}`, /distinct targets/],
     ['no source attribution', 'name: a\ntargets: [codex]\n', /source_attribution/],
     ['scripts', `name: a\ntargets: [codex]\nscripts: {postinstall: x}\n${governed}`, /scripts/],
     ['MCP dependencies', `name: a\ntargets: [codex]\ndependencies: {mcp: [x]}\n${governed}`, /MCP/],
@@ -178,7 +189,7 @@ describe.skipIf(process.platform !== 'linux')('assemblePlan', () => {
     expect(plan.metadata[0]).toMatchObject({ after: manifest, afterSha256: sha(manifest) });
     expect(plan.metadata[2]?.beforeSha256).toBe(sha('dist/\n'));
     expect(plan.projections.map((change) => change.operation)).toEqual(['add', 'add']);
-    expect(plan).toMatchObject({ scope: 'staged-install-plan', target: 'codex', pack: reference(github), packs: [reference(github)] });
+    expect(plan).toMatchObject({ scope: 'staged-install-plan', targets: ['codex'], pack: reference(github), packs: [reference(github)] });
     expect(assemblePlan(repo, github, [github], readMetadata(repo), result).digest).toBe(plan.digest);
     writeFileSync(join(repo, '.gitignore'), 'dist/\nbuild/\n');
     expect(assemblePlan(repo, github, [github], readMetadata(repo), result).digest).not.toBe(plan.digest);
@@ -210,6 +221,16 @@ describe.skipIf(process.platform !== 'linux')('assemblePlan', () => {
     expect(assemblePlan(repo, github, [], readMetadata(repo), staged, { action: 'update', from: reference(github) }).digest).not.toBe(plan.digest);
     // While a pack remains declared, a missing staged lock still blocks.
     expect(assemblePlan(repo, github, [github], readMetadata(repo), staged).blocked).toContain('APM did not produce apm.lock.yaml in staging.');
+  });
+  it('blocks adding a pack that deploys nothing for the declared targets, naming the targets it supports', () => {
+    const { repo, staged, manifest } = setup();
+    const result = staged('');
+    const skipped = stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [{ virtual_path: github, host: 'github.com', repo_url: 'hybridcloudworks/proj-agentpacks', materialization_repo_url: 'hybridcloudworks/Proj-AgentPacks', resolved_commit: REVIEWED_PACK_PINS[github], package_targets: ['claude', 'codex', 'bad target!'] }] });
+    result.captured['apm.lock.yaml'] = skipped;
+    expect(assemblePlan(repo, github, [github], readMetadata(repo), result).blocked).toEqual([`${github} deploys nothing for codex: it supports claude, codex. Add one of those targets to apm.yml, or leave the pack out.`]);
+    // Removing such a pack is still planned.
+    expect(assemblePlan(repo, github, [], readMetadata(repo), result, { action: 'remove', reference: reference(github) }).blocked).toEqual([]);
+    expect(manifest).toContain('codex');
   });
   it('records the local source it staged in the digest-bound plan', () => {
     const { repo, staged } = setup();

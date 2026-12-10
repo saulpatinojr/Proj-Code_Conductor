@@ -84,6 +84,45 @@ describe.skipIf(process.platform !== 'linux')('exact selected-pack projection co
     const { repo, compare } = fixture(); lock(repo, { '.claude/agents/test.md': 'other target', [path]: 'old' });
     write(repo, path, 'old'); expect(compare().changes.map((change) => change.path)).toEqual([path]);
   });
+  describe('targets beyond Codex', () => {
+    const projections: Record<string, string> = {
+      '.claude/agents/reviewer.md': 'c', '.claude/commands/review.md': 'c', '.claude/rules/style.md': 'c', '.claude/skills/testing/SKILL.md': 'c', '.claude/skills/testing/references/a.md': 'c', '.claude/skills/testing/LICENSE': 'c',
+      '.github/agents/reviewer.agent.md': 'g', '.github/instructions/style.instructions.md': 'g', '.github/prompts/review.prompt.md': 'g',
+      '.kiro/agents/reviewer.md': 'k', '.kiro/prompts/review.md': 'k', '.kiro/steering/style.md': 'k', '.kiro/skills/testing/SKILL.md': 'k',
+      [skill]: 's', [path]: 'x',
+    };
+    const all = ['copilot', 'claude', 'codex', 'kiro', 'antigravity', 'agent-skills'] as const;
+    it('compares every projection APM 0.40.0 writes for the declared targets', () => {
+      const { repo, stage } = fixture(projections);
+      const changes = comparePackProjections(repo, stage, [pack], [pack], false, all);
+      expect(changes.targets).toEqual([...all]);
+      expect(changes.changes.map((change) => change.path).sort()).toEqual(Object.keys(projections).sort());
+      expect(changes.changes.every((change) => change.operation === 'add')).toBe(true);
+    });
+    it('refuses staged output of a target the manifest does not declare, and never compares its recorded files', () => {
+      const { repo, stage } = fixture(projections);
+      expect(() => comparePackProjections(repo, stage, [pack], [pack], false, ['claude', 'copilot'])).toThrow(/Unsupported selected projection path|Unexpected staged output/);
+      const own = fixture({ '.claude/agents/reviewer.md': 'c' });
+      lock(own.repo, { '.claude/agents/reviewer.md': 'old', '.kiro/agents/reviewer.md': 'kept' }); write(own.repo, '.kiro/agents/reviewer.md', 'kept');
+      expect(comparePackProjections(own.repo, own.stage, [pack], [pack], false, ['claude']).changes.map((change) => change.path)).toEqual(['.claude/agents/reviewer.md']);
+    });
+    it.each([
+      ['.claude/settings.json'], ['.claude/hooks/run.sh'], ['.github/workflows/ci.yml'], ['.github/copilot-instructions.md'], ['.kiro/settings/mcp.json'], ['.github/prompts/review.md'], ['.claude/agents/nested/x.md'],
+    ])('refuses %s, which no validated target projects', (unexpected) => {
+      expect(fixture({ [unexpected]: 'x' }).compare).toThrow(/Unsupported selected projection path/);
+      const { repo, stage } = fixture({ [unexpected]: 'x' });
+      expect(() => comparePackProjections(repo, stage, [pack], [pack], false, all)).toThrow(/Unsupported selected projection path/);
+    });
+    it('refuses unvalidated, repeated or empty target lists', () => {
+      const { repo, stage } = fixture();
+      for (const targets of [[], ['cursor'], ['codex', 'codex']]) expect(() => comparePackProjections(repo, stage, [pack], [pack], false, targets as never)).toThrow('Unsupported plan targets.');
+    });
+    it('reads a pack APM recorded without projections, as it does for a pack that declares none of the active targets', () => {
+      const { repo, stage } = fixture({});
+      write(stage, 'apm.lock.yaml', stringify({ lockfile_version: '4', apm_version: SUPPORTED_APM_VERSION, dependencies: [{ ...entry(pack, {}), deployed_files: undefined, deployed_file_hashes: undefined, package_targets: ['codex'] }] }));
+      expect(comparePackProjections(repo, stage, [pack], [pack], false, ['antigravity']).changes).toEqual([]);
+    });
+  });
   it('binds current local edits and lock changes into the digest', () => {
     const { repo, compare } = fixture(); const first = compare().digest;
     write(repo, path, 'local'); const second = compare().digest; expect(first).not.toBe(second);

@@ -30,7 +30,7 @@ function setup() {
   writeFileSync(join(repo, '.gitignore'), ignore); chmodSync(join(repo, '.gitignore'), 0o644);
   const files = { 'apm.yml': 'name: repo\n', 'apm.lock.yaml': "lockfile_version: '4'\n", '.gitignore': `${ignore}\n# APM dependencies\napm_modules/\n` };
   const plan: InstallPlan = {
-    repository: repo, target: 'codex', apmVersion: SUPPORTED_APM_VERSION, action: 'add', name: pack, pack: reference(pack), packs: [reference(pack)],
+    repository: repo, targets: ['codex'], apmVersion: SUPPORTED_APM_VERSION, action: 'add', name: pack, pack: reference(pack), packs: [reference(pack)],
     metadata: [
       { path: 'apm.yml', operation: 'add', afterSha256: sha(files['apm.yml']), after: files['apm.yml'] },
       { path: 'apm.lock.yaml', operation: 'add', afterSha256: sha(files['apm.lock.yaml']), after: files['apm.lock.yaml'] },
@@ -222,7 +222,7 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
       // The client's own folder and anything else in it are never removed.
       writeFileSync(join(repo, '.codex', 'config.toml'), 'model = "x"\n');
       const plan: InstallPlan = {
-        repository: repo, target: 'codex', apmVersion: SUPPORTED_APM_VERSION, action: 'remove', name: pack, pack: reference(pack), packs: [],
+        repository: repo, targets: ['codex'], apmVersion: SUPPORTED_APM_VERSION, action: 'remove', name: pack, pack: reference(pack), packs: [],
         metadata: [
           { path: 'apm.yml', operation: 'replace', beforeSha256: sha(manifest), afterSha256: sha(after), after },
           { path: 'apm.lock.yaml', operation: 'remove', beforeSha256: sha(lock) },
@@ -250,6 +250,19 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
       expect(readdirSync(repo).sort()).toEqual(['.codex', '.gitignore', 'apm.yml']);
       expect(readdirSync(join(repo, '.codex'))).toEqual(['config.toml']);
       expect(result.removedDirectories).toEqual(['.agents/skills/testing', '.codex/agents', '.agents/skills', '.agents']);
+    });
+    it('keeps the emptied client folders native APM keeps (.claude, .github, .kiro, .codex) but removes .agents', async () => {
+      const { repo, plan, options } = removal();
+      rmSync(join(repo, '.codex', 'config.toml'));
+      const others: Record<string, string> = { '.claude/agents/x.md': 'c\n', '.github/prompts/x.prompt.md': 'g\n', '.kiro/steering/x.md': 'k\n', '.claude/skills/testing/SKILL.md': 's\n' };
+      for (const [path, text] of Object.entries(others)) { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text); }
+      plan.targets = ['codex', 'claude', 'copilot', 'kiro'];
+      plan.projections = [...plan.projections, ...Object.entries(others).map(([path, text]) => ({ path, operation: 'remove' as const, beforeSha256: sha(text), before: text }))];
+      const result = await applyPackInstall(repo, pack, DIGEST, options({ approver: approve }));
+      expect(readdirSync(repo).sort()).toEqual(['.claude', '.codex', '.github', '.gitignore', '.kiro', 'apm.yml']);
+      for (const folder of ['.claude', '.codex', '.github', '.kiro']) expect(readdirSync(join(repo, folder))).toEqual([]);
+      expect(result.removedDirectories).toEqual(expect.arrayContaining(['.agents', '.claude/agents', '.claude/skills', '.github/prompts', '.kiro/steering']));
+      for (const folder of ['.claude', '.codex', '.github', '.kiro']) expect(result.removedDirectories).not.toContain(folder);
     });
     it('keeps a directory that still holds anything else', async () => {
       const { repo, options } = removal();

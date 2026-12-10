@@ -93,7 +93,7 @@ async function setup(withStart: boolean) {
 /** The bundled-CLI arguments a launched task runs (decoded from the bootstrap payload). */
 function cliArgs(task: any): string[] { return (JSON.parse(Buffer.from(task.execution.args.at(-1), 'base64url').toString('utf8')) as { args: string[] }).args.slice(1); }
 function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', digest: string, blocked: string[] = [], action: InstallPlan['action'] = 'add'): InstallPlan {
-  return { repository: realpathSync(repository), target: 'codex', apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
+  return { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
@@ -247,12 +247,25 @@ describe('extension task, evidence and knowledge events', () => {
     expect(warn.mock.calls.at(-1)![0]).toBe(`Apply plan ${digest.slice(0, 12)}: remove github-expert-engineer-pack?`);
     expect(cliArgs(host.tasks[1])).toEqual(['apm-install', '--apply', digest, '--remove', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
   });
+  it.skipIf(process.platform !== 'linux')('names the targets apm.yml declares when offering to add a pack, and Codex for a new apm.yml', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository;
+    let offered: { label: string; description: string }[] = [];
+    host.picks = [(items: any[]) => { offered = items; return undefined; }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(offered[0]?.description).toMatch(/ · codex$/);
+    writeFileSync(join(repository, 'apm.yml'), 'name: r\ntargets: [claude, copilot]\ndependencies:\n  apm: []\ncompilation:\n  source_attribution: true\n');
+    host.picks = [(items: any[]) => { offered = items; return undefined; }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(offered.map((item) => item.description)).toEqual(offered.map(() => expect.stringMatching(/^reviewed pin [0-9a-f]{12} · claude, copilot$/)));
+    expect(host.tasks).toHaveLength(0);
+  });
   it.skipIf(process.platform !== 'linux')('explains, and starts nothing, when the manifest cannot be planned', async () => {
     const { run } = await setup(false);
-    writeFileSync(join(run.task.repository, 'apm.yml'), 'name: r\ntargets: [codex, claude]\ncompilation:\n  source_attribution: true\n');
+    writeFileSync(join(run.task.repository, 'apm.yml'), 'name: r\ntargets: [codex, cursor]\ncompilation:\n  source_attribution: true\n');
     const vscode = await import('vscode');
     await host.commands.get('codeConductor.planPackInstall')!();
-    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)![0]).toMatch(/^Cannot plan a pack change for this repository: apm\.yml must declare exactly `targets: \[codex\]`.*No repository files were changed\.$/);
+    expect(vi.mocked(vscode.window.showWarningMessage).mock.calls.at(-1)![0]).toMatch(/^Cannot plan a pack change for this repository: apm\.yml must declare a `targets` list of distinct targets from copilot, claude, codex, kiro, antigravity, agent-skills.*No repository files were changed\.$/);
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
   });
