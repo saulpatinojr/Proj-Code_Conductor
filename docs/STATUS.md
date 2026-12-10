@@ -130,9 +130,13 @@ its reviewed pin and removing a pack (the lock too, once no pack remains); on AP
 1.150 planned an update through the picker with the repository unchanged. VS Code offers both under Packs: **Plan pack install** (verified in VS Code
 1.150 with APM 0.40.0: the task ran and the review opened, repository unchanged) and
 **Apply a saved plan**, which continues in a terminal for the typed confirmation.
-Remaining: a real VS Code click-through of that terminal confirmation (covered by
-CLI pseudo-terminal runs and extension tests only) and local-source/all-target plans
-remain required under #142. The empty format-2 lock an in-place native removal
+Plans now reproduce a repository's own Markdown skills under `.apm/skills` (local
+source): they are staged, compared and bound to the plan, refreshing or removing a
+deployed local skill is blocked as native APM 0.40.0 refuses it without its own
+receipt, and anything else under `.apm` is refused; each verified case matched native
+APM on a copy (2026-12-10). Remaining: a real VS Code click-through of that terminal
+confirmation (covered by CLI pseudo-terminal runs and extension tests only) and
+all-target plans remain required under #142. The empty format-2 lock an in-place native removal
 leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work

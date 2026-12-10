@@ -122,6 +122,40 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
     expect(result.approvals[0]?.status).toBe('changed');
     expect(readdirSync(repo)).toEqual(['.gitignore']);
   });
+  describe('local source', () => {
+    const notes = '.apm/skills/notes/SKILL.md';
+    function withLocalSource() {
+      const context = setup();
+      mkdirSync(join(context.repo, '.apm/skills/notes'), { recursive: true }); writeFileSync(join(context.repo, notes), '# Notes\n', { mode: 0o644 });
+      context.plan.localSource = [{ path: notes, sha256: sha('# Notes\n') }];
+      return context;
+    }
+    it('binds the staged local source into the approval and applies while it is unchanged', async () => {
+      const { repo, options } = withLocalSource();
+      const decide = vi.fn(approve.decide);
+      expect((await applyPackInstall(repo, pack, DIGEST, options({ approver: { decide } }))).status).toBe('applied');
+      const [request] = decide.mock.calls[0]![0];
+      expect(request!.bindings.localSource).toBe(sha(JSON.stringify([{ path: notes, sha256: sha('# Notes\n') }])));
+    });
+    it.each([
+      ['edited', (repo: string) => writeFileSync(join(repo, notes), '# Edited\n')],
+      ['gains a file', (repo: string) => writeFileSync(join(repo, '.apm/skills/notes/more.md'), 'More\n', { mode: 0o644 })],
+      ['becomes unsupported', (repo: string) => chmodSync(join(repo, notes), 0o755)],
+    ])('rejects the approval and writes nothing when the local source is %s while the person decides', async (_name, change) => {
+      const { repo, options } = withLocalSource();
+      const approver: Approver = { decide: async () => { change(repo); return { approved: true, approver: 'test' }; } };
+      const result = await applyPackInstall(repo, pack, DIGEST, options({ approver }));
+      expect(result.status).toBe('not-approved');
+      expect(result.approvals[0]?.status).toBe('changed');
+      expect(readdirSync(repo).sort()).toEqual(['.apm', '.gitignore']);
+    });
+    it('refuses after approval when the local source no longer matches the plan', async () => {
+      const { repo, plan, options } = withLocalSource();
+      plan.localSource = [{ path: notes, sha256: sha('# Planned\n') }];
+      await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve }))).rejects.toThrow(/Local source under \.apm changed since the plan was computed/);
+      expect(readdirSync(repo).sort()).toEqual(['.apm', '.gitignore']);
+    });
+  });
   it('rejects the approval when the APM executable changes while the person decides', async () => {
     const { repo, ignore, options } = setup();
     let identity = APM;
