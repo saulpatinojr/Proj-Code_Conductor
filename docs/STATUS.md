@@ -123,8 +123,8 @@ exact selected Codex projection/conflict evidence, and `ccon apm-install --plan`
 adds the exact manifest, lock and `.gitignore` bytes for one reviewed pack on a
 Codex-only manifest (read-only, digest-bound). `ccon apm-install --apply <digest>`
 writes that plan after a fresh digest-bound terminal approval and a passing
-read-only native audit (prepared; direct writes await the owner's decision on the
-proposed ADR 0018 amendment). Remaining: local-source/all-target plans, a VS Code
+read-only native audit (direct verified writes, accepted ADR 0018 amendment /
+D-080). Remaining: local-source/all-target plans, a VS Code
 surface and safe update/removal remain required
 under #142. See [APM workflows](APM-WORKFLOWS.md).
 

@@ -235,9 +235,9 @@ Two reasons:
 
 Implementation may treat a native refusal in staging as a blocking conflict for the plan. The Consequences section's "APM 0.33.0" host baseline now reads as the pinned version in D-077.
 
-## Proposed amendment 2026-12-10: verified direct writes instead of a native Git patch
+## Amendment 2026-12-10: verified direct writes instead of a native Git patch
 
-- **Status:** Proposed — awaiting the owner's decision. Until it is accepted, `ccon apm-install --apply` is a prepared implementation, not an accepted deployment path.
+- **Status:** Accepted by the owner on 2026-12-10. It replaces the native Git patch mechanism of Decision §4, §6 and §7 for `ccon apm-install --apply`; every other section stands. D-080 is updated to match.
 
 The first apply implementation (`packages/apm-adapter/src/install-apply.ts`) writes the
 planned bytes directly instead of generating and applying a native Git binary patch

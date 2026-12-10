@@ -76,7 +76,7 @@ Re-planning after the plan's bytes are in place reports every file `unchanged`
 (verified on APM 0.40.0, 2026-12-10). `.apm-local/` is APM's own working state and
 is not part of a plan.
 
-### Applying a plan (CLI; prepared, pending ADR 0018 amendment)
+### Applying a plan (CLI)
 
 ```sh
 ccon apm-install --apply <plan-digest> --pack github-expert-engineer-pack --repo /absolute/repository
@@ -99,8 +99,8 @@ ccon apm-install --apply <plan-digest> --pack github-expert-engineer-pack --repo
 Exit 0 means installed and audited; 1 means not installed (refused, not approved,
 failed and restored, or left for inspection as stated). Nothing is staged or committed:
 review the result in Source Control. This writes files directly instead of applying a
-native Git patch, which the [proposed ADR 0018 amendment](adr/0018-approved-apm-artifact-deployment.md)
-records for the owner's decision. Updating or removing a pack is not available yet.
+native Git patch, as the accepted [ADR 0018 amendment](adr/0018-approved-apm-artifact-deployment.md)
+(D-080) records. Updating or removing a pack is not available yet.
 
 ## Orchestrator blueprint generation
 
@@ -248,8 +248,8 @@ without `--force`; direct customer-tree reinstall is unsuitable for this workflo
 The reviewed design keeps generation in staging and requires complete per-file ownership,
 fresh approval, constrained application and deployment-correlated native audit.
 The design is accepted. The single-pack Codex install (`ccon apm-install --plan`, then
-`--apply`) is implemented with direct verified writes, pending the owner's decision on
-the proposed ADR 0018 amendment; update and removal remain unimplemented.
+`--apply`) is implemented with direct verified writes under the accepted 2026-12-10
+ADR 0018 amendment; update and removal remain unimplemented.
 
 The fixed-catalog Codex projection comparison and the single-pack install plan
 (exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and Codex projections, Codex-only
