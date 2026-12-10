@@ -21,6 +21,9 @@ describe('planManifest', () => {
     expect(packs).toEqual([github]);
     expect(parse(text)).toEqual({ name: 'my-repo', version: '0.1.0', targets: ['codex'], dependencies: { apm: [`hybridcloudworks/Proj-AgentPacks/${github}#${REVIEWED_PACK_PINS[github]}`], mcp: [] }, compilation: { source_attribution: true } });
   });
+  it.each([['--a--b--', 'a-b'], ['-'.repeat(200) + 'x', 'x'], ['-'.repeat(50000) + 'x', 'project'], ['___', 'project'], ['x'.repeat(63) + '-y', 'x'.repeat(63)]])('derives a bounded manifest name from %#', (folder, expected) => {
+    expect(parse(planManifest(undefined, folder, github).text).name).toBe(expected);
+  });
   it('appends to an existing manifest and keeps comments, order and other bytes', () => {
     const existing = `# platform-owned\nname: app # inline\nversion: 2.0.0\ntargets:\n  - codex\ndependencies:\n  apm:\n    - ${reference(github)}\n  mcp: []\n${governed}`;
     const { text, packs } = planManifest(existing, 'ignored', typescript);

@@ -50,7 +50,12 @@ export class ManifestRefusal extends Error {}
 export function planManifest(existing: string | undefined, repositoryName: string, pack: PreviewPack): { text: string; packs: PreviewPack[] } {
   const ref = reference(pack);
   if (existing === undefined) {
-    const name = repositoryName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'project';
+    // Linear: bound the input, collapse every non-alphanumeric run once, then trim by index (no backtracking regex).
+    const slug = repositoryName.slice(0, 256).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    let start = 0; let end = slug.length;
+    while (start < end && slug[start] === '-') start += 1;
+    while (end > start && slug[end - 1] === '-') end -= 1;
+    const name = slug.slice(start, end).slice(0, 64).replace(/-$/, '') || 'project';
     return { text: stringify({ name, version: '0.1.0', targets: ['codex'], dependencies: { apm: [ref], mcp: [] }, compilation: { source_attribution: true } }), packs: [pack] };
   }
   const document = parseDocument(existing, { logLevel: 'silent' });
