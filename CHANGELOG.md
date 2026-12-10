@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Focus the terminal when **Apply a saved plan** continues there (#142). Before, focus stayed in the editor, so you had to press Ctrl+` before typing the confirmation code, or the code went into the editor. Found by a keyboard-only click-through in VS Code 1.150, which otherwise reached every step and matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#keyboard-only)).
+
 - Fix the **Update** choice in **Plan pack install** (#142), which showed the declared commit as `bc62fd85fc69… [28 more characters not shown]`. It now shows 12 characters, like the reviewed pin. Found by the VS Code click-through, where an update planned and applied through the UI matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#update-through-the-ui)).
 
 - Verify planning and applying a pack in real VS Code (#142). On VS Code 1.150 with an installed VSIX, **Plan pack install** and **Apply a saved plan** added and then removed a pack, with the confirmation code typed in the task terminal. Cancelling or typing a wrong code wrote nothing, and the add matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md)). One difference is recorded for an owner decision: after the last pack is removed, native APM keeps an empty lock only when its `apm_modules/` cache is absent, and plans always delete it.
