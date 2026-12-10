@@ -83,7 +83,8 @@ function fenced(text: string, language = ''): string {
   const fence = '`'.repeat(longest + 1);
   return `${fence}${language}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}`;
 }
-const cell = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+/** One table/list line: newlines flattened, then backslashes and pipes escaped in one pass. */
+const cell = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/[\\|]/g, '\\$&');
 
 /** Plain Markdown source for review. Opened as text, never rendered as HTML by Code Conductor. */
 export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string {

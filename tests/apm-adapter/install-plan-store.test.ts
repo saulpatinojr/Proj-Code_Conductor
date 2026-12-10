@@ -79,4 +79,9 @@ describe('planReviewMarkdown', () => {
     expect(text).toContain('- x\\|y # not a heading');
     expect(text).toContain('**Blocked.**');
   });
+  it('escapes a backslash before a pipe so an existing escape cannot reopen the cell', () => {
+    const text = planReviewMarkdown(plan(hex(1), '/repo', { blocked: ['a\\|b'] }));
+    expect(text).toContain('- a\\\\\\|b');
+    expect(text).not.toContain('- a\\|b');
+  });
 });
