@@ -695,7 +695,7 @@ function packPlanChoices(root: string): { choices: { label: string; description:
     const pin = REVIEWED_PACK_PINS[pack].slice(0, 12);
     if (!current) choices.push({ label: `Add ${pack}`, description: `reviewed pin ${pin} · ${targets}`, pack, action: 'add' });
     else {
-      if (!current.reviewed) choices.push({ label: `Update ${pack}`, description: `declared ${printable(current.reference.split('#')[1] ?? '', 12, false)} → reviewed ${pin}`, pack, action: 'update' });
+      if (!current.reviewed) choices.push({ label: `Update ${pack}`, description: `declared ${printable(current.reference.split('#')[1] ?? '', 40, false).slice(0, 12)} → reviewed ${pin}`, pack, action: 'update' });
       choices.push({ label: `Remove ${pack}`, description: 'only files it deployed and that are unchanged', pack, action: 'remove' });
     }
   }

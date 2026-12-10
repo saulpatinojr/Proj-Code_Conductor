@@ -65,6 +65,7 @@ import { activate } from '../../apps/vscode/src/extension.js';
 import { savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
 import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
 import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
+import { REVIEWED_PACK_PINS } from '../../packages/apm-adapter/src/pins.js';
 let temp: string; let subscriptions: any[] = [];
 afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
@@ -221,11 +222,14 @@ describe('extension task, evidence and knowledge events', () => {
     const manifest = (...entries: string[]) => `name: r\ntargets: [codex]\ndependencies:\n  apm: [${entries.join(', ')}]\ncompilation:\n  source_attribution: true\n`;
     const stale = `hybridcloudworks/Proj-AgentPacks/typescript-distinguished-engineer-pack#${'b'.repeat(40)}`;
     let offered: string[] = [];
+    let descriptions: string[] = [];
     writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack'), stale));
-    host.picks = [(items: any[]) => { offered = items.map((item) => item.label); return undefined; }];
+    host.picks = [(items: any[]) => { offered = items.map((item) => item.label); descriptions = items.map((item) => item.description); return undefined; }];
     await host.commands.get('codeConductor.planPackInstall')!();
     // An older commit must be updated or removed before anything else can change.
     expect(offered).toEqual(['Update typescript-distinguished-engineer-pack', 'Remove typescript-distinguished-engineer-pack']);
+    // Both commits are shown short, without a truncation note.
+    expect(descriptions[0]).toBe(`declared ${'b'.repeat(12)} → reviewed ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)}`);
     writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack')));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
     const digest = '6'.repeat(64);
