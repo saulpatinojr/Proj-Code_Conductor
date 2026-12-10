@@ -12,7 +12,7 @@ function store(): string { const root = mkdtempSync(join(tmpdir(), 'cc-plan-stor
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 function plan(digest: string, repository = '/repo', overrides: Partial<InstallPlan> = {}): InstallPlan {
   return {
-    repository, target: 'codex', apmVersion: '0.40.0', action: 'add', name: 'github-expert-engineer-pack', pack: reference('github-expert-engineer-pack'), packs: [reference('github-expert-engineer-pack')],
+    repository, targets: ['codex'], apmVersion: '0.40.0', action: 'add', name: 'github-expert-engineer-pack', pack: reference('github-expert-engineer-pack'), packs: [reference('github-expert-engineer-pack')],
     metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repo\n' }, { path: '.gitignore', operation: 'unchanged', beforeSha256: 'b'.repeat(64), afterSha256: 'b'.repeat(64), after: 'dist/\n' }],
     projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'c'.repeat(64), after: '# x\n' }, { path: '.codex/agents/y.toml', operation: 'replace', beforeSha256: 'd'.repeat(64), afterSha256: 'e'.repeat(64), after: 'y' }],
     blocked: [], audit: { status: 0, outputSha256: 'f'.repeat(64) }, digest, scope: 'staged-install-plan', ...overrides,
@@ -77,6 +77,15 @@ describe('planReviewMarkdown', () => {
     expect(removal).toContain('| remove | `apm.lock.yaml` | — |');
     expect(removal).toContain('### `apm.lock.yaml` (remove)\n\nRemoved: APM keeps no lock once no package is declared.');
     expect(removal).not.toContain('Declared before');
+  });
+  it('names the plan\'s targets, and ignores a saved plan with unvalidated targets', () => {
+    const directory = store();
+    expect(planReviewMarkdown(plan(hex(1), '/repo', { targets: ['claude', 'copilot', 'codex'] }))).toContain('- **Targets:** claude, copilot, codex');
+    savePlan(plan(hex(1)), directory);
+    writeFileSync(join(directory, `${hex(2)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...plan(hex(2)), targets: ['cursor'] } }));
+    const { targets: _targets, ...legacy } = plan(hex(3));
+    writeFileSync(join(directory, `${hex(3)}.json`), JSON.stringify({ savedAt: 'x', plan: { ...legacy, target: 'codex' } }));
+    expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([hex(1)]);
   });
   it('lists the local source a plan staged, and ignores a saved plan with malformed local source', () => {
     const directory = store();

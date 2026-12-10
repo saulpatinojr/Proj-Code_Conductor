@@ -67,7 +67,8 @@ ccon apm-install --plan --pack github-expert-engineer-pack --repo /absolute/repo
 
 Computes, in the same write-isolated sandbox, the exact result of adding **one**
 reviewed pack: the bytes APM writes for `apm.yml`, `apm.lock.yaml` and `.gitignore`,
-every Codex projection with its operation, the staged audit result and a `digest`
+every projection for the targets `apm.yml` declares with its operation, the staged
+audit result and a `digest`
 over all of it plus the repository's before-state hashes. Nothing in the repository
 is written, and a plan is not an approval.
 
@@ -76,7 +77,8 @@ is written, and a plan is not an approval.
   (the reviewed pack policy requires it).
 - **Existing `apm.yml`:** the pack reference is appended to `dependencies.apm`, and
   comments, key order and every other byte are kept. Planning is refused, with the
-  cause, when the manifest declares anything but exactly `targets: [codex]`, lacks
+  cause, when the manifest's `targets` is not a list of distinct targets from the six
+  validated ones (below), lacks
   `compilation.source_attribution: true`, declares MCP dependencies, scripts or other
   unsupported keys, uses YAML aliases, or lists a dependency that is not a reviewed
   pack at its reviewed pin. Plan those manifests natively instead. An existing
@@ -84,7 +86,8 @@ is written, and a plan is not an approval.
 - **`.gitignore`:** the repository's file is staged so the plan shows APM's exact
   append (`apm_modules/`). A rewrite instead of an append blocks the plan.
 - **Exit status:** `0` plan computed and applicable; `2` plan computed but `blocked`
-  lists modified, unmanaged or shared files; `1` refused or failed. The repository's
+  lists modified, unmanaged or shared files, or a pack that would deploy nothing;
+  `1` refused or failed. The repository's
   metadata is re-read after APM runs, and a change during planning fails the plan.
 
 Re-planning after the plan's bytes are in place reports every file `unchanged`
@@ -126,10 +129,52 @@ pack each produced a tree identical to native `apm install` (plus `apm prune`) o
 the edited manifest, apart from the lock difference above. An edited skill blocked
 the removal with exit 2.
 
+#### Targets
+
+A plan deploys to, and compares, exactly the targets `apm.yml` declares, in any
+combination of the six validated for ADR 0018: `copilot`, `claude`, `codex`, `kiro`,
+`antigravity` and `agent-skills` (a new `apm.yml` gets `targets: [codex]`). The
+staged install passes the same list to APM. Only these projection paths are accepted,
+as APM 0.40.0 writes them; any other staged output refuses the plan:
+
+| Target | Projections |
+|---|---|
+| `codex` | `.codex/agents/<name>.toml`, `.agents/skills/<skill>/…` |
+| `copilot` | `.github/agents/<name>.agent.md`, `.github/instructions/<name>.instructions.md`, `.github/prompts/<name>.prompt.md`, `.agents/skills/<skill>/…` |
+| `claude` | `.claude/agents/`, `.claude/commands/`, `.claude/rules/` (`<name>.md`), `.claude/skills/<skill>/…` |
+| `kiro` | `.kiro/agents/`, `.kiro/prompts/`, `.kiro/steering/` (`<name>.md`), `.kiro/skills/<skill>/…` |
+| `antigravity`, `agent-skills` | `.agents/skills/<skill>/…` |
+
+A skill folder holds Markdown files and its carried `LICENSE`. Files recorded for a
+target `apm.yml` does not declare are never compared, so their removal is never
+inferred. Other targets, such as `cursor` or `gemini`, refuse the plan.
+
+- **A pack must deploy something.** APM installs, but deploys nothing from, a pack
+  that declares none of the active targets: both reviewed packs declare
+  `agent-skills`, `claude`, `codex`, `copilot`, `gemini` and `kiro`, so under
+  `antigravity` alone they deploy nothing. Adding or updating such a pack is blocked
+  (exit 2) with the targets it supports; removing one is planned.
+- **Kept folders.** After a removal, the client folders `.claude`, `.codex`,
+  `.github` and `.kiro` are kept even when empty, as native APM keeps them; `.agents`
+  and emptied folders below a client folder are removed.
+
+Verified on APM 0.40.0, 2026-12-10, by applying each plan in a pseudo-terminal and
+comparing with native `apm install` (plus `apm prune` for a removal) on a copy, with
+all six targets and a local skill unless stated: adding the TypeScript pack (241
+files), then the GitHub pack (145 more); removing the GitHub pack; removing the last
+pack, with and without a local skill; updating the TypeScript pack from v1.5.0
+(`bc62fd8`, 41 replaced, 24 added); adding the GitHub pack under
+`targets: [claude, copilot]` (98 files); and removing a pack natively installed
+under `antigravity` alone. Each applied tree was identical to native APM's, lock and
+kept folders included, and re-planning after the second add reported 386 files
+unchanged. Adding a pack under `antigravity` alone was blocked, and `[cursor]`,
+`[codex, codex]` and `[]` were refused.
+
 #### Local source (the repository's own skills)
 
-APM also deploys a repository's own content from `.apm/`: for Codex, each folder
-under `.apm/skills/<name>/` is copied to `.agents/skills/<name>/`, and the lock
+APM also deploys a repository's own content from `.apm/`: each folder under
+`.apm/skills/<name>/` is copied to every declared target's skills folder (for
+Codex, `.agents/skills/<name>/`), and the lock
 records those files under `local_deployed_files` with owner `.`. A plan reproduces
 that. It copies the local source into staging so APM itself writes the local
 projections and lock entries, compares the local projections like the pack's, and
@@ -191,8 +236,9 @@ Pass the same `--update` or `--remove` as the plan; the action is part of the di
    file is recreated with its earlier mode); a file edited in the meantime is left alone
    and listed for inspection with the evidence path.
 6. After a successful update or removal, removes the directories that removed files
-   left empty, one at a time and never recursively; the repository root and `.codex`
-   are kept, as native APM keeps `.codex`.
+   left empty, one at a time and never recursively; the repository root and the
+   client folders `.claude`, `.codex`, `.github` and `.kiro` are kept, as native APM
+   keeps them.
 
 Exit 0 means installed and audited; 1 means not installed (refused, not approved,
 failed and restored, or left for inspection as stated). Nothing is staged or committed:
@@ -345,15 +391,15 @@ unowned-file deletion and annotated-skill overwrite during same-version reinstal
 without `--force`; direct customer-tree reinstall is unsuitable for this workflow.
 The reviewed design keeps generation in staging and requires complete per-file ownership,
 fresh approval, constrained application and deployment-correlated native audit.
-The design is accepted. The single-pack Codex install (`ccon apm-install --plan`, then
+The design is accepted. The single-pack install (`ccon apm-install --plan`, then
 `--apply`, with `--update` and `--remove`) is implemented with direct verified writes
 under the accepted 2026-12-10 ADR 0018 amendment.
 
 The fixed-catalog Codex projection comparison and the single-pack install plan
-(exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and Codex projections, Codex-only
-manifests) and its digest-bound, audited apply are available for adding, updating and
-removing one reviewed pack, from the CLI and VS Code; diffs for other targets and local
-sources are still required. Existing APM owns resolution and lock generation;
+(exact `apm.yml`, `apm.lock.yaml`, `.gitignore` and projections for any of the six
+validated targets, including the repository's own `.apm/skills`) and its
+digest-bound, audited apply are available for adding, updating and removing one
+reviewed pack, from the CLI and VS Code. Existing APM owns resolution and lock generation;
 Architect Code Conductor must not hand-edit the lock or overwrite human instructions.
 
 The official 0.33.0 CLI advertises `install --dry-run`, `--only apm`, `--target`,

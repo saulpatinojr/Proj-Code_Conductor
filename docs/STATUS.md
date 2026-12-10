@@ -134,9 +134,12 @@ Plans now reproduce a repository's own Markdown skills under `.apm/skills` (loca
 source): they are staged, compared and bound to the plan, refreshing or removing a
 deployed local skill is blocked as native APM 0.40.0 refuses it without its own
 receipt, and anything else under `.apm` is refused; each verified case matched native
-APM on a copy (2026-12-10). Remaining: a real VS Code click-through of that terminal
-confirmation (covered by CLI pseudo-terminal runs and extension tests only) and
-all-target plans remain required under #142. The empty format-2 lock an in-place native removal
+APM on a copy (2026-12-10). Plans also cover every combination of the six
+validated targets (`copilot`, `claude`, `codex`, `kiro`, `antigravity`,
+`agent-skills`) that `apm.yml` declares, with an exact per-target projection allowlist;
+each verified six-target and subset case matched native APM on a copy (2026-12-10).
+Remaining: a real VS Code click-through of that terminal confirmation (covered by CLI
+pseudo-terminal runs and extension tests only) remains required under #142. The empty format-2 lock an in-place native removal
 leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work

@@ -16,7 +16,7 @@ import { nextActions, printable, type NextAction } from '@code-conductor/runtime
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
-import { declaredPacks, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
+import { declaredPacks, manifestTargets, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
 import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -339,7 +339,7 @@ function packInstallNodes(root: string, unavailable: string | undefined): Node[]
   const plans = savedPlans(root);
   const applicable = plans.filter((plan) => !plan.blocked).length;
   return [
-    { label: 'Plan pack install', description: 'add · update · remove · Codex · read-only', tooltip: `APM computes, in private staging, the exact apm.yml, apm.lock.yaml, .gitignore and Codex files that adding, updating or removing one reviewed pack would write. Repository files are unchanged and nothing is approved. Requires APM ${SUPPORTED_APM_VERSION} and bubblewrap.`, icon: 'list-ordered', command: { command: 'codeConductor.planPackInstall', title: 'Plan pack install' } },
+    { label: 'Plan pack install', description: 'add · update · remove · read-only', tooltip: `APM computes, in private staging, the exact apm.yml, apm.lock.yaml, .gitignore and projected files, for every target apm.yml declares (Codex for a new apm.yml), that adding, updating or removing one reviewed pack would write. Repository files are unchanged and nothing is approved. Requires APM ${SUPPORTED_APM_VERSION} and bubblewrap.`, icon: 'list-ordered', command: { command: 'codeConductor.planPackInstall', title: 'Plan pack install' } },
     { label: 'Apply a saved plan', description: plans.length ? `${applicable} applicable · ${plans.length - applicable} blocked` : 'no saved plan', tooltip: plans.length ? 'Review a saved plan, then continue in a terminal. The plan is recomputed and must match; you approve there by typing a confirmation code. Nothing is written before that approval.' : 'Plan a pack install first.', icon: 'cloud-download', ...(plans.length ? { command: { command: 'codeConductor.applyPackInstall', title: 'Apply a saved pack install plan' } } : {}) },
   ];
 }
@@ -680,8 +680,11 @@ const isReviewedPack = (name: string): name is ReviewedPackName => Object.hasOwn
 const ACTION_VERB: Record<InstallAction, string> = { add: 'Add', update: 'Update', remove: 'Remove' };
 /** The plan actions that fit what the repository's apm.yml declares now, or the reason none can be planned. */
 function packPlanChoices(root: string): { choices: { label: string; description: string; pack: ReviewedPackName; action: InstallAction }[] } | { refusal: string } {
-  let declared: ReturnType<typeof declaredPacks>;
-  try { declared = declaredPacks(readMetadata(realpathSync(root))['apm.yml']); }
+  let declared: ReturnType<typeof declaredPacks>; let targets: string;
+  try {
+    const manifest = readMetadata(realpathSync(root))['apm.yml'];
+    declared = declaredPacks(manifest); targets = manifestTargets(manifest).join(', ');
+  }
   catch (error) { return { refusal: error instanceof Error ? error.message : 'apm.yml cannot be read.' }; }
   const choices: { label: string; description: string; pack: ReviewedPackName; action: InstallAction }[] = [];
   // Matches the planner: while any pack is declared at an older commit, only that pack can change.
@@ -690,7 +693,7 @@ function packPlanChoices(root: string): { choices: { label: string; description:
     if (stale.length && !stale.includes(pack)) continue;
     const current = declared.find((item) => item.pack === pack);
     const pin = REVIEWED_PACK_PINS[pack].slice(0, 12);
-    if (!current) choices.push({ label: `Add ${pack}`, description: `reviewed pin ${pin} · Codex`, pack, action: 'add' });
+    if (!current) choices.push({ label: `Add ${pack}`, description: `reviewed pin ${pin} · ${targets}`, pack, action: 'add' });
     else {
       if (!current.reviewed) choices.push({ label: `Update ${pack}`, description: `declared ${printable(current.reference.split('#')[1] ?? '', 12, false)} → reviewed ${pin}`, pack, action: 'update' });
       choices.push({ label: `Remove ${pack}`, description: 'only files it deployed and that are unchanged', pack, action: 'remove' });

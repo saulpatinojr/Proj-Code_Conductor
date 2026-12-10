@@ -173,8 +173,13 @@ class Writer {
 }
 
 /**
+ * Client folders APM 0.40.0 keeps once a removal empties them (observed 2026-12-10 for all six plan
+ * targets); `.agents` and every folder below a client folder are removed as native APM removes them.
+ */
+const KEPT_CLIENT_FOLDERS = new Set(['.claude', '.codex', '.github', '.kiro']);
+/**
  * After a verified removal: remove directories its removed files left empty, deepest first, up to but
- * not including the repository root and `.codex` (the client's own folder, which APM also keeps).
+ * not including the repository root and the client folders APM keeps (`KEPT_CLIENT_FOLDERS`).
  * A directory that still holds anything is left alone; nothing is ever removed recursively.
  */
 function removeEmptiedDirectories(root: string, removed: readonly string[]): string[] {
@@ -183,7 +188,7 @@ function removeEmptiedDirectories(root: string, removed: readonly string[]): str
     const parts = path.split('/').slice(0, -1);
     for (let depth = parts.length; depth > 0; depth -= 1) {
       const directory = parts.slice(0, depth).join('/');
-      if (directory !== '.codex') candidates.add(directory);
+      if (!KEPT_CLIENT_FOLDERS.has(directory)) candidates.add(directory);
     }
   }
   const removedDirectories: string[] = [];

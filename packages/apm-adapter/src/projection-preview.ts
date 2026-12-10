@@ -19,9 +19,31 @@ const FILES = 1000;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /**
  * Supported local source (ADR 0018 §2): Markdown files of one skill under `.apm/skills/<name>/`.
- * APM 0.40.0 deploys each such skill folder whole to `.agents/skills/<name>/` for Codex.
+ * APM 0.40.0 deploys each such skill folder whole to each target's skills folder (`.agents/skills/<name>/` for Codex).
  */
 export const LOCAL_SOURCE = /^\.apm\/skills\/[a-zA-Z0-9_-]+\/(?:[a-zA-Z0-9_-]+\/){0,4}[a-zA-Z0-9_-]+\.md$/;
+/** Native targets validated for staged plans (ADR 0018 six-target evidence), in APM's names. */
+export const PLAN_TARGETS = ['copilot', 'claude', 'codex', 'kiro', 'antigravity', 'agent-skills'] as const;
+export type PlanTarget = typeof PLAN_TARGETS[number];
+/** A target list a plan can stage: non-empty, without duplicates, validated targets only. */
+export const planTargets = (targets: readonly unknown[]): targets is readonly PlanTarget[] =>
+  targets.length > 0 && targets.length <= PLAN_TARGETS.length && new Set(targets).size === targets.length && targets.every((target) => PLAN_TARGETS.includes(target as PlanTarget));
+// A skill folder's Markdown and (APM 0.40.0, lock `carried_licenses`) its carried LICENSE.
+const skills = (root: string) => new RegExp(`^${root}\\/skills\\/[a-zA-Z0-9_/-]+(?:\\.md|\\/LICENSE)$`);
+const AGENT_SKILLS = skills('\\.agents');
+/**
+ * Exact projection paths APM 0.40.0 writes for each target (observed 2026-12-10 with both reviewed packs
+ * and a local skill). Anything else a staged install writes is refused; another target's paths are
+ * never compared, so their removal is never inferred.
+ */
+const PROJECTIONS: Record<PlanTarget, readonly RegExp[]> = {
+  codex: [/^\.codex\/agents\/[a-zA-Z0-9_-]+\.toml$/, AGENT_SKILLS],
+  copilot: [/^\.github\/agents\/[a-zA-Z0-9_-]+\.agent\.md$/, /^\.github\/instructions\/[a-zA-Z0-9_-]+\.instructions\.md$/, /^\.github\/prompts\/[a-zA-Z0-9_-]+\.prompt\.md$/, AGENT_SKILLS],
+  claude: [/^\.claude\/(?:agents|commands|rules)\/[a-zA-Z0-9_-]+\.md$/, skills('\\.claude')],
+  kiro: [/^\.kiro\/(?:agents|prompts|steering)\/[a-zA-Z0-9_-]+\.md$/, skills('\\.kiro')],
+  antigravity: [AGENT_SKILLS],
+  'agent-skills': [AGENT_SKILLS],
+};
 
 export interface ProjectionChange {
   path: string;
@@ -34,7 +56,7 @@ export interface ProjectionChange {
 }
 export interface ProjectionPreview {
   repository: string;
-  target: 'codex';
+  targets: PlanTarget[];
   packs: string[];
   /** Absent only when no package is selected: APM 0.40.0 then writes no lock. */
   stagedLockSha256?: string;
@@ -54,11 +76,10 @@ function yaml(text: string): Record<string, unknown> {
   if (!object(value)) throw new Error('Unsupported APM metadata.');
   return value;
 }
-function safePath(path: string): boolean {
+function safePath(path: string, targets: readonly PlanTarget[]): boolean {
   return path.length < 500 && !path.includes('\\') && !/[\u0000-\u001f\u007f]/.test(path)
     && !path.split('/').some((part) => !part || part === '.' || part === '..')
-    // APM 0.40.0 also deploys each skill's carried LICENSE (lock `carried_licenses`).
-    && (/^\.codex\/agents\/[a-zA-Z0-9_-]+\.toml$/.test(path) || /^\.agents\/skills\/[a-zA-Z0-9_/-]+(?:\.md|\/LICENSE)$/.test(path));
+    && targets.some((target) => PROJECTIONS[target].some((pattern) => pattern.test(path)));
 }
 export function canonicalRoot(root: string): string {
   if (!isAbsolute(root) || !lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink()) throw new Error('Select an existing local directory.');
@@ -87,7 +108,8 @@ interface Lock { text?: string; selected: Map<string, string>; other: Set<string
  * `local`: the project's own (local source) projections are compared with the selected packs'
  * rather than treated as another owner's.
  */
-export function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean, local = false): Lock {
+export function lock(root: string, selected: readonly string[], budget: { bytes: number }, required: boolean, local = false, targets: readonly PlanTarget[] = ['codex']): Lock {
+  const safe = (path: string) => safePath(path, targets);
   const text = read(root, 'apm.lock.yaml', budget);
   const result: Lock = { text, selected: new Map(), other: new Set(), local: new Set() };
   if (!text) { if (required) throw new Error('APM did not produce a lock.'); return result; }
@@ -99,25 +121,27 @@ export function lock(root: string, selected: readonly string[], budget: { bytes:
     seen.add(entry.virtual_path);
     const chosen = selected.includes(entry.virtual_path);
     if (chosen && (entry.host !== 'github.com' || typeof entry.repo_url !== 'string' || entry.repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.materialization_repo_url !== 'string' || entry.materialization_repo_url.toLowerCase() !== 'hybridcloudworks/proj-agentpacks' || typeof entry.resolved_commit !== 'string' || !/^[a-f0-9]{40}$/.test(entry.resolved_commit) || (required && entry.resolved_commit !== REVIEWED_PACK_PINS[entry.virtual_path as PreviewPack]))) throw new Error('Unreviewed APM source.');
-    hashes(entry.deployed_file_hashes, chosen ? result.selected : result.other, required);
+    hashes(entry.deployed_file_hashes, chosen ? result.selected : result.other, safe, required);
     if (chosen) {
+      // APM 0.40.0 records no projections for a pack that declares none of the active targets.
+      if (entry.deployed_files === undefined && entry.deployed_file_hashes === undefined) continue;
       if (!Array.isArray(entry.deployed_files) || entry.deployed_files.length > FILES || entry.deployed_files.some((path: unknown) => typeof path !== 'string')) throw new Error('Unsupported recorded projections.');
-      for (const path of entry.deployed_files as string[]) if (safePath(path) && !result.selected.has(path)) throw new Error('Recorded projection lacks a content hash.');
-    } else recordedPaths(entry.deployed_files, result.other);
+      for (const path of entry.deployed_files as string[]) if (safe(path) && !result.selected.has(path)) throw new Error('Recorded projection lacks a content hash.');
+    } else recordedPaths(entry.deployed_files, result.other, safe);
   }
   if (local) {
     const owned = new Map<string, string>();
-    hashes(value.local_deployed_file_hashes, owned, required);
+    hashes(value.local_deployed_file_hashes, owned, safe, required);
     for (const [path, hash] of owned) {
       if (result.selected.has(path) && result.selected.get(path) !== hash) throw new Error('Conflicting projection owners.');
       result.selected.set(path, hash); result.local.add(path);
     }
     const recorded = new Set<string>();
-    recordedPaths(value.local_deployed_files, recorded);
+    recordedPaths(value.local_deployed_files, recorded, safe);
     for (const path of recorded) if (!owned.has(path)) throw new Error('Recorded projection lacks a content hash.');
   } else {
-    hashes(value.local_deployed_file_hashes, result.other);
-    recordedPaths(value.local_deployed_files, result.other);
+    hashes(value.local_deployed_file_hashes, result.other, safe);
+    recordedPaths(value.local_deployed_files, result.other, safe);
   }
   if (value.deployments !== undefined) {
     if (!Array.isArray(value.deployments) || value.deployments.length > FILES) throw new Error('Unsupported deployment ownership.');
@@ -125,7 +149,7 @@ export function lock(root: string, selected: readonly string[], budget: { bytes:
     const identities = [...selected.map((pack) => `hybridcloudworks/proj-agentpacks/${pack}`), ...(local ? ['.'] : [])];
     for (const deployment of value.deployments) {
       if (!object(deployment)) throw new Error('Unsupported deployment ownership.');
-      if (deployment.kind !== 'project-relative' || typeof deployment.value !== 'string' || !safePath(deployment.value)) continue;
+      if (deployment.kind !== 'project-relative' || typeof deployment.value !== 'string' || !safe(deployment.value)) continue;
       if (!Array.isArray(deployment.owners) || !deployment.owners.length || deployment.owners.some((owner: unknown) => typeof owner !== 'string' || !identities.includes(owner.toLowerCase()))) result.other.add(deployment.value);
     }
   }
@@ -133,17 +157,17 @@ export function lock(root: string, selected: readonly string[], budget: { bytes:
   if (result.selected.size + result.other.size > FILES) throw new Error('Projection count exceeded.');
   return result;
 }
-function recordedPaths(value: unknown, output: Set<string>): void {
+function recordedPaths(value: unknown, output: Set<string>, safe: (path: string) => boolean): void {
   if (value === undefined) return;
   if (!Array.isArray(value) || value.length > FILES || value.some((path: unknown) => typeof path !== 'string')) throw new Error('Unsupported recorded ownership.');
-  for (const path of value as string[]) if (safePath(path)) output.add(path);
+  for (const path of value as string[]) if (safe(path)) output.add(path);
 }
-function hashes(value: unknown, output: Map<string, string> | Set<string>, strict = false): void {
+function hashes(value: unknown, output: Map<string, string> | Set<string>, safe: (path: string) => boolean, strict = false): void {
   if (value === undefined) return;
   if (!object(value) || Object.keys(value).length > FILES) throw new Error('Unsupported projection hashes.');
   for (const [path, hash] of Object.entries(value)) {
-    // Other targets are outside this Codex comparison; never infer their removal.
-    if (!safePath(path)) { if (strict) throw new Error('Unsupported selected projection path.'); continue; }
+    // Other targets are outside this comparison; never infer their removal.
+    if (!safe(path)) { if (strict) throw new Error('Unsupported selected projection path.'); continue; }
     if (typeof hash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(hash)) throw new Error('Unsupported projection hash.');
     if (output instanceof Map) {
       if (output.has(path) && output.get(path) !== hash.slice(7)) throw new Error('Conflicting projection owners.');
@@ -152,16 +176,17 @@ function hashes(value: unknown, output: Map<string, string> | Set<string>, stric
   }
 }
 /**
- * Compare only reviewed Codex pack projections. Neither directory is written. `previous` names the
+ * Compare only reviewed pack projections of `targets` (default Codex). Neither directory is written. `previous` names the
  * packs whose recorded repository files the comparison owns (default: `selected`); a pack in
  * `previous` but not `selected` is being removed, so its unshared, unmodified files become removals.
  * With `local`, the project's own local-source projections are compared too (the stage holds the same local source).
  */
-export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[], previous: readonly PreviewPack[] = selected, local = false): ProjectionPreview {
+export function comparePackProjections(repository: string, staged: string, selected: readonly PreviewPack[], previous: readonly PreviewPack[] = selected, local = false, targets: readonly PlanTarget[] = ['codex']): ProjectionPreview {
+  if (!planTargets(targets)) throw new Error('Unsupported plan targets.');
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository); const stage = canonicalRoot(staged);
   const budget = { bytes: TOTAL };
-  const before = lock(root, previous, budget, false, local); const after = lock(stage, selected, budget, selected.length > 0, local);
+  const before = lock(root, previous, budget, false, local, targets); const after = lock(stage, selected, budget, selected.length > 0, local, targets);
   // Refuse unrecorded/extra generated files, rather than silently omitting a side effect.
   let count = 0;
   function walk(directory: string, prefix = '', depth = 0): void {
@@ -202,7 +227,7 @@ export function comparePackProjections(repository: string, staged: string, selec
       : localChange ? `Local source changed since this projection was deployed, and APM ${SUPPORTED_APM_VERSION} redeploys or removes a local skill only with its own deployment record. Move .agents/skills/${skill ?? '<skill>'}/ aside (delete it if it holds no edits), then plan again.` : undefined;
     changes.push({ path, operation: beforeSha256 === afterSha256 ? 'unchanged' : reason ? 'blocked' : next === undefined ? 'remove' : existing === undefined ? 'add' : 'replace', ...(beforeSha256 ? { beforeSha256, before: existing } : {}), ...(afterSha256 ? { afterSha256, after: next } : {}), ...(reason ? { conflict: reason } : {}) });
   }
-  const snapshot = { repository: root, target: 'codex' as const, packs: selected.map(reference), ...(after.text ? { stagedLockSha256: digest(after.text) } : {}), ...(before.text ? { previousLockSha256: digest(before.text) } : {}), changes, scope: 'selected-pack-projections-only' as const };
+  const snapshot = { repository: root, targets: [...targets], packs: selected.map(reference), ...(after.text ? { stagedLockSha256: digest(after.text) } : {}), ...(before.text ? { previousLockSha256: digest(before.text) } : {}), changes, scope: 'selected-pack-projections-only' as const };
   return { ...snapshot, digest: digest(JSON.stringify(snapshot)) };
 }
 
@@ -251,19 +276,21 @@ const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\n
  * `files` are written into the private stage (an `apm.yml` is required); the strict staging policy is added here.
  * `selected` may be empty only when `previous` is not: the plan removes the last declared pack.
  * With `local`, `files` may also hold validated local source (`LOCAL_SOURCE` paths), and the
- * project's local-source projections are compared with the packs'.
+ * project's local-source projections are compared with the packs'. `targets` must be the targets the
+ * staged `apm.yml` declares; APM deploys to exactly those.
  */
-export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected, local = false): Promise<StagedInstall> {
+export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected, local = false, targets: readonly PlanTarget[] = ['codex']): Promise<StagedInstall> {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository);
   const catalog = (packs: readonly PreviewPack[]) => packs.length <= PREVIEW_PACKS.length && new Set(packs).size === packs.length && packs.every((pack) => PREVIEW_PACKS.includes(pack));
   if (!catalog(selected) || !catalog(previous) || (!selected.length && !previous.length)) throw new Error('Select reviewed packs from the fixed catalog.');
+  if (!planTargets(targets)) throw new Error('Unsupported plan targets.');
   if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name) && !(local && LOCAL_SOURCE.test(name)))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
   if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
   // Comparison re-reads it after native work, so this is never a freshness claim.
-  lock(root, previous, { bytes: TOTAL }, false, local);
+  lock(root, previous, { bytes: TOTAL }, false, local, targets);
   // Reject before conductorTempDirectory creates or chmods anything, including
   // existing symlink ancestry and child names beginning with two dots.
   if (inside(root, prospectiveCanonical(join(conductorHome(), 'tmp')))) throw new Error('Private staging must be outside the selected repository.');
@@ -282,11 +309,11 @@ export async function stagedNativeInstall(repository: string, selected: readonly
     const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: stage, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
     const version = await execute(['--version'], 5000);
     if (!succeeded(version) || !reportsSupportedApm(version.stdout)) throw previewFailure('version', version);
-    const install = await execute(['install', '--only', 'apm', '--no-trust-bin', '--target', 'codex'], 600000);
+    const install = await execute(['install', '--only', 'apm', '--no-trust-bin', '--target', targets.join(',')], 600000);
     if (!succeeded(install)) throw previewFailure('install', install);
     const audit = await execute(['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], 120000);
     if (!succeeded(audit)) throw previewFailure('audit', audit);
-    const comparison = comparePackProjections(root, stage, selected, previous, local);
+    const comparison = comparePackProjections(root, stage, selected, previous, local, targets);
     const budget = { bytes: 4 * LIMIT };
     const captured = Object.fromEntries(capture.map((name) => {
       if (STAGING_ONLY.has(name) || !['apm.yml', 'apm.lock.yaml', '.gitignore'].includes(name)) throw new Error('Unsupported staged capture.');

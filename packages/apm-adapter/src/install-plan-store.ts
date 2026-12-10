@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { conductorHome } from '@code-conductor/core/home';
 import { readCheckedFile } from '@code-conductor/context-optimizer/checked-read';
 import { INSTALL_ACTIONS, type InstallAction, type InstallPlan } from './install-plan.js';
-import { LOCAL_SOURCE, PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
+import { LOCAL_SOURCE, planTargets, PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
 
 /**
  * Owner-private store of computed install plans, so a person can review one in VS Code and apply it
@@ -49,6 +49,7 @@ function isPlan(value: unknown): value is InstallPlan {
   const plan = value as Partial<InstallPlan>;
   return plan.scope === 'staged-install-plan' && typeof plan.digest === 'string' && DIGEST.test(plan.digest) && typeof plan.repository === 'string'
     && INSTALL_ACTIONS.includes(plan.action as InstallAction) && PREVIEW_PACKS.includes(plan.name as PreviewPack)
+    && Array.isArray(plan.targets) && planTargets(plan.targets)
     && typeof plan.pack === 'string' && Array.isArray(plan.metadata) && Array.isArray(plan.projections) && Array.isArray(plan.blocked)
     && (plan.localSource === undefined || (Array.isArray(plan.localSource) && plan.localSource.every((file) => !!file && typeof file === 'object' && typeof file.path === 'string' && LOCAL_SOURCE.test(file.path) && typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/.test(file.sha256))));
 }
@@ -95,7 +96,7 @@ const cell = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/[\\|]/g,
 /** Plain Markdown source for review. Opened as text, never rendered as HTML by Code Conductor. */
 export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string {
   const action = plan.action === 'remove' ? `Remove ${plan.name} and the files only it deployed` : plan.action === 'update' ? `Update ${plan.name} to its reviewed pin` : `Add ${plan.name}`;
-  const lines = [`# APM install plan`, '', `- **Action:** ${cell(action)}`, `- **Pack:** \`${cell(plan.pack)}\``, ...(plan.from ? [`- **Declared before:** \`${cell(plan.from)}\``] : []), `- **Repository:** \`${cell(plan.repository)}\``, `- **Plan digest:** \`${plan.digest}\``, `- **APM:** ${cell(plan.apmVersion)} (staged, Codex target)`];
+  const lines = [`# APM install plan`, '', `- **Action:** ${cell(action)}`, `- **Pack:** \`${cell(plan.pack)}\``, ...(plan.from ? [`- **Declared before:** \`${cell(plan.from)}\``] : []), `- **Repository:** \`${cell(plan.repository)}\``, `- **Plan digest:** \`${plan.digest}\``, `- **APM:** ${cell(plan.apmVersion)} (staged)`, `- **Targets:** ${plan.targets.map(cell).join(', ')}`];
   if (savedAt) lines.push(`- **Computed:** ${cell(savedAt)}`);
   lines.push('', plan.blocked.length
     ? `> **Blocked.** This plan cannot be applied. Resolve the files below, then plan again.`
