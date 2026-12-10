@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADRs record decisions that materially change Architect Code Coductor's architecture, security boundaries, authentication/billing behavior, provider/harness contracts, or a `LOCKED` entry in `docs/DECISIONS.md`.
+ADRs record decisions that materially change Architect Code Conductor's architecture, security boundaries, authentication/billing behavior, provider/harness contracts, or a `LOCKED` entry in `docs/DECISIONS.md`.
 
 ## Naming
 

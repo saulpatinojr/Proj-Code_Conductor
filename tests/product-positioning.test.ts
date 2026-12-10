@@ -10,11 +10,11 @@ describe('architect-first product positioning', () => {
     const workflow = read('docs/ARCHITECT-WORKFLOW.md');
     const decisions = read('docs/DECISIONS.md');
 
-    expect(readme).toContain('# Architect Code Coductor');
+    expect(readme).toContain('# Architect Code Conductor');
     expect(readme).toContain('docs/ARCHITECT-WORKFLOW.md');
     expect(readme).toContain('docs/ARCHITECT-ISSUE-PRIORITIES.md');
     expect(readme).toContain('extension/package identifier remains `code-conductor-vscode`');
-    expect(readme).toContain('development builds use the display name **Architect Code Coductor**');
+    expect(readme).toContain('development builds use the display name **Architect Code Conductor**');
     expect(readme).toMatch(/released\s+v0\.1\.3 remains branded \*\*Code Conductor\*\*/);
     expect(readme).toContain('**Code Conductor: Doctor**');
     expect(workflow).toContain('Current capability versus direction');
@@ -29,7 +29,7 @@ describe('architect-first product positioning', () => {
   it('keeps tracked agent context linked to the authoritative workflow', () => {
     for (const path of ['AGENTS.md', 'STARTER.md', 'CLAUDE.md', '.github/copilot-instructions.md']) {
       const context = read(path);
-      expect(context).toContain('Architect Code Coductor');
+      expect(context).toContain('Architect Code Conductor');
       expect(context).toContain('docs/ARCHITECT-WORKFLOW.md');
     }
   });
@@ -47,24 +47,24 @@ describe('architect-first product positioning', () => {
     };
 
     expect(manifest.name).toBe('code-conductor-vscode');
-    expect(manifest.displayName).toBe('Architect Code Coductor');
+    expect(manifest.displayName).toBe('Architect Code Conductor');
     expect(manifest.description).toContain('cloud-architect-first');
     expect(manifest.activationEvents).toContain('onCommand:codeConductor.doctor');
     expect(manifest.contributes.viewsContainers.activitybar[0]).toMatchObject({
       id: 'codeConductor',
-      title: 'Architect Code Coductor',
+      title: 'Architect Code Conductor',
     });
     expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({
       command: 'codeConductor.doctor',
-      title: 'Architect Code Coductor: Doctor',
+      title: 'Architect Code Conductor: Doctor',
     }));
-    expect(manifest.contributes.commands.every(({ title }) => title.startsWith('Architect Code Coductor:'))).toBe(true);
+    expect(manifest.contributes.commands.every(({ title }) => title.startsWith('Architect Code Conductor:'))).toBe(true);
   });
 
   it('updates CLI help branding without renaming the command or stored commit identity', () => {
     const cli = read('packages/cli/src/index.ts');
     expect(cli).toContain('Usage: ccon <');
-    expect(cli).toContain('Architect Code Coductor doctor');
+    expect(cli).toContain('Architect Code Conductor doctor');
     expect(cli).toContain('user.name=Code Conductor');
   });
 
@@ -72,7 +72,7 @@ describe('architect-first product positioning', () => {
     // This contract runs even where Linux packaging integration tests are skipped.
     const smoke = read('scripts/smoke-vscode-bundle.mjs');
     const cli = read('packages/cli/src/index.ts');
-    const output = 'No Architect Code Coductor agent worktrees recorded in stored runs.';
+    const output = 'No Architect Code Conductor agent worktrees recorded in stored runs.';
     expect(cli).toContain(output);
     const assertion = smoke.match(/assert\.match\(ccon\('worktrees'\), \/(.*?)\/\);/);
     expect(assertion, 'installed smoke must retain its worktrees output assertion').not.toBeNull();
@@ -104,6 +104,6 @@ describe('architect-first product positioning', () => {
     // Keep the copied 2026-10-21 fixture transcript historically exact.
     expect(fixture).toContain('"description": "A three-file Node project for Code Conductor dogfood runs:');
     expect(fixture).toContain('A tiny Node project used only to exercise Code Conductor runs');
-    expect(fixture).not.toContain('A tiny Node project used only to exercise Architect Code Coductor runs');
+    expect(fixture).not.toContain('A tiny Node project used only to exercise Architect Code Conductor runs');
   });
 });

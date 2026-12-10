@@ -1,4 +1,4 @@
-# Architect Code Coductor: issue priorities and completion assessment
+# Architect Code Conductor: issue priorities and completion assessment
 
 **Assessment date:** 2026-11-11
 
@@ -7,7 +7,7 @@
 
 ## Executive decision
 
-The user-directed repo-wide pivot to **Architect Code Coductor** was merged in [PR #179](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/179). The README is now the product entry point; ADR 0020 / D-081 and the tracked contributor/agent context establish the ongoing priority: optimize cloud architects' end-to-end work—constraints and options, architecture decisions, diagrams and IaC plans, security/reliability/cost validation, implementation handoff, and evidence-backed review. The existing agentic orchestration is an enabling workflow, not the product's only customer identity. This assessment's implementation recommendations should be read against that merged baseline.
+The user-directed repo-wide pivot to **Architect Code Conductor** was merged in [PR #179](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/179). The README is now the product entry point; ADR 0020 / D-081 and the tracked contributor/agent context establish the ongoing priority: optimize cloud architects' end-to-end work—constraints and options, architecture decisions, diagrams and IaC plans, security/reliability/cost validation, implementation handoff, and evidence-backed review. The existing agentic orchestration is an enabling workflow, not the product's only customer identity. This assessment's implementation recommendations should be read against that merged baseline.
 
 Preserve repository and package identities, issue and PR numbers/URLs, and the `ccon` CLI unless a separate migration is authorized. Do not infer that a product rename changes repository slugs, API contracts, role authority, billing, provider authentication, policy gates, or deployment authority. The PR should make one consistent, tested documentation and code pivot rather than apply a blind global string replacement.
 
@@ -59,7 +59,7 @@ This order separates product value from issue age: #14 is a primary-channel dist
 
 ### Assumptions and inference
 
-- The user’s requested product name is exactly **Architect Code Coductor**. Use that spelling for the new product-facing identity; preserve Code Conductor repository/package identifiers and `ccon` unless separately directed.
+- The user’s requested product name is exactly **Architect Code Conductor**. Use that spelling for the new product-facing identity; preserve Code Conductor repository/package identifiers and `ccon` unless separately directed.
 - Cloud architects are the priority users. The workflow examples in this assessment translate that user direction into product priorities; they are recommendations, not claims that current code already delivers them.
 - Code and mocked tests can advance locally on several issues, but only each issue's complete acceptance evidence can justify closing it. No issue closure is requested here.
 

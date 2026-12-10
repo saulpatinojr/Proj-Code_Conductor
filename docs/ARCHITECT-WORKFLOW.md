@@ -1,6 +1,6 @@
-# Architect Code Coductor workflow
+# Architect Code Conductor workflow
 
-Architect Code Coductor is prioritized for cloud architects who need to turn
+Architect Code Conductor is prioritized for cloud architects who need to turn
 requirements into reviewable, evidence-backed architecture decisions and safe
 delivery plans. The workflow is provider-neutral across Azure, AWS and Google
 Cloud. Choose services from the workload's requirements and constraints—not
@@ -94,7 +94,7 @@ references, provider-native clients, deterministic tools, and human authority.
 
 ## Product naming and compatibility
 
-**Architect Code Coductor** is the requested product and user-facing
+**Architect Code Conductor** is the requested product and user-facing
 positioning. `Code Conductor` remains where required for compatibility or
 provenance: the GitHub repository and URLs, npm/APM package and extension
 identifiers, the `ccon` command and configuration/API/extension IDs, on-disk

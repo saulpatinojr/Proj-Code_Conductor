@@ -1,13 +1,13 @@
 # Install, update and uninstall
 
-Implements I01 from #33/#32. Architect Code Coductor ships as one VS Code extension (a `.vsix`).
+Implements I01 from #33/#32. Architect Code Conductor ships as one VS Code extension (a `.vsix`).
 The extension carries:
 
 - the `ccon` runtime, bundled into a single file;
 - the packaged defaults ([`PACKAGED-DEFAULTS.md`](PACKAGED-DEFAULTS.md));
 - the contract schema.
 
-It works in any repository without cloning or building Architect Code Coductor. There is no hosted
+It works in any repository without cloning or building Architect Code Conductor. There is no hosted
 backend: everything runs, and is stored, on the machine where your workspace lives.
 
 ## Get the beta
@@ -60,8 +60,8 @@ code --install-extension code-conductor-<version>.vsix
 You can also use the Extensions view: open its `…` menu and choose **Install from
 VSIX…**. Then open any repository and trust it. On the released v0.1.3 extension,
 run **Code Conductor: Doctor**; its shipped command title predates the new
-Architect Code Coductor development display name. Builds from the current source
-use **Architect Code Coductor: Doctor**. The command displays each client's
+Architect Code Conductor development display name. Builds from the current source
+use **Architect Code Conductor: Doctor**. The command displays each client's
 installed, signed-in, healthy and trusted state, and what to do next.
 
 The extension is not verified as available on the Marketplace. Releases are attached to GitHub releases,
@@ -101,7 +101,7 @@ code --uninstall-extension <publisher>.code-conductor-vscode
 
 You can also uninstall from the Extensions view.
 
-Uninstalling removes the extension only. Architect Code Coductor never uploads anything, and it
+Uninstalling removes the extension only. Architect Code Conductor never uploads anything, and it
 leaves your data where it is:
 
 - `~/.code-conductor/`, or `$CODE_CONDUCTOR_HOME` if you set it:
@@ -128,7 +128,7 @@ To remove everything, do this **before** uninstalling:
 2. Delete the `cc/…` branches you no longer need with `git branch -D`.
 3. Delete `~/.code-conductor/`, and `$CODE_CONDUCTOR_HOME` if you set it.
 
-Architect Code Coductor stores no credentials. Sign-in state stays in each official client and is
+Architect Code Conductor stores no credentials. Sign-in state stays in each official client and is
 removed through that client (for example `claude auth logout`, `codex logout` or
 `kiro-cli logout`).
 

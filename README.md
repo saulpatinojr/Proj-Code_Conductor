@@ -1,6 +1,6 @@
-# Architect Code Coductor
+# Architect Code Conductor
 
-**Architect Code Coductor** helps cloud architects carry a design into working,
+**Architect Code Conductor** helps cloud architects carry a design into working,
 reviewable change. It is a cloud-architect-first product direction built on a
 VS Code-centered, multi-provider orchestration foundation, with isolated
 worktrees, recorded evidence, deterministic checks and human approval.
@@ -28,7 +28,7 @@ See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub iss
 
 The GitHub repository remains `Proj-Code_Conductor`, and the immutable VS Code
 extension/package identifier remains `code-conductor-vscode`. Current-source
-development builds use the display name **Architect Code Coductor**; released
+development builds use the display name **Architect Code Conductor**; released
 v0.1.3 remains branded **Code Conductor** and exposes **Code Conductor: Doctor**.
 The `ccon` command, public contracts, package IDs, configuration, and local
 state paths are not renamed. Exact historical release records and accepted
@@ -54,7 +54,7 @@ for stage-by-stage shipped-versus-direction status and safety boundaries.
 ## Architecture foundations
 
 The workflow is designed to hold your Well-Architected and Cloud Adoption
-Framework reasoning, not to replace it. Architect Code Coductor has no built-in
+Framework reasoning, not to replace it. Architect Code Conductor has no built-in
 framework assessment. Cloud-specific guidance comes from specialists you install,
 such as the cloud architect packs in
 [Agent Packs](https://github.com/saulpatinojr/Proj-Agent_Packs). Decisions belong
@@ -77,24 +77,24 @@ See [`docs/APPROVALS.md`](docs/APPROVALS.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Product shape
 
-Architect Code Coductor v0.x is intentionally **not another standalone desktop app**.
+Architect Code Conductor v0.x is intentionally **not another standalone desktop app**.
 
 - VS Code is the primary graphical cockpit.
-- The Architect Code Coductor extension stays thin and deep-links into native provider/editor/terminal/diff/SCM/PR surfaces.
+- The Architect Code Conductor extension stays thin and deep-links into native provider/editor/terminal/diff/SCM/PR surfaces.
 - An optional thin `ccon` CLI/TUI uses the same versioned core/runtime.
 - The packaged extension bundles the compiled runtime; clean-machine installation remains unverified, and Marketplace publication is blocked by the publisher permission recorded in [`docs/STATUS.md`](docs/STATUS.md).
 - First run performs explicit local discovery/bootstrap; subsequent starts use cached non-secret state and lazy provider/MCP/APM activation.
 
 ### Sibling product: Code Workflow
 
-[Code Workflow](https://github.com/saulpatinojr/Proj-Code_Workflow) is the slim, in-client sibling. It runs multi-agent workflows inside one AI client (Claude Code, Codex CLI, or GitHub Copilot) through that client's own subagents, installs with one script, and has no background runtime. Architect Code Coductor remains the full cross-provider program: routing, risk classes, independence, worktrees, gates, and human approval. Work exported from Code Workflow (`workflow.py export`) can be brought under Architect Code Coductor review with `ccon import <run-manifest.json>`; import never establishes readiness. The boundary and the shared `AgentResult`/`RunManifest` contract are locked in [ADR 0011](docs/adr/0011-code-workflow-sibling-boundary-and-shared-contract.md) (D-057).
+[Code Workflow](https://github.com/saulpatinojr/Proj-Code_Workflow) is the slim, in-client sibling. It runs multi-agent workflows inside one AI client (Claude Code, Codex CLI, or GitHub Copilot) through that client's own subagents, installs with one script, and has no background runtime. Architect Code Conductor remains the full cross-provider program: routing, risk classes, independence, worktrees, gates, and human approval. Work exported from Code Workflow (`workflow.py export`) can be brought under Architect Code Conductor review with `ccon import <run-manifest.json>`; import never establishes readiness. The boundary and the shared `AgentResult`/`RunManifest` contract are locked in [ADR 0011](docs/adr/0011-code-workflow-sibling-boundary-and-shared-contract.md) (D-057).
 
 ## Architecture at a glance
 
 | Layer | Responsibility |
 |---|---|
 | VS Code | Human cockpit and native editor/terminal/diff/SCM/provider surfaces |
-| Architect Code Coductor | Task DAG, routing, risk, authority, context policy, evidence, arbitration, readiness |
+| Architect Code Conductor | Task DAG, routing, risk, authority, context policy, evidence, arbitration, readiness |
 | Surface-aware harness adapters | Native extensions, CLI/headless, ACP, MCP, platform workflows/APIs, manual lanes, provider-native agents/subagents/skills/hooks/plugins |
 | Context preparation | Provider-neutral, workspace-bounded context reduction; lossless by default, aggressive only by explicit opt-in |
 | Microsoft APM | Agent-pack dependency, distribution, lock, projection, integrity, drift |
@@ -108,25 +108,25 @@ The repository constitution is [`AGENTS.md`](AGENTS.md). Locked architectural de
 
 ## Team model
 
-Architect Code Coductor separates **provider, model, harness, surface, billing channel, role, stance, specialization, tools, authority, and risk clearance**. Primary specialization is a routing preference, not exclusivity.
+Architect Code Conductor separates **provider, model, harness, surface, billing channel, role, stance, specialization, tools, authority, and risk clearance**. Primary specialization is a routing preference, not exclusivity.
 
-| Provider / platform | Primary Architect Code Coductor specialization |
+| Provider / platform | Primary Architect Code Conductor specialization |
 |---|---|
-| **Kiro** | specification/design/task planning, AWS specialist, Kiro-native workflows; preferred Architect Code Coductor boundary is `kiro-cli acp` where policy/workstation validation permits it |
+| **Kiro** | specification/design/task planning, AWS specialist, Kiro-native workflows; preferred Architect Code Conductor boundary is `kiro-cli acp` where policy/workstation validation permits it |
 | **Claude Code** | large-codebase engineering, refactoring, deep codebase reasoning |
 | **Codex** | implementation, debugging, testing, repository execution |
 | **GitHub Copilot / GitHub** | GitHub-native Gatekeeper for PR review/re-review, Actions/PR state, repository/merge context |
 | **Perplexity** | external research discovery/synthesis; Pro subscription mode remains human-in-the-loop unless separately billed official MCP/API automation is explicitly enabled |
 | **Google Antigravity** | Google/GCP specialist and alternate independent worker/reviewer; unattended execution remains gated by validated authority/sandbox behavior |
-| **Architect Code Coductor** | orchestration, risk, routing, authority, evidence, gates, arbitration; it coordinates rather than competes with the specialists |
+| **Architect Code Conductor** | orchestration, risk, routing, authority, evidence, gates, arbitration; it coordinates rather than competes with the specialists |
 
-Provider-native subagents, skills, hooks, commands/plugins/Powers, sessions, permissions, and MCP capabilities should remain available where officially supported. Cross-provider AI invocation remains mediated by Architect Code Coductor so worktree ownership, billing channel, authority, evidence, and readiness are not bypassed.
+Provider-native subagents, skills, hooks, commands/plugins/Powers, sessions, permissions, and MCP capabilities should remain available where officially supported. Cross-provider AI invocation remains mediated by Architect Code Conductor so worktree ownership, billing channel, authority, evidence, and readiness are not bypassed.
 
 Important work can add independent constructive, critical/challenger, neutral validator, security, arbiter, and finalizer roles according to risk.
 
 ## Agent and skill platform
 
-Specialist agents, skills, instructions and prompts come from the Agent Packs repository ([`saulpatinojr/Proj-Agent_Packs`](https://github.com/saulpatinojr/Proj-Agent_Packs)), installed through APM from its mirror **`hybridcloudworks/Proj-AgentPacks`** at a pinned reference (`apm install hybridcloudworks/Proj-AgentPacks` installs the whole catalog; `-g` puts it in the user profile for every client); the same packs serve the slim sibling, [Code Workflow](https://github.com/saulpatinojr/Proj-Code_Workflow). Architect Code Coductor ships no agent files (ADR 0015). `.apm/` here holds only Architect Code Coductor's own skills, and the roles in `config/roles.yaml` carry the rules the runtime renders into every assignment prompt. Harness-specific projections are generated/materialized rather than manually maintained as divergent copies.
+Specialist agents, skills, instructions and prompts come from the Agent Packs repository ([`saulpatinojr/Proj-Agent_Packs`](https://github.com/saulpatinojr/Proj-Agent_Packs)), installed through APM from its mirror **`hybridcloudworks/Proj-AgentPacks`** at a pinned reference (`apm install hybridcloudworks/Proj-AgentPacks` installs the whole catalog; `-g` puts it in the user profile for every client); the same packs serve the slim sibling, [Code Workflow](https://github.com/saulpatinojr/Proj-Code_Workflow). Architect Code Conductor ships no agent files (ADR 0015). `.apm/` here holds only Architect Code Conductor's own skills, and the roles in `config/roles.yaml` carry the rules the runtime renders into every assignment prompt. Harness-specific projections are generated/materialized rather than manually maintained as divergent copies.
 
 The user's larger legacy agent/skill library is tracked as a dedicated migration workstream in issue #13. The immutable inventory/lineage intake mechanism is implemented; the actual corpus review and migration are still pending. The migration rule is **100% source-lineage coverage**: every original file is preserved/inventoried and receives a canonical destination or explicit duplicate/superseded disposition before retirement. The goal is modular APM packages with lean personas, reusable deep skills/references, and provider overlays only for genuine harness differences.
 
@@ -145,9 +145,9 @@ on it, is not built on it, and is not affiliated with or endorsed by Microsoft.
 
 New here? Install the extension, add the agent packs you need, and plan a first
 task from the command palette. The npm commands further down are only for working
-on Architect Code Coductor itself.
+on Architect Code Conductor itself.
 
-To use Architect Code Coductor in your own repositories, install the VS Code extension from a
+To use Architect Code Conductor in your own repositories, install the VS Code extension from a
 release `.vsix`; no clone or build is needed. Prerequisites, compatibility, updates and
 uninstalling are in [`docs/INSTALL.md`](docs/INSTALL.md).
 
@@ -207,12 +207,12 @@ Start with [`docs/README.md`](docs/README.md). Key documents include:
 ## Repository truth model
 
 - GitHub issue #7 / the linked GitHub Project is the durable product roadmap/backlog once the Project is created.
-- `.apm/` holds Architect Code Coductor's own skills only; specialist packs come from Agent Packs through APM (ADR 0015). `apm.yml` pins the packs this repository works with to a tagged commit, and the files under `.claude/`, `.codex/`, `.github/`, `.kiro/` and `.agents/` that APM materializes from them are generated state recorded in `apm.lock.yaml`, not sources to edit here.
+- `.apm/` holds Architect Code Conductor's own skills only; specialist packs come from Agent Packs through APM (ADR 0015). `apm.yml` pins the packs this repository works with to a tagged commit, and the files under `.claude/`, `.codex/`, `.github/`, `.kiro/` and `.agents/` that APM materializes from them are generated state recorded in `apm.lock.yaml`, not sources to edit here.
 - `apm.yml` declares package targets/dependencies.
 - `apm.lock.yaml` and harness-specific projections are generated/materialized state and are committed for reproducibility; do not hand-edit the lockfile.
-- `config/mcp-catalog.yaml` is Architect Code Coductor's policy-driven MCP catalog. `.github/mcp.json` is a minimal Copilot CLI repository configuration, not a second catalog.
+- `config/mcp-catalog.yaml` is Architect Code Conductor's policy-driven MCP catalog. `.github/mcp.json` is a minimal Copilot CLI repository configuration, not a second catalog.
 - Git is code-state truth; GitHub is PR/CI/review/merge truth.
-- Architect Code Coductor run/evidence state is runtime truth, not a replacement for Git/GitHub.
+- Architect Code Conductor run/evidence state is runtime truth, not a replacement for Git/GitHub.
 - Chat is design collaboration, not durable product truth; approved substantive ideas are captured in GitHub issues/ADRs/config/tests before they are considered preserved.
 
 ## Contributing and security

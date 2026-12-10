@@ -1,4 +1,4 @@
-# Architect Code Coductor working status
+# Architect Code Conductor working status
 
 Release status checked 2026-11-10 (UTC); earlier feature validation dates remain
 as recorded below. This document distinguishes merged development work,

@@ -1,7 +1,7 @@
-# Architect Code Coductor documentation
+# Architect Code Conductor documentation
 
 This directory contains maintained design, operating, and validation
-documentation for Architect Code Coductor. The architect-first workflow and
+documentation for Architect Code Conductor. The architect-first workflow and
 shipped-versus-direction boundaries have one authoritative home.
 
 ## Start here
