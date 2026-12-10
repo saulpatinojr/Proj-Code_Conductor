@@ -214,6 +214,27 @@ on a supported host. Correlate before/after file hashes, exact patch, approval a
 audit in the report. Required GitHub checks and independent code review remain
 mandatory; no acceptance criterion is satisfied by an ADR alone.
 
+## Amendment 2026-12-10: re-verified on APM 0.40.0
+
+D-077 moved the pin from 0.33.0 to 0.40.0. Disposable fixtures on 0.40.0 ([evidence](../validation/2026-12-10-apm-0.40.0-install-behavior.md)) found:
+
+- **Same-version reinstall without `--force`:** keeps an unowned `HUMAN.md` and an annotated `SKILL.md`. The 0.33.0 deletion and overwrite cited in the Context do not reproduce.
+- **Upstream change over a local edit:** fails the whole install transaction without writing anything.
+- **Uninstall:** keeps unowned descendants, and refuses to remove an edited owned file.
+- **`--force`:** still overwrites the annotation.
+- **`--dry-run`:** still does not preview stale-file cleanup.
+
+The Decision is unchanged:
+- Generation stays in staging.
+- The preview stays an exact per-file comparison with an approval-bound patch.
+- Native install, reinstall and uninstall are still never run in the customer tree.
+
+Two reasons:
+- Native protection only refuses a change and leaves the person to resolve it by hand; it is not a reviewable, digest-bound change.
+- The two remaining gaps above (`--force` overwriting, `--dry-run` not previewing cleanup) are exactly what the staged comparison covers.
+
+Implementation may treat a native refusal in staging as a blocking conflict for the plan. The Consequences section's "APM 0.33.0" host baseline now reads as the pinned version in D-077.
+
 Official pinned sources:
 
 - [Native skill promotion](https://github.com/microsoft/apm/blob/v0.33.0/src/apm_cli/integration/skill_integrator.py)

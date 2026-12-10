@@ -110,8 +110,8 @@ review findings were addressed before merge.
 This is not an installed-VSIX desktop walkthrough or a repository installation.
 
 The official APM 0.33.0 Linux archive was checked against its published SHA-256
-(historical evidence; the supported pin is now 0.40.0 and the install findings below
-have not been re-verified on it).
+(historical evidence). The install findings were re-verified on the 0.40.0 pin on
+2026-12-10 ([evidence](validation/2026-12-10-apm-0.40.0-install-behavior.md)).
 `apm targets`, native audit and the built CLI audit passed all 31 checks with no
 drift against this repository's unchanged package source/projections.
 
