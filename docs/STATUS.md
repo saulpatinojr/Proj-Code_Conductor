@@ -109,7 +109,9 @@ Required GitHub CI passed and independent code/architecture review plus GitHub
 review findings were addressed before merge.
 This is not an installed-VSIX desktop walkthrough or a repository installation.
 
-The official APM 0.33.0 Linux archive was checked against its published SHA-256.
+The official APM 0.33.0 Linux archive was checked against its published SHA-256
+(historical evidence; the supported pin is now 0.40.0 and the install findings below
+have not been re-verified on it).
 `apm targets`, native audit and the built CLI audit passed all 31 checks with no
 drift against this repository's unchanged package source/projections.
 
