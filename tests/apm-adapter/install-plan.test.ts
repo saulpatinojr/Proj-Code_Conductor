@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assemblePlan, declaredPacks, localSourceFiles, ManifestRefusal, manifestTargets, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
+import { assemblePlan, declaredPacks, keepsEmptyLock, localSourceFiles, ManifestRefusal, manifestTargets, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
 import { comparePackProjections, reference, type StagedInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '../../packages/apm-adapter/src/pins.js';
 
@@ -246,6 +246,23 @@ describe.skipIf(process.platform !== 'linux')('assemblePlan', () => {
   it('refuses a staged comparison computed for another repository', () => {
     const first = setup(); const second = setup();
     expect(() => assemblePlan(second.repo, github, [github], readMetadata(second.repo), first.staged(''))).toThrow(/different repository/);
+  });
+});
+
+describe('keepsEmptyLock', () => {
+  const lockText = 'lockfile_version: "2"\n';
+  const metadata = (lock: string | undefined) => ({ 'apm.yml': 'name: x\n', 'apm.lock.yaml': lock, '.gitignore': undefined });
+  it('keeps the lock only when the last pack is removed, nothing local remains and apm_modules is missing', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'cc-keep-')); roots.push(repo);
+    expect(keepsEmptyLock(repo, [], metadata(lockText), {})).toBe(true);
+    expect(keepsEmptyLock(repo, [github], metadata(lockText), {})).toBe(false);
+    expect(keepsEmptyLock(repo, [], metadata(undefined), {})).toBe(false);
+    expect(keepsEmptyLock(repo, [], metadata(lockText), { '.apm/skills/notes/SKILL.md': '# Notes\n' })).toBe(false);
+    // With the cache present, native `apm prune` deletes the lock.
+    mkdirSync(join(repo, 'apm_modules'));
+    expect(keepsEmptyLock(repo, [], metadata(lockText), {})).toBe(false);
+    rmSync(join(repo, 'apm_modules'), { recursive: true }); writeFileSync(join(repo, 'apm_modules'), '');
+    expect(keepsEmptyLock(repo, [], metadata(lockText), {})).toBe(false);
   });
 });
 

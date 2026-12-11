@@ -137,8 +137,15 @@ then `apm prune` on a copy) does one of two things after the last package is rem
   it), it **keeps** a format-2 `apm.lock.yaml` that has an empty `dependencies` list.
 
 Both are native outcomes. Code Conductor reads the empty format-2 lock, so neither one
-breaks later plans. Whether a plan should keep the empty lock when the cache is absent is
-an owner decision, not part of this change.
+breaks later plans.
+
+**Decided 2026-12-11:** the owner chose to keep the empty lock when `apm_modules/` is
+missing. A follow-up check showed the split more precisely: in place, `apm install`
+always rewrites the lock with no dependencies, and `apm prune` deletes it only while
+`apm_modules/` still holds the removed package. The plan now stages the existing lock in
+that case, so native APM writes the empty lock. Planned and applied from the CLI on a
+copy of the step-1 repository, the tree was identical to native `apm install` on another
+copy; a plan for a repository with `apm_modules/` still removes the lock.
 
 ## Incidental: VS Code closed during the audit
 
