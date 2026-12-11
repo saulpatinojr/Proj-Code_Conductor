@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Keep the empty `apm.lock.yaml` when a plan removes the last pack from a repository without `apm_modules/` (#142), as native APM 0.40.0 does there: `apm install` rewrites the lock with no dependencies, and `apm prune` deletes it only while `apm_modules/` still holds the removed package. Code Conductor never creates that cache, so before, every removal of the last pack deleted the lock where native APM kept it. The plan now stages the existing lock for native APM to rewrite; with `apm_modules/` present it still removes the lock. Planned and applied from the CLI, the tree was identical to native APM's (owner decision, 2026-12-11).
+
 - Open every terminal approval prompt with one short line that a screen reader reads: how many actions need approval, that the confirmation code is on the last line, and that Shift+Alt+F2 opens the full output in VS Code (#142). It is written on its own before the requests and does not contain the code. Orca skips a terminal insertion longer than 1,000 characters, so it never read the code at the end of a long request list. Found by an Orca 46.1 click-through of **Apply a saved plan**, which otherwise read every step ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#screen-reader-orca)).
 
 - Focus the terminal when **Apply a saved plan** continues there (#142). Before, focus stayed in the editor, so you had to press Ctrl+` before typing the confirmation code, or the code went into the editor. Found by a keyboard-only click-through in VS Code 1.150, which otherwise reached every step and matched native APM 0.40.0 ([evidence](docs/validation/2026-12-10-vscode-pack-apply-clickthrough.md#keyboard-only)).

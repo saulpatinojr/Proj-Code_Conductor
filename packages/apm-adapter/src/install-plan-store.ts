@@ -109,7 +109,7 @@ export function planReviewMarkdown(plan: InstallPlan, savedAt?: string): string 
     for (const file of plan.localSource) lines.push(`| \`${cell(file.path)}\` | \`${file.sha256.slice(0, 16)}…\` |`);
   }
   lines.push('', '## Metadata after applying', '');
-  for (const change of plan.metadata) lines.push(`### \`${cell(change.path)}\` (${change.operation})`, '', change.after === undefined ? 'Removed: APM keeps no lock once no package is declared.' : fenced(change.after, change.path.endsWith('.yml') || change.path.endsWith('.yaml') ? 'yaml' : ''), '');
+  for (const change of plan.metadata) lines.push(`### \`${cell(change.path)}\` (${change.operation})`, '', change.after === undefined ? 'Removed: no package is declared and `apm_modules/` is present, where native `apm prune` deletes the lock.' : fenced(change.after, change.path.endsWith('.yml') || change.path.endsWith('.yaml') ? 'yaml' : ''), '');
   lines.push('## Audit', '', `The staged native audit passed (output SHA-256 \`${plan.audit.outputSha256}\`). It describes the staging copy; \`--apply\` audits the repository itself after writing.`, '');
   return `${lines.join('\n')}\n`;
 }

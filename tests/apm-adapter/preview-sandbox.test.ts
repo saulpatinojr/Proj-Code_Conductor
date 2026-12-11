@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { stringify } from 'yaml';
 import { createHash } from 'node:crypto';
 vi.mock('@code-conductor/core/processes', async (original) => ({ ...await original<typeof import('@code-conductor/core/processes')>(), resolveExecutable: vi.fn((name: string) => ({ path: `/tools/${name}` })), runIsolated: vi.fn() }));
 import { runIsolated } from '@code-conductor/core/processes';
-import { PREVIEW_PACKS, previewPacks } from '../../packages/apm-adapter/src/projection-preview.js';
+import { PREVIEW_PACKS, previewPacks, stagedNativeInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS } from '../../packages/apm-adapter/src/pins.js';
 const run = vi.mocked(runIsolated);
 const roots: string[] = [];
@@ -92,5 +92,26 @@ describe.skipIf(process.platform !== 'linux')('explicit native preview sandbox',
     const link = join(home, '..', 'alias'); symlinkSync(repository, link); vi.stubEnv('CODE_CONDUCTOR_HOME', join(link, 'private'));
     await expect(previewPacks(repository, [PREVIEW_PACKS[0]])).rejects.toThrow(/outside/);
     expect(run).not.toHaveBeenCalled(); expect(readdirSync(repository)).toEqual([]);
+  });
+  it('stages the repository lock only for a plan that removes the last pack, for native APM to rewrite', async () => {
+    const pack = PREVIEW_PACKS[0]!;
+    const manifest = 'name: x\nversion: 0.1.0\ntargets: [codex]\ndependencies:\n  apm: []\n  mcp: []\n';
+    const previous = stringify({ lockfile_version: '2', apm_version: '0.40.0', manifest_targets: ['codex'], dependencies: [], deployments: [] });
+    await expect(stagedNativeInstall(repository, [pack], { 'apm.yml': manifest, 'apm.lock.yaml': previous })).rejects.toThrow(/Unsupported staged input/);
+    expect(run).not.toHaveBeenCalled();
+    const empty = stringify({ lockfile_version: '2', apm_version: '0.40.0', manifest_targets: ['codex'], dependencies: [], deployments: [] });
+    let seen: string | undefined;
+    const original = run.getMockImplementation()!;
+    run.mockImplementation(async (binary, args, options) => {
+      if (args.slice(args.indexOf('--') + 2)[0] !== 'install') return original(binary, args, options);
+      seen = readFileSync(join(options.cwd!, 'apm.lock.yaml'), 'utf8');
+      writeFileSync(join(options.cwd!, 'apm.lock.yaml'), empty);
+      return result();
+    });
+    const staged = await stagedNativeInstall(repository, [], { 'apm.yml': manifest, 'apm.lock.yaml': previous }, ['apm.lock.yaml'], [pack]);
+    expect(seen).toBe(previous);
+    expect(staged.captured['apm.lock.yaml']).toBe(empty);
+    expect(staged.comparison.stagedLockSha256).toBe(sha(empty));
+    expect(readdirSync(join(home, 'tmp'))).toEqual([]); expect(readdirSync(repository)).toEqual([]);
   });
 });

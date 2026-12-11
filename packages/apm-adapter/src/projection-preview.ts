@@ -274,7 +274,8 @@ const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\n
 /**
  * Explicit network operation in a read-only filesystem sandbox; never touches the selected repository.
  * `files` are written into the private stage (an `apm.yml` is required); the strict staging policy is added here.
- * `selected` may be empty only when `previous` is not: the plan removes the last declared pack.
+ * `selected` may be empty only when `previous` is not: the plan removes the last declared pack. Only then
+ * may `files` hold the repository's `apm.lock.yaml`, for native APM to rewrite in place (`keepsEmptyLock`).
  * With `local`, `files` may also hold validated local source (`LOCAL_SOURCE` paths), and the
  * project's local-source projections are compared with the packs'. `targets` must be the targets the
  * staged `apm.yml` declares; APM deploys to exactly those.
@@ -285,7 +286,7 @@ export async function stagedNativeInstall(repository: string, selected: readonly
   const catalog = (packs: readonly PreviewPack[]) => packs.length <= PREVIEW_PACKS.length && new Set(packs).size === packs.length && packs.every((pack) => PREVIEW_PACKS.includes(pack));
   if (!catalog(selected) || !catalog(previous) || (!selected.length && !previous.length)) throw new Error('Select reviewed packs from the fixed catalog.');
   if (!planTargets(targets)) throw new Error('Unsupported plan targets.');
-  if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name) && !(local && LOCAL_SOURCE.test(name)))) throw new Error('Unsupported staged input.');
+  if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name) && !(local && LOCAL_SOURCE.test(name)) && !(name === 'apm.lock.yaml' && !selected.length))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
   if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.

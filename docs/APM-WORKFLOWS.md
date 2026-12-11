@@ -108,12 +108,14 @@ ccon apm-install --plan --remove --pack github-expert-engineer-pack --repo /abso
 - **`--remove`** drops the pack from `apm.yml`. A file it deployed is removed only
   while it still holds the recorded bytes and no retained package owns it; an edited
   file blocks the plan (exit 2), and a file without a recorded hash refuses it.
-  Removing the last pack leaves `dependencies.apm: []` and removes `apm.lock.yaml`,
-  which is what a fresh APM 0.40.0 install of that manifest produces and what
-  `apm prune` leaves. An in-place native `apm install` instead keeps an empty
-  format-2 lock (APM never lowers a rewritten lock's format once it was 2 or later);
-  Code Conductor reads that empty form, so a pack can be added over it, and refuses a
-  format-2 lock that records packages (registry or semver sources).
+  Removing the last pack leaves `dependencies.apm: []`. Without `apm_modules/` (Code
+  Conductor never creates it), the plan keeps `apm.lock.yaml` as the empty format-2
+  lock native APM 0.40.0 writes in place: the plan stages your existing lock, and APM
+  rewrites it with no dependencies. With `apm_modules/` present, the plan removes the
+  lock, as `apm prune` does while that cache still holds the removed package. (APM
+  never lowers a rewritten lock's format once it was 2 or later.) Code Conductor reads
+  that empty form, so a pack can be added over it, and refuses a format-2 lock that
+  records packages (registry or semver sources).
 - **`apm.yml` formatting:** your comments, key order and bracket spacing are kept. An
   added pack turns a one-line list such as `apm: []` into one entry per line, since a
   pinned reference does not fit on one line.
@@ -250,9 +252,11 @@ Verified in VS Code 1.150 with an installed VSIX on 2026-12-10: **Plan pack inst
 the review, the modal, and the typed code in the task terminal, for an add, an update
 and a removal with `targets: [claude, codex]`
 ([evidence](validation/2026-12-10-vscode-pack-apply-clickthrough.md)). After removing
-the last pack, a plan deletes `apm.lock.yaml`, as native APM 0.40.0 does when its
-`apm_modules/` cache is present. Without that cache, native keeps an empty format-2
-lock. Whether to match that case is an open owner decision.
+the last pack, a plan keeps the empty format-2 lock when `apm_modules/` is missing, as
+native APM 0.40.0 does (owner decision, 2026-12-11). Planned and applied from the CLI
+on a repository Code Conductor had installed, the tree was identical to native
+`apm install` (then `apm prune`, which left the lock) on a copy; with `apm_modules/`
+present, the plan still removes the lock.
 
 ## Orchestrator blueprint generation
 

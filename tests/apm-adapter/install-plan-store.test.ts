@@ -75,7 +75,7 @@ describe('planReviewMarkdown', () => {
     const removal = planReviewMarkdown(plan(hex(2), '/repo', { action: 'remove', packs: [], metadata: [{ path: 'apm.lock.yaml', operation: 'remove', beforeSha256: 'e'.repeat(64) }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'remove', beforeSha256: 'd'.repeat(64) }] }));
     expect(removal).toContain('- **Action:** Remove github-expert-engineer-pack and the files only it deployed');
     expect(removal).toContain('| remove | `apm.lock.yaml` | — |');
-    expect(removal).toContain('### `apm.lock.yaml` (remove)\n\nRemoved: APM keeps no lock once no package is declared.');
+    expect(removal).toContain('### `apm.lock.yaml` (remove)\n\nRemoved: no package is declared and `apm_modules/` is present, where native `apm prune` deletes the lock.');
     expect(removal).not.toContain('Declared before');
   });
   it('names the plan\'s targets, and ignores a saved plan with unvalidated targets', () => {

@@ -17,10 +17,10 @@ import { SUPPORTED_APM_VERSION } from './pins.js';
  * - update: move a pack declared at another full commit to its reviewed pin. The old commit is never
  *   fetched; its recorded lock hashes only decide which files are still exactly what it deployed.
  * - remove: drop the pack from apm.yml. Files it deployed are removed only while they still hold the
- *   recorded bytes and no retained package owns them. Removing the last pack removes the lock: that is
- *   what a fresh APM 0.40.0 install of the edited manifest produces, and what `apm prune` leaves. An
- *   in-place native `apm install` instead keeps an empty format-2 lock, which `readableLockFormat` accepts.
- *   A project with local source keeps its lock, which then records only the local deployments.
+ *   recorded bytes and no retained package owns them. Removing the last pack keeps an empty lock when the
+ *   repository has no `apm_modules/` (see `keepsEmptyLock`) and otherwise removes the lock, as `apm prune`
+ *   does with that cache present. A project with local source keeps its lock, which then records only the
+ *   local deployments.
  *
  * Local source (ADR 0018 §2) is limited to regular, non-executable Markdown skills under
  * `.apm/skills/<name>/`; anything else under `.apm` refuses the plan. The validated bytes are copied
@@ -266,6 +266,18 @@ export function readMetadata(repository: string): Record<MetadataFile, string | 
 }
 
 /**
+ * Whether a plan that removes the last pack keeps an empty lock (owner decision, 2026-12-11). In place,
+ * APM 0.40.0 `apm install` rewrites the existing lock with no dependencies, and `apm prune` deletes it
+ * only while its `apm_modules/` cache still holds the removed package. Code Conductor never creates that
+ * cache, so without `apm_modules/` native APM leaves the empty lock, and the plan stages the existing lock
+ * for native APM to rewrite. A project with local source always keeps its lock, so it is not affected.
+ */
+export function keepsEmptyLock(repository: string, packs: readonly PreviewPack[], before: Readonly<Record<MetadataFile, string | undefined>>, local: Readonly<Record<string, string>>): boolean {
+  return packs.length === 0 && Object.keys(local).length === 0 && before['apm.lock.yaml'] !== undefined
+    && !lstatSync(join(canonicalRoot(repository), 'apm_modules'), { throwIfNoEntry: false });
+}
+
+/**
  * Plan adding, updating or removing one reviewed pack. Network and native APM run only inside the
  * private staging sandbox. Throws `ManifestRefusal` when the repository's manifest is outside what
  * this plan can reproduce, or the action does not fit what it declares.
@@ -292,7 +304,10 @@ export async function planPackInstall(repository: string, pack: PreviewPack, act
   const local = readLocalSource(root);
   const files: Record<string, string> = { 'apm.yml': planned.text, ...local };
   if (before['.gitignore'] !== undefined) files['.gitignore'] = before['.gitignore'];
+  const keepLock = keepsEmptyLock(root, planned.packs, before, local);
+  if (keepLock) files['apm.lock.yaml'] = before['apm.lock.yaml']!;
   const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous, true, planned.targets);
+  if (keepLock && staged.captured['apm.lock.yaml'] === undefined) throw new Error('APM did not keep the empty lock in staging; no repository files were changed.');
   // Refuse a plan computed against metadata that changed while APM ran.
   const after = readMetadata(root);
   if (METADATA_FILES.some((path) => after[path] !== before[path])) throw new Error('Repository APM metadata changed while planning; plan again.');
