@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { confirmationCode, describeApprovalRequests, TerminalApprover } from '../../packages/cli/src/approval-prompt.js';
+import { approvalLeadIn, confirmationCode, describeApprovalRequests, TerminalApprover } from '../../packages/cli/src/approval-prompt.js';
 import type { ApprovalRequest } from '../../packages/schemas/src/index.js';
 
 const request: ApprovalRequest = {
@@ -9,13 +9,14 @@ const request: ApprovalRequest = {
 };
 type Tty = PassThrough & { isTTY?: boolean };
 
-function terminal(tty = true): { input: Tty; output: Tty; written: () => string } {
+function terminal(tty = true): { input: Tty; output: Tty; written: () => string; chunks: () => string[] } {
   const input: Tty = new PassThrough();
   const output: Tty = new PassThrough();
   input.isTTY = tty; output.isTTY = tty;
   let text = '';
-  output.on('data', (chunk: Buffer) => { text += chunk.toString('utf8'); });
-  return { input, output, written: () => text };
+  const chunks: string[] = [];
+  output.on('data', (chunk: Buffer) => { text += chunk.toString('utf8'); chunks.push(chunk.toString('utf8')); });
+  return { input, output, written: () => text, chunks: () => chunks };
 }
 const answerAfterPrompt = (io: ReturnType<typeof terminal>, answer: string): void => { setTimeout(() => io.input.write(`${answer}\n`), 10); };
 
@@ -36,6 +37,24 @@ describe('terminal approver', () => {
     expect(io.written()).toContain('git:cc/T-1/builder-codex');
     expect(io.written()).toContain(`tree: ${'b'.repeat(40)}`);
     expect(io.written()).toContain('approval digest:');
+  });
+
+  it('leads with a short line that says where the code is, without the code', async () => {
+    const io = terminal();
+    const requests = [request, { ...request, recipient: 'git:cc/T-1/other' }];
+    const code = confirmationCode(requests);
+    answerAfterPrompt(io, 'no');
+    await new TerminalApprover(io.input, io.output).decide(requests);
+    const [first] = io.written().split('\n').filter(Boolean);
+    expect(first).toBe(approvalLeadIn(2));
+    // Written on its own, ahead of the description, so a screen reader gets it as a short insertion.
+    expect(io.chunks()[0]).toBe(`\n${approvalLeadIn(2)}\n`);
+    expect(describeApprovalRequests(requests)).not.toContain('need your approval');
+    expect(first).toContain('2 action(s) need your approval');
+    expect(first).toContain('Shift+Alt+F2');
+    expect(first).not.toContain(code);
+    // Short enough to be read in full by VS Code's terminal announcement (about 1,000 characters).
+    expect(first.length).toBeLessThan(300);
   });
 
   it('binds the code to the exact requests', () => {

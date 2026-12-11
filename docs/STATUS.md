@@ -145,7 +145,9 @@ and a wrong code wrote nothing, and the add matched native APM
 decision: after the last pack is removed, native APM keeps an empty lock only when its
 `apm_modules/` cache is absent, and plans always delete it. An update through the UI
 also matched native APM, and so did a keyboard-only run once the apply terminal took
-focus (fixed). Not covered: use with a screen reader. The empty format-2 lock an in-place native removal
+focus (fixed). With Orca 46.1 every step was read; the approval prompt now opens with
+a short line that a screen reader reads and that says where the code is (fixed). Not
+covered: NVDA, JAWS and VoiceOver. The empty format-2 lock an in-place native removal
 leaves is read (planning over it matched native APM on 0.40.0, 2026-12-10). See [APM workflows](APM-WORKFLOWS.md).
 
 ## Active delivery work
