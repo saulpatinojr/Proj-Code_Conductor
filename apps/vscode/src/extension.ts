@@ -334,6 +334,9 @@ function savedPlans(root: string): SavedPlanSummary[] {
   try { return listSavedPlans(realpathSync(root)); } catch { return []; }
 }
 
+/** Pack preview, planning and applying run on the extension host. Local Linux and VS Code's WSL connection qualify; SSH, Dev Containers, Codespaces and every other remote do not. */
+function packHostSupported(): boolean { return !vscode.env.remoteName || vscode.env.remoteName === 'wsl'; }
+
 function packInstallNodes(root: string, unavailable: string | undefined): Node[] {
   if (unavailable) return [{ label: 'Pack install unavailable', description: unavailable, tooltip: `Planning and applying a pack install ${unavailable}. No APM process was started.`, icon: 'info' }];
   const plans = savedPlans(root);
@@ -359,7 +362,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
       : 'APM CLI availability is unknown; run Doctor or Refresh Local Discovery.';
   const auditAvailable = discovery?.commands.apm === true;
   const previewUnavailable = !vscode.workspace.isTrusted ? 'requires a trusted workspace'
-    : vscode.env.remoteName ? 'requires a local workspace'
+    : !packHostSupported() ? 'requires a local or WSL workspace'
       : process.platform !== 'linux' ? 'requires local Linux'
         : !auditAvailable ? 'APM CLI unavailable or not discovered' : undefined;
   const installActions = packInstallNodes(root, previewUnavailable);
@@ -380,7 +383,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     { label: 'Own skills', description: ownSkills === undefined ? 'unavailable' : String(ownSkills), tooltip: 'Repository-authored skill directories; not an audit or trust claim.', icon: 'extensions', command: inspect },
     ...inventory.packs.map((pack): Node => ({ label: printable(pack.name, 80, false), description: `${pack.state} · ${pack.commit?.slice(0, 12) ?? 'no locked commit'}`, tooltip: `Declared: ${printable(pack.reference, 300, false)}. Lock association only; audit unknown.`, icon: pack.state === 'mismatch' || pack.state === 'unsupported' ? 'warning' : 'package', command: inspect })),
     { label: 'Targets', description: inventory.targets.map((target) => printable(target, 40)).join(', ') || 'none', icon: 'symbol-array', command: openFile(root, 'apm.yml', 'Open apm.yml') },
-    { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
+    { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux or WSL', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
     ...installActions,
     { label: 'Audit', description: auditAvailable ? 'unknown · run explicitly' : 'unavailable · APM CLI not discovered', tooltip: `${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
     ...inventory.diagnostics.map((message): Node => ({ label: 'APM metadata needs attention', tooltip: printable(message, 500, false), icon: 'warning', command: inspect })),
@@ -1031,18 +1034,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.previewPacks', async () => {
     const r = root(); if (!r) return;
-    if (!vscode.workspace.isTrusted || vscode.env.remoteName || process.platform !== 'linux') { await vscode.window.showWarningMessage(`Pack preview requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (!vscode.workspace.isTrusted || !packHostSupported() || process.platform !== 'linux') { await vscode.window.showWarningMessage(`Pack preview requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
     const selected = await vscode.window.showQuickPick([
       { label: 'TypeScript distinguished engineer', pack: 'typescript-distinguished-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)} · Codex projections` },
       { label: 'GitHub expert engineer', pack: 'github-expert-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['github-expert-engineer-pack'].slice(0, 12)} · Codex projections` },
     ], { canPickMany: true, title: 'Preview public pack downloads; repository files stay unchanged', ignoreFocusOut: true });
-    if (!selected?.length || !sameRepository(root(), r) || !vscode.workspace.isTrusted || vscode.env.remoteName) return;
+    if (!selected?.length || !sameRepository(root(), r) || !vscode.workspace.isTrusted || !packHostSupported()) return;
     await runCli(context, r, ['apm-preview', '--repo', r, '--packs', selected.map((item) => item.pack).join(',')], 'Architect Code Conductor Pack Projection Preview');
   }));
-  const packInstallHost = (): string | undefined => !vscode.workspace.isTrusted || vscode.env.remoteName || process.platform !== 'linux' ? undefined : root();
+  const packInstallHost = (): string | undefined => !vscode.workspace.isTrusted || !packHostSupported() || process.platform !== 'linux' ? undefined : root();
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.planPackInstall', async () => {
     const r = packInstallHost();
-    if (!r) { await vscode.window.showWarningMessage(`Planning a pack install requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (!r) { await vscode.window.showWarningMessage(`Planning a pack install requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
     const options = packPlanChoices(r);
     if ('refusal' in options) { await vscode.window.showWarningMessage(`Cannot plan a pack change for this repository: ${printable(options.refusal, 300, false)} No repository files were changed.`); return; }
     const picked = await vscode.window.showQuickPick(options.choices, { title: 'Plan adding, updating or removing one reviewed pack; repository files stay unchanged', ignoreFocusOut: true });
@@ -1052,7 +1055,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.applyPackInstall', async () => {
     const r = packInstallHost();
-    if (!r) { await vscode.window.showWarningMessage(`Applying a pack install requires a trusted local Linux workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (!r) { await vscode.window.showWarningMessage(`Applying a pack install requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
     const plans = savedPlans(r);
     if (!plans.length) { await vscode.window.showInformationMessage('No saved plan for this repository. Run Plan pack install first.'); return; }
     const picked = await vscode.window.showQuickPick(plans.map((plan) => ({
