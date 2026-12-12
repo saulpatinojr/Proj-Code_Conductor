@@ -98,6 +98,8 @@ function installPlan(repository: string, pack: 'github-expert-engineer-pack' | '
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
+const apmFound = (state: Map<string, unknown>) => state.set('codeConductor.startupDiscovery', { version: 3, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {} });
+const labels = (nodes: any[]): string[] => nodes.flatMap((node: any) => [node.label, ...labels(node.children ?? [])]);
 describe('extension task, evidence and knowledge events', () => {
   it('explains why orchestrator setup cannot start without a selected trusted repository', async () => {
     await setup(false);
@@ -276,21 +278,52 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
   });
-  it('refuses pack install planning and applying in Restricted Mode and on remote hosts', async () => {
-    await setup(false); host.trusted = false;
+  it('refuses pack install planning and applying in Restricted Mode and on remote hosts other than WSL', async () => {
+    const { run, state } = await setup(false); host.trusted = false; apmFound(state);
+    savePlan(installPlan(run.task.repository, 'github-expert-engineer-pack', '4'.repeat(64)));
     await host.commands.get('codeConductor.planPackInstall')!();
     await host.commands.get('codeConductor.applyPackInstall')!();
-    host.trusted = true; host.remoteName = 'ssh-remote';
-    await host.commands.get('codeConductor.planPackInstall')!();
-    await host.commands.get('codeConductor.applyPackInstall')!();
+    host.trusted = true;
+    for (const remote of ['ssh-remote', 'dev-container', 'attached-container', 'codespaces', 'tunnel']) {
+      host.remoteName = remote;
+      await host.commands.get('codeConductor.planPackInstall')!();
+      await host.commands.get('codeConductor.applyPackInstall')!();
+      await host.commands.get('codeConductor.refreshRuns')!();
+      const shown = labels(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node));
+      expect(shown).toContain('Pack install unavailable');
+      expect(shown).not.toContain('Plan pack install');
+    }
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
   });
-  it('blocks pack preview in Restricted Mode and on remote hosts', async () => {
+  it('blocks pack preview in Restricted Mode and on remote hosts other than WSL', async () => {
     await setup(false); host.trusted = false;
     await host.commands.get('codeConductor.previewPacks')!();
-    host.trusted = true; host.remoteName = 'ssh-remote';
-    await host.commands.get('codeConductor.previewPacks')!(); expect(host.tasks).toHaveLength(0);
+    host.trusted = true;
+    for (const remote of ['ssh-remote', 'dev-container', 'attached-container', 'codespaces', 'tunnel']) {
+      host.remoteName = remote; host.picks = [(items: any[]) => [items[0]]];
+      await host.commands.get('codeConductor.previewPacks')!();
+    }
+    expect(host.tasks).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'linux')('offers pack preview, planning and applying in a trusted WSL workspace', async () => {
+    const { run, state } = await setup(false); host.remoteName = 'wsl'; apmFound(state);
+    const repository = run.task.repository;
+    savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', '5'.repeat(64)));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const shown = labels(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node));
+    expect(shown).toEqual(expect.arrayContaining(['Plan pack install', 'Apply a saved plan']));
+    host.picks = [(items: any[]) => [items[0]]];
+    await host.commands.get('codeConductor.previewPacks')!();
+    host.picks = ['first'];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(host.tasks).toHaveLength(2);
+    expect(cliArgs(host.tasks[1]).slice(0, 2)).toEqual(['apm-install', '--plan']);
+    const vscode = await import('vscode');
+    host.picks = ['first']; vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Continue in terminal' as any);
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(host.tasks).toHaveLength(3);
+    expect(cliArgs(host.tasks[2]).slice(0, 3)).toEqual(['apm-install', '--apply', '5'.repeat(64)]);
   });
 
   it.skipIf(process.platform !== 'linux')('connects without scanning, falls back to the editor, and disconnects without deleting notes', async () => {

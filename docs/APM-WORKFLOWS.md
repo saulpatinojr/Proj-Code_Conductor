@@ -16,7 +16,7 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   the terminal. This command installs nothing and grants no runtime authority.
 - **Preview Pack Projections:** select one or both reviewed public TypeScript/
   GitHub engineer packs and compare staged Codex projections. Requires trusted
-  local Linux, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
+  local Linux or a WSL workspace, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
   selected repository remains unchanged. Available without existing APM metadata
   through the command palette.
 - **Plan Pack Install:** choose one change to one reviewed pack. The picker offers
@@ -29,6 +29,12 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   explained instead, and nothing starts.
   Offered under **Packs** in every trusted local Linux workspace, including one with
   no APM files yet. The repository is unchanged.
+
+Preview, Plan and Apply also run when VS Code on Windows opens the repository in
+WSL (**WSL: Connect to WSL**): the extension, APM, bubblewrap and the approval
+terminal all run inside the WSL distribution, so install APM 0.40.0 and bubblewrap
+there. Every other remote (SSH, Dev Containers, Codespaces, tunnels) and VS Code on
+Windows or macOS without WSL are refused, and the tree says why.
 - **Apply a Saved Plan:** choose one of this repository's saved plans; its review
   opens, a blocked plan stops there, and an applicable one asks you to continue in a
   terminal. That task runs `ccon apm-install --apply <digest>` with the plan's action, which recomputes the
