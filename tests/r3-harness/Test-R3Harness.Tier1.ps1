@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 
 $Source = $PSScriptRoot
 . (Join-Path $Source 'R3CanaryPreflight.ps1')
+. (Join-Path $Source 'R3RunOwner.ps1')
 $Schema = [IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json')) | ConvertFrom-Json
 $script:Failures = New-Object System.Collections.Generic.List[string]
 $script:Passed = 0
@@ -1223,6 +1224,103 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     $result = [IO.File]::ReadAllText((Join-Path $out 'result.json')) | ConvertFrom-Json
     Assert ($result.hashVerified -eq $false -and $result.observedSha256 -eq $hash -and -not $result.workloadRan -and $null -eq $result.probes) 'nothing probed or run'
     Assert (-not (Test-Path (Join-Path $out 'output.bin'))) 'no output written'
+  }
+
+  # ---- Start-R3Run.ps1 owner flow (mocked build, prompts, clone and ccon; real Git) ----
+
+  function New-R3OwnerFixture([hashtable]$Overrides = @{}) {
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('r3o-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    $script:Temps.Add($base)
+    $f = @{ repo = (Join-Path $base 'repo'); state = (Join-Path $base 'state'); scratch = (Join-Path $base 'scratch')
+      calls = New-Object System.Collections.Generic.List[string]; cconArgs = New-Object System.Collections.Generic.List[object]
+      hello = ('a' * 64); profile = ('b' * 64); typedProfile = ('b' * 64); review = ('c' * 64); qualified = $true; runStatus = 'completed'; runExit = 0; output = New-Object System.Collections.Generic.List[string] }
+    foreach ($key in $Overrides.Keys) { $f[$key] = $Overrides[$key] }
+    $null = New-Item -ItemType Directory -Path $f.repo, $f.state, $f.scratch
+    [IO.File]::WriteAllText((Join-Path $f.repo 'readme.txt'), 'fixture')
+    & git -C $f.repo init --quiet --initial-branch=main
+    & git -C $f.repo add --all
+    & git -C $f.repo -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
+    $f.head = [string](& git -C $f.repo rev-parse HEAD)
+    & git -C $f.repo update-ref refs/remotes/origin/main $f.head
+    $f.ops = @{
+      ReviewedCommit = { param($root) $f.calls.Add('reviewed'); Get-R3ReviewedCommit $root }.GetNewClosure()
+      SandboxReady = { $f.calls.Add('sandbox') }.GetNewClosure()
+      ReadHelloPin = { $f.calls.Add('hello'); $f.hello }.GetNewClosure()
+      Build = { param($root) $f.calls.Add('build') }.GetNewClosure()
+      ReadProfilePin = { param($observed) $f.calls.Add('profile'); $f.typedProfile }.GetNewClosure()
+      Clone = { param($root, $destination) $f.calls.Add('clone'); Copy-Item -LiteralPath $root -Destination $destination -Recurse }.GetNewClosure()
+      Ccon = {
+        param([string[]]$arguments)
+        $f.cconArgs.Add($arguments)
+        if ($arguments[1] -ceq '--qualify') {
+          $f.calls.Add('qualify')
+          return @{ exitCode = $(if ($f.qualified) { 0 } else { 1 }); stdout = (@{ qualified = $f.qualified; runnerProfile = @{ sha256 = $f.profile }; problems = @($(if ($f.qualified) { } else { 'networking is not disabled' })) } | ConvertTo-Json -Depth 5) }
+        }
+        if ($arguments[0] -ceq 'prepare-assignment') {
+          $f.calls.Add('prepare')
+          $f.assignment = [IO.File]::ReadAllText($arguments[1]) | ConvertFrom-Json
+          $f.cloneFiles = @(& git -C $f.assignment.source.repository ls-tree -r --name-only $f.assignment.source.commit)
+          $f.cloneParent = [string](& git -C $f.assignment.source.repository rev-parse "$($f.assignment.source.commit)^")
+          return @{ exitCode = 0; stdout = (@{ sha256 = $f.review; assignment = @{ source = $f.assignment.source } } | ConvertTo-Json -Depth 5) }
+        }
+        $f.calls.Add('run')
+        @{ exitCode = $f.runExit; stdout = (@{ status = $f.runStatus; reviewSha256 = $f.review; operation = 'synthetic-canary'; blocker = 'fixture blocker' } | ConvertTo-Json) }
+      }.GetNewClosure()
+      Write = { param($text) $f.output.Add([string]$text) }.GetNewClosure()
+    }
+    return $f
+  }
+
+  function Invoke-R3OwnerFixture([hashtable]$f) { Invoke-R3OwnerRun -RepoRoot $f.repo -StateRoot $f.state -Ops $f.ops -ScratchParent $f.scratch }
+
+  Test-Case 'r3-run owner flow builds, qualifies, commits a canary-only snapshot in a temp clone and runs the fixed operation' {
+    $f = New-R3OwnerFixture
+    $result = Invoke-R3OwnerFixture $f
+    Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,build,reviewed,qualify,profile,clone,prepare,run') ("ordered steps: " + ($f.calls -join ','))
+    Assert ($f.cloneFiles.Count -eq 1 -and $f.cloneFiles[0] -ceq 'canary.json' -and $f.cloneParent -ceq $f.head) 'the snapshot is canary.json alone on top of the reviewed commit'
+    Assert ($f.assignment.source.base -ceq $f.head -and $f.assignment.risk -ceq 'R3' -and $f.assignment.source.repository -like "$($f.scratch)*") 'the assignment names the temporary clone and reviewed base'
+    $run = $f.cconArgs[$f.cconArgs.Count - 1]
+    $expected = @('r3-run', $run[1], '--verify', $f.review, '--operation', 'synthetic-canary', '--timeout', '300', '--max-output', '65536', '--runner-profile', $f.profile, '--owner-hello-sha256', $f.hello)
+    Assert (($run -join '|') -ceq ($expected -join '|')) ("exact r3-run arguments: " + ($run -join ' '))
+    Assert ((@($f.cconArgs | ForEach-Object { $_ -join ' ' }) -join ' ') -notmatch '--yes|--approve|--approval-id|--signature') 'no approval or Hello answer is ever passed'
+    Assert ([string](& git -C $f.repo rev-parse HEAD) -ceq $f.head -and -not @(& git -C $f.repo status --porcelain).Count) "the owner's checkout gained no commit or file"
+    Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'the temporary clone and assignment were removed'
+    $record = [IO.File]::ReadAllText($result.evidencePath) | ConvertFrom-Json
+    Assert ($result.status -ceq 'completed' -and $record.label -ceq 'SYNTHETIC' -and $record.outcome.status -ceq 'completed' -and $record.reviewSha256 -ceq $f.review -and $record.sourceCommit -ceq $f.assignment.source.commit) 'evidence records the bound result'
+    Assert ($f.output.Count -eq 4 -and $f.output[0].Contains($f.profile) -and $f.output[2] -ceq "Evidence file (private): $($result.evidencePath)" -and $f.output[3].StartsWith('Result: completed')) ("printed: " + ($f.output -join ' / '))
+  }
+
+  Test-Case 'r3-run owner flow refuses a dirty or stale checkout before building or prompting' {
+    $f = New-R3OwnerFixture
+    [IO.File]::WriteAllText((Join-Path $f.repo 'untracked.txt'), 'dirty')
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*clean checkout*'
+    Assert (($f.calls -join ',') -ceq 'reviewed') 'nothing ran after the refusal'
+    $f = New-R3OwnerFixture
+    [IO.File]::WriteAllText((Join-Path $f.repo 'readme.txt'), 'changed')
+    & git -C $f.repo -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --quiet -am ahead
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*must match the fetched origin/main*'
+    Assert (($f.calls -join ',') -ceq 'reviewed' -and -not $f.cconArgs.Count) 'a checkout ahead of origin/main runs nothing'
+  }
+
+  Test-Case 'r3-run owner flow fails closed on a bad fingerprint, an unqualified host or a different recorded profile' {
+    $f = New-R3OwnerFixture @{ hello = 'not-a-digest' }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*Hello enrollment fingerprint must be*'
+    Assert (-not $f.calls.Contains('build')) 'nothing is built for a malformed fingerprint'
+    $f = New-R3OwnerFixture @{ qualified = $false }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*not qualified*networking is not disabled*'
+    Assert (-not $f.calls.Contains('profile') -and -not $f.calls.Contains('clone')) 'an unqualified host asks for nothing and stages nothing'
+    $f = New-R3OwnerFixture @{ typedProfile = ('d' * 64) }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*differs from the observed one*'
+    Assert (-not $f.calls.Contains('clone') -and -not $f.calls.Contains('run')) 'an unknown profile is never approved or run'
+  }
+
+  Test-Case 'r3-run owner flow records a refused or ambiguous launch as VOID and cleans up' {
+    $f = New-R3OwnerFixture @{ runStatus = 'ambiguous'; runExit = 1 }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } "VOID: r3-run ended 'ambiguous'*"
+    $evidence = @(Get-ChildItem -LiteralPath (Join-Path $f.state 'r3-run') -Filter '*.json')
+    Assert ($evidence.Count -eq 1 -and ([IO.File]::ReadAllText($evidence[0].FullName) | ConvertFrom-Json).outcome.status -ceq 'ambiguous') 'the ambiguous outcome is preserved as evidence'
+    Assert ($f.output[$f.output.Count - 1] -ceq 'Result: ambiguous. fixture blocker') ("printed: " + ($f.output -join ' / '))
+    Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'the temporary clone was removed after a failed run'
   }
 } finally {
   foreach ($temp in $script:Temps) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
