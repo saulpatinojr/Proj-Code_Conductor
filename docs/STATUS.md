@@ -302,17 +302,19 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   change was performed during these implementation slices.
 - PR creation and merge are owner-authorized after required checks; runtime
   provider/disclosure/commit/deployment approvals remain action-specific.
-- R3 execution remains blocked. A fail-closed protected launch boundary
-  (exact staged committed bytes, one-use grant bound to the full launch binding,
-  recheck before and after atomic consumption) exists but is not wired to
-  `ccon run`. A Windows Sandbox `IsolatedBackend` that reuses the pinned harness
-  template, guest runner, probes and kill rule now exists. Each launch also
-  needs a fresh owner Windows Hello signature over that exact launch, which
-  the backend verifies against the owner's fingerprinted enrolled key. The
-  backend is not wired to `executeTask` or any command, has not launched a
-  real guest, and is tested with a mocked host, guest and Hello key plus a
-  Windows-only read-only qualification check
-  ([details](HANDOFFS.md#windows-sandbox-backend-exists-not-wired)).
+- R3 is available only as one protected route, `ccon r3-run`: a reviewed R3
+  assignment's fixed offline `synthetic-canary` operation runs on its exact
+  committed snapshot in a disposable, network-disabled Windows Sandbox guest
+  with only a per-run read-only input folder and writable output folder. It
+  needs the owner's recorded runner profile and Hello key fingerprint, an
+  interactive owner approval of a one-use grant bound to the full launch, and a
+  fresh owner Windows Hello signature over that exact launch; agents verify but
+  never approve. Providers, gate commands, build/test workloads, credentials,
+  networking and cloud targets are not available inside it, and `ccon run`
+  still blocks every R3 provider assignment. Tests use a mocked host, guest and
+  Hello key; no real guest has been launched through this route yet, so it is
+  unverified on a host until the owner-run canary
+  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). R4 stays blocked.
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is

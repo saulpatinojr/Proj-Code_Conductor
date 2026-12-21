@@ -27,7 +27,8 @@ import { PROTECTED_OPERATIONS, type BackendQualification, type GuestLaunchOutcom
  * binding, verified here against the enrolled Hello public key whose independently recorded
  * fingerprint is part of the runner profile. The backend can only verify; it cannot sign.
  *
- * Nothing here is wired to `executeTask` or `ccon run`, and R3 and R4 stay blocked.
+ * It is reached only through the reviewed-assignment R3 path (`runProtectedR3Assignment`,
+ * `ccon r3-run`); `executeTask` and `ccon run` never start it, and R4 stays blocked.
  */
 
 export const WINDOWS_SANDBOX_BACKEND_ID = 'windows-sandbox-dsbx';
