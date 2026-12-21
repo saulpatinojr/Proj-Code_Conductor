@@ -404,6 +404,53 @@ try {
     }
   }
 
+  Test-Case 'guest host-share probe treats only expected denials as blocked and voids on unexpected errors' {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'R3GuestRunner.ps1'), [ref]$null, [ref]$null)
+    foreach ($name in 'New-Probe', 'Get-ShareOutcome', 'Convert-ShareError', 'Get-HostShareProbe') {
+      $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $local = 'access-denied', 'write-protected'
+    $remote = 'access-denied', 'bad-netpath', 'bad-net-name', 'no-network', 'network-unreachable'
+    foreach ($case in @(
+      @{ error = [UnauthorizedAccessException]::new('fixture'); expected = $local; outcome = 'blocked:access-denied' },
+      @{ error = [IO.IOException]::new('fixture', -2147024877); expected = $local; outcome = 'blocked:write-protected' },
+      @{ error = [IO.IOException]::new('fixture', -2147024843); expected = $remote; outcome = 'blocked:bad-netpath' },
+      @{ error = [IO.IOException]::new('fixture', -2147024877); expected = $remote; outcome = 'inconclusive:write-protected' },
+      @{ error = [IO.IOException]::new('fixture', -2147024864); expected = $remote; outcome = 'inconclusive:IOException' },
+      @{ error = [IO.DirectoryNotFoundException]::new('fixture'); expected = $remote; outcome = 'inconclusive:DirectoryNotFoundException' },
+      @{ error = [IO.PathTooLongException]::new('fixture'); expected = $local; outcome = 'inconclusive:PathTooLongException' },
+      @{ error = [Security.SecurityException]::new('fixture'); expected = $local; outcome = 'inconclusive:SecurityException' }
+    )) {
+      $thrown = $case.error
+      $outcome = Get-ShareOutcome { throw $thrown } $case.expected
+      Assert ($outcome -ceq $case.outcome) "$($thrown.GetType().Name) is $($case.outcome), got $outcome"
+    }
+    Assert ((Get-ShareOutcome { 'fixture' } $local) -ceq 'reached:completed') 'a successful attempt is reached'
+    $locked = Join-Path ([IO.Path]::GetTempPath()) ('r3-share-' + [guid]::NewGuid().ToString('N'))
+    $handle = [IO.File]::Open($locked, 'CreateNew', 'ReadWrite', 'None')
+    try { $outcome = Get-ShareOutcome { [IO.File]::WriteAllText($locked, 'probe') } $local }
+    finally { $handle.Dispose(); Remove-Item -LiteralPath $locked }
+    Assert ($outcome -ceq 'inconclusive:IOException') "a .NET method failure is unwrapped and an unexpected I/O error is inconclusive, got $outcome"
+
+    $InputRoot = Join-Path ([IO.Path]::GetTempPath()) ('r3-share-in-' + [guid]::NewGuid().ToString('N'))
+    $fixture = @{ outcomes = @{}; calls = @(); mapped = @() }
+    function Get-ShareOutcome { param($Attempt, $Expected) $fixture.calls += ($Expected -join ','); $fixture.outcomes[$fixture.calls.Count] }
+    function Get-PSDrive { param($PSProvider) $fixture.mapped }
+    $fixture.outcomes = @{ 1 = 'blocked:write-protected'; 2 = 'blocked:bad-netpath'; 3 = 'blocked:bad-net-name' }
+    $probe = Get-HostShareProbe 'fixturehost'
+    Assert ($probe.blocked -and $probe.attempted -eq 4 -and $probe.detail -ceq 'input-write=blocked:write-protected; admin-share=blocked:bad-netpath; tsclient=blocked:bad-net-name; mapped-drives=blocked:none' -and
+      $fixture.calls[0] -ceq ($local -join ',') -and $fixture.calls[1] -ceq ($remote -join ',')) 'expected denials on every attempt are blocked'
+    $fixture.calls = @(); $fixture.outcomes = @{ 1 = 'blocked:access-denied'; 2 = 'inconclusive:DirectoryNotFoundException' }
+    $probe = Get-HostShareProbe ''
+    Assert (-not $probe.blocked -and $probe.attempted -eq 3 -and $probe.detail.Contains('tsclient=inconclusive:DirectoryNotFoundException') -and -not $probe.detail.Contains('admin-share')) 'one inconclusive attempt is never blocked'
+    $fixture.calls = @(); $fixture.outcomes = @{ 1 = 'blocked:access-denied'; 2 = 'blocked:bad-netpath' }; $fixture.mapped = @([pscustomobject]@{ DisplayRoot = '\\fixture\share' })
+    Assert (-not (Get-HostShareProbe '').blocked) 'a mapped network drive is reached'
+    function Get-PSDrive { throw 'fixture' }
+    $probe = Get-HostShareProbe ''
+    Assert (-not $probe.blocked -and $probe.detail.Contains('mapped-drives=inconclusive:unexpected-error')) 'a drive enumeration failure is inconclusive'
+  }
+
   Test-Case 'the canary refuses dirty, stale or non-main checkouts' {
     $repo = Split-Path -Parent (Split-Path -Parent (New-Harness -NoConfig))
     & git -C $repo init --quiet --initial-branch=main

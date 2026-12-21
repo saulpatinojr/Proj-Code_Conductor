@@ -103,9 +103,10 @@ blocked.
 ## Protected launch boundary (fail closed)
 
 `launchProtectedRun` in `packages/runtime/src/protected-launch.ts` is the only
-place a protected R3 launch could start. It is not connected to `executeTask`,
-`ccon run` or any CLI command; the runtime still blocks every R3 assignment
-before any provider, gate, worktree or approval request, and R4 stays blocked.
+place a protected R3 launch can start. Its only caller is the R3 protected path
+below (`ccon r3-run`); `executeTask` and `ccon run` still block every R3
+provider assignment before any provider, gate, worktree or approval request,
+and R4 stays blocked.
 
 - **Exact staged bytes.** `stageCommittedSnapshot` writes the raw committed blob
   bytes of the reviewed source tree (read with `git cat-file`, never a checkout,
@@ -146,6 +147,139 @@ before any provider, gate, worktree or approval request, and R4 stays blocked.
 - **Untrusted results.** Guest output is bounded, redacted and labelled
   untrusted in a redacted audit record.
 
+### Windows Sandbox backend
+
+`windowsSandboxBackend` in `packages/runtime/src/windows-sandbox-backend.ts` is
+the first real `IsolatedBackend`. It is reached only through the R3 protected
+path below, not through `executeTask` or `ccon run`, adds no operation beyond
+`synthetic-canary`, and R4 stays blocked. No real launch has been run through
+it; its tests use a mocked host and guest, plus one Windows-only read-only
+qualification test that never starts a sandbox and is skipped elsewhere.
+
+It reuses the reviewed harness mechanics unchanged: the pinned
+`r3-sandbox.wsb.template` and `R3GuestRunner.ps1` (pins read from
+`r3-harness.config.json`), the guest's hash check, live no-peer probes and
+kill rule, a host-side timeout and output cap, and disposal of every
+`WindowsSandbox` process.
+
+- **Qualification (observed host evidence only).** `qualify()` never starts a
+  guest. It requires a Windows host, reads and hashes `WindowsSandbox.exe`,
+  re-hashes the template and runner against their pins, renders the template
+  and checks it element by element (networking off; only the per-run
+  read-only input and writable output folders; clipboard, printer, audio,
+  video and vGPU off; protected client on; no unknown or repeated setting; the
+  pinned logon command), refuses when another sandbox is running, and observes
+  the launcher's Windows SID. It also reads the owner's enrolled Windows Hello
+  public key (`r3-hello-public-key.blob` in the Code Conductor home, as
+  enrolled by `Enroll-R3WindowsHello.ps1`) and requires its SHA-256 to equal
+  the fingerprint the caller passes as `ownerHelloPublicKeySha256` (the value
+  the owner recorded for the canary). Any missing observation, missing
+  enrollment or fingerprint mismatch reports `unavailable`.
+  The record is deterministic: `identitySha256` is the SID digest,
+  `imageSha256` covers the Windows Sandbox executable, OS release and
+  architecture, and `toolchainSha256` covers the two pins, the logon command
+  and the owner Hello key fingerprint. Its digest is the effective runner
+  profile, which the independent trust authority must still vouch for at
+  issue and consumption, so vouching for the profile also vouches for the
+  owner key.
+- **Launch.** Only after `launchProtectedRun` has consumed the one-use grant
+  and rechecked everything, the backend refuses anything but the fixed
+  `synthetic-canary` arguments or a snapshot without `canary.json`, re-checks
+  the host and pins, and then requires owner presence (below) before it writes
+  anything. It then writes the sealed bytes as a deterministic stored ZIP, the
+  pinned runner and a live no-peer `r3-run.json` into a new private run
+  folder, re-hashes them, renders and checks the configuration again, and
+  starts exactly one sandbox. Its own guest budget is the runtime limit minus
+  the disposal timeout and a five-second margin (a smaller limit is refused),
+  so a timed-out guest is stopped and its disposal confirmed before
+  `launchProtectedRun`'s own timer fires. It stops the guest at the output
+  cap, that budget, cancellation or five seconds after the guest writes its
+  result, terminates only process ids currently named `WindowsSandbox`, and
+  confirms disposal only when no such process remains.
+- **Attribution.** The backend reports the approved snapshot digest as
+  imported only when the guest's archive hash matches the staged archive, the
+  result belongs to this launch, every probe is blocked, every no-peer socket
+  code is `NetworkUnreachable` or `HostUnreachable` with no proxy, the workload
+  ran and disposal is confirmed. Otherwise it reports no import, so
+  `launchProtectedRun` returns `ambiguous` and the spent grant is never
+  reused. Unconfirmed disposal leaves the output unread.
+- **Owner presence (Windows Hello).** Before staging or starting anything,
+  every launch needs a fresh Windows Hello signature from the owner. The
+  backend computes a binding over the launch id, approved snapshot digest,
+  staged archive digest, operation, runtime and output limits, template and
+  runner pins and the owner key fingerprint; builds the harness challenge
+  `r3-windows-hello-approval-v1|nonce|binding|expiry` with a new random nonce
+  and an expiry of at most 120 seconds (taken from the runtime limit); and
+  verifies the RSA PKCS#1 SHA-256 signature against the fingerprinted
+  enrolled key. The default signer shows the launch details on the terminal
+  and calls `Invoke-R3HelloSignature` from the harness's
+  `R3HelloApproval.psm1` in Windows PowerShell 5.1, which raises the Windows
+  Hello prompt. The signer is not trusted: a cancelled, failed, late,
+  replayed or wrongly bound signature, or one from another key, starts
+  nothing. The grant is already spent at that point, so `launchProtectedRun`
+  returns `ambiguous` and a retry needs a fresh grant.
+- **Approval.** The backend cannot approve; it can only verify a Hello
+  signature, and producing one needs the owner's Hello gesture (PIN or
+  biometric) on this host, which an agent cannot supply. Grant issuance stays
+  with `ProtectedApprovalGate`, its interactive approver and the caller's
+  trust authority, unchanged. Neither layer alone is enough: a grant from any
+  approver still cannot start a guest without the owner's Hello signature for
+  that exact launch, and a Hello signature cannot start one without a
+  matching unspent grant and a vouched runner profile.
+
+Limits: the guest's probe results are self-reported by the pinned runner; the
+output folder is a writable host share by design; disposal relies on process
+names that have not been observed on a host with Windows Sandbox enabled; the
+SID digest identifies the launching account, not a separate protected
+principal. The Hello signer path has not been run on a host: whether the
+Windows Hello prompt appears for a Windows PowerShell child of Node is
+unverified, and unlike the canary there is no typed confirmation after the
+prompt. Anyone who knows the owner's Windows Hello PIN can still answer the
+prompt, so the PIN must never be shared with an agent session. Same-user
+tampering remains out of scope.
+
+### R3 protected path (`ccon r3-run`)
+
+`runProtectedR3Assignment` in `packages/runtime/src/protected-r3.ts`, exposed as
+`ccon r3-run`, is the only way R3 work executes. It runs one fixed offline
+operation on a reviewed assignment's exact committed snapshot in Windows
+Sandbox; the orchestrator and every agent stay on the host, outside the guest.
+Windows Sandbox is the only backend it can dispatch to.
+
+- **What it can run.** Only `synthetic-canary` (the pinned guest runner's
+  inert workload, which needs a committed `canary.json`). Any other operation,
+  including gate commands, builds, tests, cloud or R4 actions, is refused
+  before qualification, approval or staging. Build and test workloads need a
+  separately reviewed guest workload and runner pin before they can be added.
+- **Owner setup (read-only).** `ccon r3-run --qualify --owner-hello-sha256
+  <sha256>` observes the host and prints the qualification and runner profile
+  digest without starting a guest or asking for approval. The owner records
+  that `runnerProfile.sha256` and their enrolled Hello key fingerprint
+  independently; those recorded values are the trust authority.
+- **Run.** `ccon r3-run <assignment.json> --verify <review-sha256> --operation
+  synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>
+  --owner-hello-sha256 <sha256>`, in order: refuse an unknown operation or
+  invalid limits; re-verify the assignment against its review digest
+  (`prepare-assignment`); qualify Windows Sandbox and refuse anything but
+  observed evidence whose profile equals the recorded one (a
+  network-enabled template, an extra mapped folder or a changed pin fails
+  here); stage the exact committed bytes; ask the owner in this terminal to
+  approve a one-use grant whose prompt shows the launch binding, snapshot,
+  operation, limits and runner profile (a non-interactive terminal cannot
+  approve); then `launchProtectedRun` rechecks and consumes the grant, and the
+  backend requires a fresh owner Windows Hello signature over that exact
+  launch before it stages or starts the guest. Exit code 0 only for an
+  attributed, completed launch.
+- **Fail closed.** A changed assignment, policy or tree before consumption
+  blocks without spending the grant. A cancelled, failed, late or foreign Hello
+  signature, a timeout, a host error, a probe that was not blocked, a hash
+  mismatch or unconfirmed disposal spends the grant and ends `ambiguous`; a
+  retry needs a new approval and a new Hello signature. The staged snapshot,
+  ledger and per-run folders are removed and the removal is reported.
+- **Evidence.** The tests (`tests/runtime/protected-r3.test.ts`) use a mocked
+  host, guest and Hello key. No real guest has run through this route; it is
+  unverified on a host until the owner runs it.
+
 ### Backend evaluation (2026-12-19)
 
 Only one backend type is acceptable: a disposable, offline VM per launch with
@@ -162,9 +296,9 @@ backend:
 | Docker Desktop | engine not running; containers share one VM and kernel | not qualifying |
 | QEMU, VirtualBox, VMware | executables not found | not available |
 
-No backend was installed and no host setting was changed. Therefore no
-backend adapter is shipped, `unavailableIsolatedBackend` is the only built-in
-backend, and R3 execution remains blocked. The launch tests use labelled mocked
+No backend was installed and no host setting was changed. At that evaluation no
+backend adapter was shipped and `unavailableIsolatedBackend` was the only built-in
+backend; the Windows Sandbox backend above was added later and is now reachable only through `ccon r3-run`. The launch tests use labelled mocked
 backends: they prove binding, recheck, one-use consumption and fail-closed
 ordering, not isolation. Enabling R3 execution still requires a real backend
 whose controls are observed on a host, inert synthetic canary runs against it,

@@ -25,6 +25,7 @@ reference, not an operator procedure.
 | `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
 | `r3-harness.config.json` | Backend, pins, workload bounds and paths. The tracked `realMode.allowedHosts` stays empty and does not authorize any host. |
 | `Test-R3Harness.Tier1.ps1` | Tier 1 tests (`-DryRun` and refusals). No Pester needed; runs on Windows PowerShell 5.1 and PowerShell 7. |
+| `SECURITY-REVIEW.md` | Findings and dispositions from the independent review of the first owner canary attempt. |
 | `.gitignore` | Keeps `state/` (snapshots, approvals, staging, evidence) out of Git. |
 
 The workflow is [`.github/workflows/r3-harness-tier1.yml`](../../.github/workflows/r3-harness-tier1.yml).
@@ -175,7 +176,7 @@ A real run:
 4. Launches `WindowsSandbox.exe` with the rendered file. Inside the guest, the runner:
    - re-hashes the snapshot against the approved digest;
    - probes the network (IPv4/IPv6 TCP and UDP DNS against documentation addresses by default, or owner-authorized TCP peers and a public resolver when peers are configured; also checks proxy variable presence);
-   - probes host shares (writing to the read-only input folder, the host admin share, `\\tsclient`, mapped drives);
+   - probes host shares (writing to the read-only input folder, the host admin share, `\\tsclient`, mapped drives). Only expected denial codes count as blocked; any other error is recorded as `inconclusive:<type>` and voids the run;
    - probes credentials (Credential Manager entries, credential-like variable names, credential files; counts only, no values).
 
    Only when the hash matches and every probe is blocked does it run the canary. It writes `out\output.bin`, then `out\result.json`, and shuts down.

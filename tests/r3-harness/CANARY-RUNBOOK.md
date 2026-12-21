@@ -151,7 +151,12 @@ the one-time authorization. If cleanup is not confirmed, inspect and resolve it
 before doing further work.
 
 Keep the evidence JSON, unsigned manifest and rendered `.wsb` together for
-independent, private review. Never launch or publish the saved `.wsb`; it
+independent, private review. Before handing them over, copy the printed
+`Manifest SHA-256`, run ID and reviewed commit into a separately controlled
+review record outside the evidence folder and this repository. The reviewer
+compares the recomputed manifest digest with that record. This detects later
+replacement of the bundle alone; it is not a signature and does not
+authenticate who produced the files (see `EVIDENCE.md`). Never launch or publish the saved `.wsb`; it
 contains private mapped-folder paths. Host network polling is informational
 only and cannot see guest NAT traffic. No result enables R3/R4 execution.
 

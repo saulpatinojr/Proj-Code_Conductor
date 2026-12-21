@@ -32,7 +32,7 @@
     "brokerBundleSha256": "0c149fa3ea4a6bf93c9b0f97e49bc305a7a18de77a52a9796e4769ac23a10d2c",
     "windowsSandbox": {
       "templateSha256": "8b23be1476faca9adaad303ec340d7e746df748b6ba3e86a8b72997a9f47d85c",
-      "runnerSha256": "c44ff90c56b61ac7c6b2a686da9a933e8024769cee3236c60072033bf7b5ad61"
+      "runnerSha256": "7d02d480e471a093baa528b60bac831d02e517bacbc79ec0a5ced3624cfc093e"
     },
     "baseImagePath": "",
     "baseImageSha256": "",
