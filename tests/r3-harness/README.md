@@ -16,6 +16,8 @@ reference, not an operator procedure.
 | File | Purpose |
 |---|---|
 | `Start-R3Canary.ps1` | Owner's one-command Windows PowerShell 5.1 entry point for the real synthetic canary. |
+| `Start-R3Run.ps1` | Owner's one-command Windows PowerShell 5.1 entry point for one synthetic launch through `ccon r3-run` (see `docs/HANDOFFS.md`). |
+| `R3RunOwner.ps1` | The owner flow behind `Start-R3Run.ps1`, with injectable side effects for Tier 1 tests. |
 | `R3CanaryPreflight.ps1` | Shared owner-host preflight and evidence verification helpers. |
 | `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
 | `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |

@@ -279,6 +279,32 @@ Windows Sandbox is the only backend it can dispatch to.
 - **Evidence.** The tests (`tests/runtime/protected-r3.test.ts`) use a mocked
   host, guest and Hello key. No real guest has run through this route; it is
   unverified on a host until the owner runs it.
+- **Owner one-command run.** From a clean local main that equals the fetched
+  origin/main, in an interactive Windows PowerShell 5.1 console:
+
+  ```powershell
+  & .\tests\r3-harness\Start-R3Run.ps1
+  ```
+
+  It refuses a dirty checkout, a checkout that is not origin/main, a missing
+  Windows Sandbox or one already running. It then asks for the Hello enrollment
+  fingerprint you recorded (masked `Read-Host`, checked against the
+  enrollment); runs `npm ci --ignore-scripts` and `npm run build`; runs
+  `ccon r3-run --qualify` and prints the runner profile digest for you to
+  record; and asks you to type the profile digest you recorded (a different
+  value refuses). In a temporary clone (never your checkout), it commits a
+  `canary.json`-only snapshot whose parent is the reviewed main commit and
+  writes the synthetic assignment beside it. It computes the review digest
+  with `ccon prepare-assignment` and runs `ccon r3-run --operation
+  synthetic-canary --timeout 300 --max-output 65536`. You answer the grant
+  prompt and Windows Hello yourself; the wrapper never answers either. It
+  prints only the private evidence path (under `tests/r3-harness/state/r3-run`)
+  and the result. Anything other than an attributed `completed` result is
+  VOID; a retry needs a new approval and Hello signature. The temporary clone is
+  removed. The snapshot holds only `canary.json`: a full-tree snapshot of main
+  fails intake's credential scan on a test fixture, and the guest needs nothing
+  else. Tier 1 (`Test-R3Harness.Tier1.ps1`) tests this flow with a mocked
+  build, prompts, clone and `ccon`.
 
 ### R4 protected path (`ccon r4-run`)
 

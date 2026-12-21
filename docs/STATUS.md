@@ -314,7 +314,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   still blocks every R3 provider assignment. Tests use a mocked host, guest and
   Hello key; no real guest has been launched through this route yet, so it is
   unverified on a host until the owner-run canary
-  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)).
+  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). The owner runs it
+  with one command from a clean local main equal to origin/main, in an
+  interactive Windows PowerShell 5.1 console:
+  `& .\tests\r3-harness\Start-R3Run.ps1`.
 - R4 is available only as one protected route, `ccon r4-run`: one pre-declared
   action (target, acting identity, operation and parameters, blast radius,
   recovery) is planned with no side effect, then executed only after the plan
