@@ -92,7 +92,7 @@ export function prepareExecutionAssignment(file: string): { assignment: Reviewed
     policySources,
     provenance: { manifest: manifestPath, sha256: digest(manifestBytes), role: 'historical evidence only; not execution authority' },
     source: { repository: root, base, baseTree, commit, tree, entries: sourceEntries, changedFiles: changed, gitControlSha256: digest(JSON.stringify([after.commonDir, [...after.sources].sort(([a], [b]) => a.localeCompare(b))])) },
-    execution: 'blocked: no verified local-only provider boundary or source-intake execution integration',
+    execution: 'provider execution blocked; only a fixed offline protected operation via ccon r3-run, after an owner grant and a fresh owner Windows Hello signature',
   };
   return { assignment, sha256: digest(JSON.stringify(assignment)) };
 }

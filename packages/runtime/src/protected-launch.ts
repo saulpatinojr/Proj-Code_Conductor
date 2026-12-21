@@ -12,8 +12,9 @@ import type { ProtectedApprovalGate, ProtectedRunApprovalContext, ProtectedRunne
  * effective runner profile, and rechecks all of them immediately before an isolated
  * backend may start. It does not establish isolation itself: a backend must present
  * observed qualification evidence that the independent runner-profile trust authority
- * vouches for. No built-in backend qualifies, and `executeTask` still blocks every R3
- * assignment; nothing here is reachable from `ccon run`.
+ * vouches for. Only `windowsSandboxBackend` (./windows-sandbox-backend.ts) can report
+ * observed evidence. `executeTask` still blocks every R3 provider assignment; the only caller
+ * is the reviewed-assignment R3 path (`runProtectedR3Assignment`, `ccon r3-run`).
  */
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -332,6 +333,11 @@ export function launchApprovalContext(binding: ProtectedLaunchBinding): Protecte
     reviewedAssignmentSha256: binding.reviewedAssignmentSha256,
     runnerProfile: { ...binding.runnerProfile },
     launchBindingSha256: launchBindingSha256(binding),
+    // Shown to the owner in the approval prompt; also bound by the launch binding digest.
+    launchParameters: {
+      operation: binding.operation.id, snapshotSha256: binding.snapshotSha256,
+      timeoutMs: String(binding.limits?.timeoutMs), maxOutputBytes: String(binding.limits?.maxOutputBytes),
+    },
   };
 }
 
