@@ -257,6 +257,16 @@ describe('Windows Sandbox backend qualification (mocked host observations)', () 
 });
 
 describe('owner Windows Hello key handling', () => {
+  it('reads host files from one opened handle: missing is undefined, a directory refuses', () => {
+    const files = nodeWindowsSandboxHost();
+    const dir = scratch('cc-wsb-read-');
+    writeFileSync(join(dir, 'a.bin'), 'abcdef');
+    expect(files.readFile(join(dir, 'missing.bin'), 16)).toBeUndefined();
+    expect(files.readFile(join(dir, 'a.bin'), 16)?.toString()).toBe('abcdef');
+    expect(files.readHead(join(dir, 'a.bin'), 3)?.toString()).toBe('abc');
+    expect(() => files.readFile(join(dir, 'a.bin'), 3)).toThrow(/bounded regular file/);
+    expect(() => files.readFile(dir, 16)).toThrow(/regular file/);
+  });
   it('uses the harness challenge format', () => {
     expect(helloChallenge('a'.repeat(64), 'b'.repeat(64), 1_800_000_000).toString('ascii')).toBe(`r3-windows-hello-approval-v1|${'a'.repeat(64)}|${'b'.repeat(64)}|1800000000`);
     expect(() => helloChallenge('A'.repeat(64), 'b'.repeat(64), 1)).toThrow(/Invalid Hello approval challenge/);
@@ -264,7 +274,9 @@ describe('owner Windows Hello key handling', () => {
 
   it('reads the enrolled RSAPUBLICBLOB and refuses short or malformed keys', () => {
     expect(rsaPublicKeyFromBcryptBlob(OWNER_BLOB).asymmetricKeyDetails?.modulusLength).toBe(2048);
-    expect(() => rsaPublicKeyFromBcryptBlob(bcryptBlob(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey))).toThrow(/at least 2048 bits/);
+    const short = Buffer.alloc(24 + 3 + 128);
+    short.writeUInt32LE(0x31415352, 0); short.writeUInt32LE(1024, 4); short.writeUInt32LE(3, 8); short.writeUInt32LE(128, 12);
+    expect(() => rsaPublicKeyFromBcryptBlob(short)).toThrow(/at least 2048 bits/);
     expect(() => rsaPublicKeyFromBcryptBlob(OWNER_BLOB.subarray(0, OWNER_BLOB.length - 1))).toThrow(/malformed/);
     expect(() => rsaPublicKeyFromBcryptBlob(Buffer.alloc(64))).toThrow(/not an RSA public key blob/);
   });

@@ -403,7 +403,7 @@ export function rsaPublicKeyFromBcryptBlob(blob: Buffer): KeyObject {
     throw new Error('The Hello enrollment RSA public key blob is malformed.');
   }
   if (bits < 2048) throw new Error('The Hello enrollment must contain an RSA public key of at least 2048 bits.');
-  const base64url = (bytes: Buffer): string => bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const base64url = (bytes: Buffer): string => bytes.toString('base64url');
   return createPublicKey({ key: { kty: 'RSA', e: base64url(blob.subarray(24, 24 + exponentBytes)), n: base64url(blob.subarray(24 + exponentBytes)) }, format: 'jwk' });
 }
 
@@ -458,16 +458,36 @@ export function windowsHelloOwnerPresence(options: { harnessRoot: string; env?: 
 
 // ---- Node host operations ------------------------------------------------------------------
 
+/**
+ * Opens a file for reading and proves, from that open handle, that it is a regular file that is
+ * not reached through a link: the path is opened first, then the handle's identity is compared
+ * with the path's own (non-following) identity. Returns undefined only when nothing exists.
+ */
+function openRegularFile(path: string): number | undefined {
+  let fd: number;
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new Error('Expected a regular file.');
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    const named = lstatSync(path, { bigint: true });
+    if (!opened.isFile() || named.isSymbolicLink() || !named.isFile() || opened.ino !== named.ino || opened.dev !== named.dev) throw new Error('Expected a regular file.');
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
 /** Real host operations. Listing processes, reading files and the SID are read-only. */
 export function nodeWindowsSandboxHost(): WindowsSandboxHostOps {
   return {
     platform: () => process.platform,
     sandboxExecutable: () => join(process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsSandbox.exe'),
     readFile(path, maxBytes) {
-      let stat;
-      try { stat = lstatSync(path); } catch { return undefined; }
-      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Expected a regular file.');
-      const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const fd = openRegularFile(path);
+      if (fd === undefined) return undefined;
       try {
         const opened = fstatSync(fd);
         if (!opened.isFile() || opened.size > maxBytes) throw new Error('File is not a bounded regular file.');
@@ -477,12 +497,9 @@ export function nodeWindowsSandboxHost(): WindowsSandboxHostOps {
       } finally { closeSync(fd); }
     },
     readHead(path, maxBytes) {
-      let stat;
-      try { stat = lstatSync(path); } catch { return undefined; }
-      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Expected a regular file.');
-      const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const fd = openRegularFile(path);
+      if (fd === undefined) return undefined;
       try {
-        if (!fstatSync(fd).isFile()) throw new Error('Expected a regular file.');
         const buffer = Buffer.alloc(maxBytes);
         let filled = 0;
         while (filled < maxBytes) {
@@ -718,8 +735,11 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       const record = { bindingSha256, helloPublicKeySha256, verified: false };
       report.ownerPresence = record;
       const started = host.now();
-      const expiresUnixSeconds = Math.floor((started + Math.min(HELLO_WINDOW_MS, deadline - started)) / 1000);
-      if (expiresUnixSeconds * 1000 <= started) return 'The runtime limit leaves no time for the owner Windows Hello approval.';
+      // The real window is enforced below by the timer and the lateness check; the challenge expiry is that window rounded up to whole seconds.
+      const windowMs = Math.min(HELLO_WINDOW_MS, deadline - started);
+      if (windowMs <= 0) return 'The runtime limit leaves no time for the owner Windows Hello approval.';
+      const closesAt = started + windowMs;
+      const expiresUnixSeconds = Math.ceil(closesAt / 1000);
       const challenge = helloChallenge(randomBytes(32).toString('hex'), bindingSha256, expiresUnixSeconds);
       const stop = new AbortController();
       const forward = (): void => stop.abort();
@@ -729,7 +749,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       try {
         signature = await Promise.race([
           presence.sign({ ...fields, bindingSha256, expiresUnixSeconds, challenge }, stop.signal),
-          new Promise<undefined>((done) => { timer = setTimeout(() => { stop.abort(); done(undefined); }, Math.max(0, expiresUnixSeconds * 1000 - started)); }),
+          new Promise<undefined>((done) => { timer = setTimeout(() => { stop.abort(); done(undefined); }, windowMs); }),
         ]);
       } catch { signature = undefined; } finally {
         if (timer) clearTimeout(timer);
@@ -738,7 +758,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       }
       if (request.signal.aborted) return 'The launch was cancelled during the owner Windows Hello approval.';
       if (!Buffer.isBuffer(signature) || !signature.length) return 'The owner Windows Hello approval was cancelled, failed or timed out; nothing was launched.';
-      if (host.now() >= expiresUnixSeconds * 1000) return 'The owner Windows Hello approval expired; nothing was launched.';
+      if (host.now() >= closesAt) return 'The owner Windows Hello approval expired; nothing was launched.';
       let valid = false;
       try { valid = signature.length === owner.modulusBytes && verifySignature('sha256', challenge, { key: owner.key, padding: cryptoConstants.RSA_PKCS1_PADDING }, signature); } catch { valid = false; }
       if (!valid) return 'The Windows Hello signature does not verify against the enrolled owner key for this exact launch; nothing was launched.';
@@ -789,7 +809,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
 
     const outputPath = join(output, 'output.bin');
     const resultPath = join(output, 'result.json');
-    let stopReason: WindowsSandboxStopReason = 'host-error';
+    let stopReason: WindowsSandboxStopReason;
     report.guestDisposed = false;
     try {
       host.startSandbox(executable, configPath);
@@ -830,7 +850,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       report.guestDisposed = false;
     }
 
-    let captured = Buffer.alloc(0);
+    let captured: Buffer = Buffer.alloc(0);
     let resultBytes: Buffer | undefined;
     if (report.guestDisposed) {
       try {
