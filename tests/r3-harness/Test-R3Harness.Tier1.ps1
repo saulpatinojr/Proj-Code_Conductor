@@ -445,6 +445,9 @@ try {
     Assert ($first.guest.startedAt -and $first.guest.endedAt -and
       ([DateTime]$first.guest.startedAt) -le ([DateTime]$first.guest.endedAt)) 'guest reports ordered start and end times'
     Assert ($null -eq $first.repository.commitSha -and $null -eq $first.repository.dirty) 'copied fixture does not claim Git provenance'
+    $rendered = Join-Path $root "state/evidence/$($first.runId).wsb"
+    Assert ((Get-FileHash -LiteralPath $rendered -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
+      $first.sandbox.renderedSha256) 'retained rendered settings match the recorded digest after staging cleanup'
     Assert ($first.guest.probes.evidence -eq 'mocked' -and $first.guest.probes.network.blocked -and $first.guest.probes.network.attempted -eq 0) 'probes mocked, none attempted'
     Assert ($null -ne $first.sandbox.renderedSha256 -and $first.isolation.noNetwork.passed -and $first.isolation.noSharedMounts.passed -and $first.isolation.noHostControlInterfaces.passed) 'rendered sandbox config passed its checks'
     # PowerShell 7 ConvertFrom-Json yields [DateTime] for ISO strings and [long] for integers; the schema check must accept both.

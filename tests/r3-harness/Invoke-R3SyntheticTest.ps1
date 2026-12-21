@@ -208,6 +208,7 @@ $evidence = [ordered]@{
 }
 
 $evidenceDir = Join-Path $HarnessRoot 'state/evidence'
+$script:renderedSandboxBytes = $null
 $staging = $null
 $guest = @{ process = $null; vmName = $null; mountedDisk = $null; outputStream = $null; sandbox = $false }
 
@@ -428,7 +429,8 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
   $template = [IO.File]::ReadAllText((Join-Path $HarnessRoot 'r3-sandbox.wsb.template'))
   $rendered = $template.Replace('__R3_INPUT__', [Security.SecurityElement]::Escape($inDir)).Replace('__R3_OUTPUT__', [Security.SecurityElement]::Escape($outDir))
   $wsbPath = Join-Path $staging 'r3-sandbox.wsb'
-  [IO.File]::WriteAllText($wsbPath, $rendered, (New-Object Text.UTF8Encoding $false))
+  $script:renderedSandboxBytes = [Text.Encoding]::UTF8.GetBytes($rendered)
+  [IO.File]::WriteAllBytes($wsbPath, $script:renderedSandboxBytes)
   $evidence.sandbox.renderedSha256 = Get-Sha256File $wsbPath
   Set-Isolation (& (Join-Path $HarnessRoot 'Test-R3GuestIsolation.ps1') -SandboxConfigPath $wsbPath -ExpectedInputFolder $inDir -ExpectedOutputFolder $outDir -DryRun:$DryRun)
 
@@ -771,6 +773,9 @@ try {
   if ($staging) { Remove-Staging $staging }
   $evidence.endedAt = Get-Now
   $null = New-Item -ItemType Directory -Force -Path $evidenceDir
+  if ($null -ne $script:renderedSandboxBytes) {
+    [IO.File]::WriteAllBytes((Join-Path $evidenceDir "$runId.wsb"), $script:renderedSandboxBytes)
+  }
   $evidencePath = Join-Path $evidenceDir "$runId.json"
   [IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
 }
