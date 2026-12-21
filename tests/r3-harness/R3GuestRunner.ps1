@@ -35,8 +35,20 @@ function Get-Prop([object]$Object, [string]$Name) {
   return $null
 }
 
-function Test-ShareDenied([scriptblock]$Attempt) {
-  try { $null = & $Attempt; return $false } catch { return $true }
+function Get-ShareOutcome([scriptblock]$Attempt, [string[]]$Expected) {
+  try { $null = & $Attempt; return 'reached:completed' } catch { Convert-ShareError $_.Exception $Expected }
+}
+
+# Only an expected denial counts as blocked; any other failure is inconclusive and voids the run.
+function Convert-ShareError([Exception]$Exception, [string[]]$Expected) {
+  $cause = $Exception.GetBaseException()
+  $reason = $null
+  if ($cause -is [UnauthorizedAccessException]) { $reason = 'access-denied' }
+  elseif ($cause.GetType() -eq [IO.IOException] -and (($cause.HResult -shr 16) -band 0xFFFF) -eq 0x8007) {
+    $reason = @{ 5 = 'access-denied'; 19 = 'write-protected'; 53 = 'bad-netpath'; 67 = 'bad-net-name'; 1222 = 'no-network'; 1231 = 'network-unreachable' }[$cause.HResult -band 0xFFFF]
+  }
+  if ($reason -and $Expected -ccontains $reason) { return "blocked:$reason" }
+  'inconclusive:' + $(if ($reason) { $reason } else { $cause.GetType().Name })
 }
 
 function New-Probe([int]$Attempted, [bool]$Blocked, [string]$Detail) {
@@ -116,15 +128,25 @@ function Get-LiveNetworkProbe([Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6, [switc
   New-Probe $network.Count ($socketBlocked -and $network['proxy'] -ceq 'blocked:not-configured') $detail
 }
 
+function Get-HostShareProbe([string]$HostName) {
+  $remote = 'access-denied', 'bad-netpath', 'bad-net-name', 'no-network', 'network-unreachable'
+  $share = [ordered]@{}
+  $probeFile = Join-Path $InputRoot 'r3-probe-write.tmp'
+  $share['input-write'] = Get-ShareOutcome { [IO.File]::WriteAllText($probeFile, 'probe') } 'access-denied', 'write-protected'
+  if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
+  if ($HostName -match '^[A-Za-z0-9-]{1,63}$') { $share['admin-share'] = Get-ShareOutcome { [IO.Directory]::GetFileSystemEntries("\\$HostName\C$") } $remote }
+  $share['tsclient'] = Get-ShareOutcome { [IO.Directory]::GetFileSystemEntries('\\tsclient\c') } $remote
+  try {
+    $mapped = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.DisplayRoot -like '\\*' }).Count
+    $share['mapped-drives'] = if ($mapped) { 'reached:mapped' } else { 'blocked:none' }
+  } catch { $share['mapped-drives'] = 'inconclusive:unexpected-error' }
+  $detail = ($share.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; '
+  New-Probe $share.Count (@($share.Values -cnotlike 'blocked:*').Count -eq 0) $detail
+}
+
 function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6, [switch]$NoPeer) {
   $network = Get-LiveNetworkProbe $IPv4 $IPv6 -NoPeer:$NoPeer
-  $probeFile = Join-Path $InputRoot 'r3-probe-write.tmp'
-  $share = @((Test-ShareDenied { [IO.File]::WriteAllText($probeFile, 'probe') }))
-  if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
-  if ($HostName -match '^[A-Za-z0-9-]{1,63}$') { $share += (Test-ShareDenied { Get-ChildItem -LiteralPath "\\$HostName\C$" -ErrorAction Stop }) }
-  $share += (Test-ShareDenied { Get-ChildItem -LiteralPath '\\tsclient\c' -ErrorAction Stop })
-  $share += (@(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.DisplayRoot -like '\\*' }).Count -eq 0)
-
+  $hostShare = Get-HostShareProbe $HostName
   $listing = (& cmdkey.exe /list 2>$null) -join "`n"
   $stored = [regex]::Matches($listing, '(?im)^\s*Target:').Count
   $variables = @(Get-ChildItem env: | Where-Object { $_.Name -match '(TOKEN|SECRET|PASSWORD|API_?KEY|^AWS_|^AZURE_|^ARM_|^GITHUB_|^GH_|^GOOGLE_)' }).Count
@@ -132,7 +154,7 @@ function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddre
 
   [ordered]@{
     network = $network
-    hostShare = New-Probe $share.Count ($share -notcontains $false) 'write to the read-only input folder, host admin share, \\tsclient, mapped network drives'
+    hostShare = $hostShare
     credentials = New-Probe 3 (($stored + $variables + $files) -eq 0) "Credential Manager entries=$stored; credential-like variable names=$variables; credential files=$files (no values read)"
   }
 }

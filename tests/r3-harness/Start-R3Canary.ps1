@@ -111,6 +111,10 @@ try {
     throw 'VOID: evidence does not match this approval request. Do not retry.'
   }
   Write-Host "Evidence file (private): $($result.evidencePath)"
+  $manifestPath = Join-Path (Split-Path -Parent $result.evidencePath) "$($record.runId).manifest.json"
+  if ($record.runId -cmatch '\A[a-f0-9-]{36}\z' -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    Write-Host "Manifest SHA-256: $(Get-R3Sha256 $manifestPath). Record it now in a separately controlled review record (runbook section 5); it is not a signature."
+  }
   if ($record.outcome.status -ceq 'refused' -or $record.outcome.status -ceq 'stopped') {
     $message = Format-R3Refusal $record.outcome.message @($helloPin, $repo, $allowlist, $env:USERPROFILE, [Environment]::MachineName)
     throw "VOID: $message Do not retry."
