@@ -5,7 +5,7 @@
   "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistHmacSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
   "definitions": {
     "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
     "probe": {
@@ -43,7 +43,7 @@
         "dirty": { "type": ["boolean", "null"], "description": "Worktree status at preflight, including untracked files. Null means Git provenance was unavailable." }
       }
     },
-    "localAllowlistSha256": { "$ref": "#/definitions/sha256OrNull", "description": "SHA-256 of the exact owner-local allowlist bytes that passed the host gate, or null if it did not pass or was not checked. The hostname is not recorded." },
+    "localAllowlistHmacSha256": { "$ref": "#/definitions/sha256OrNull", "description": "HMAC-SHA-256 of the exact accepted owner-local allowlist bytes, or null if the gate was not passed. Neither the hostname nor the key is recorded." },
     "inputs": {
       "type": "object",
       "additionalProperties": false,

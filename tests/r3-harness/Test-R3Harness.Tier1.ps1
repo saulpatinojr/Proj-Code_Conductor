@@ -448,6 +448,13 @@ try {
     $rendered = Join-Path $root "state/evidence/$($first.runId).wsb"
     Assert ((Get-FileHash -LiteralPath $rendered -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
       $first.sandbox.renderedSha256) 'retained rendered settings match the recorded digest after staging cleanup'
+    $dir = Split-Path -Parent $rendered
+    $manifest = Get-Content -Raw -LiteralPath (Join-Path $dir "$($first.runId).manifest.json") | ConvertFrom-Json
+    Assert ($manifest.runId -ceq $first.runId -and @($manifest.files.PSObject.Properties).Count -eq 2) 'manifest covers both evidence files'
+    foreach ($extension in 'json', 'wsb') {
+      $name = "$($first.runId).$extension"
+      Assert ($manifest.files.$name -ceq (Get-FileHash -LiteralPath (Join-Path $dir $name)).Hash.ToLowerInvariant()) 'manifest digest matches the stored bytes'
+    }
     Assert ($first.guest.probes.evidence -eq 'mocked' -and $first.guest.probes.network.blocked -and $first.guest.probes.network.attempted -eq 0) 'probes mocked, none attempted'
     Assert ($null -ne $first.sandbox.renderedSha256 -and $first.isolation.noNetwork.passed -and $first.isolation.noSharedMounts.passed -and $first.isolation.noHostControlInterfaces.passed) 'rendered sandbox config passed its checks'
     # PowerShell 7 ConvertFrom-Json yields [DateTime] for ISO strings and [long] for integers; the schema check must accept both.
@@ -568,17 +575,17 @@ try {
         if ($null -ne $case.text) { [IO.File]::WriteAllText($path, $case.text) }
         $record = Invoke-Harness $root $hash $id -Real
         Assert ($record.outcome.stopReason -eq 'host-not-allowed' -and $record.mode -eq 'real') "$($case.name) refused"
-        Assert ($null -eq $record.localAllowlistSha256 -and $null -eq $record.approval.kind -and
+        Assert ($null -eq $record.localAllowlistHmacSha256 -and $null -eq $record.approval.kind -and
           (Test-Path (Join-Path $root "state/approvals/$id.json"))) "$($case.name): approval untouched"
       }
       $mock = Invoke-Harness $root $hash $id
-      Assert ($mock.outcome.status -eq 'completed' -and $null -eq $mock.localAllowlistSha256) 'dry run ignores the oversized local file'
+      Assert ($mock.outcome.status -eq 'completed' -and $null -eq $mock.localAllowlistHmacSha256) 'dry run ignores the oversized local file'
     } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
   }
 
-  Test-Case 'the isolated host gate matches case exactly and hashes the accepted bytes' {
+  Test-Case 'the isolated host gate matches case exactly and authenticates the accepted bytes with a private key' {
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
-    foreach ($name in 'Get-Sha256Bytes', 'Get-LocalHostAllowlistSha256') {
+    foreach ($name in 'Read-BoundedFileBytes', 'Get-LocalHostAllowlistHmacSha256') {
       $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
       . ([scriptblock]::Create($definition.Extent.Text))
     }
@@ -589,8 +596,15 @@ try {
     try {
       $path = Join-Path $env:CODE_CONDUCTOR_HOME 'r3-allowed-hosts.json'
       [IO.File]::WriteAllText($path, ('{"allowedHosts":["R3-TEST-HOST"]}' + "`r`n"))
-      $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-      Assert ((Get-LocalHostAllowlistSha256 'R3-TEST-HOST') -ceq $digest) 'matching test host returns the digest of the exact file bytes'
+      $missing = $false
+      try { $null = Get-LocalHostAllowlistHmacSha256 'R3-TEST-HOST' } catch { $missing = $true }
+      Assert $missing 'a matching allowlist without a key is refused'
+      $key = [byte[]](0..31)
+      [IO.File]::WriteAllBytes((Join-Path $env:CODE_CONDUCTOR_HOME 'r3-allowed-hosts.hmac-key'), $key)
+      $hmac = [Security.Cryptography.HMACSHA256]::new($key)
+      try { $digest = ([BitConverter]::ToString($hmac.ComputeHash([IO.File]::ReadAllBytes($path))) -replace '-', '').ToLowerInvariant() }
+      finally { $hmac.Dispose() }
+      Assert ((Get-LocalHostAllowlistHmacSha256 'R3-TEST-HOST') -ceq $digest) 'matching host authenticates the exact bytes'
       foreach ($case in @(
         @{ name = 'different casing'; hostName = 'r3-test-host'; text = '{"allowedHosts":["R3-TEST-HOST"]}' },
         @{ name = 'two entries including this host'; hostName = 'R3-TEST-HOST'; text = '{"allowedHosts":["R3-TEST-HOST","R3-OTHER-HOST"]}' },
@@ -598,7 +612,7 @@ try {
       )) {
         [IO.File]::WriteAllText($path, $case.text)
         $refused = $false
-        try { $null = Get-LocalHostAllowlistSha256 $case.hostName }
+        try { $null = Get-LocalHostAllowlistHmacSha256 $case.hostName }
         catch { $refused = $true }
         Assert $refused "$($case.name) refused"
       }

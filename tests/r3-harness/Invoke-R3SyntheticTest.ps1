@@ -119,7 +119,27 @@ function Read-BoundedJson([string]$Path, [int]$Max) {
   [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json
 }
 
-function Get-LocalHostAllowlistSha256([string]$MachineName) {
+function Read-BoundedFileBytes([IO.FileInfo]$File, [int]$MaxBytes) {
+  $buffer = New-Object byte[] ($MaxBytes + 1)
+  $stream = [IO.File]::Open($File.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $length = 0
+    while ($length -lt $buffer.Length) {
+      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
+      if ($read -eq 0) { break }
+      $length += $read
+    }
+    if ($length -gt $MaxBytes) { throw 'The local file is oversized.' }
+    $bytes = New-Object byte[] $length
+    [Array]::Copy($buffer, $bytes, $length)
+    return ,$bytes
+  } finally {
+    $stream.Dispose()
+    [Array]::Clear($buffer, 0, $buffer.Length)
+  }
+}
+
+function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
   $homePath = $env:CODE_CONDUCTOR_HOME
   if (-not $homePath) {
     $profilePath = if ([IO.Path]::DirectorySeparatorChar -eq '\') { $env:USERPROFILE } else { $env:HOME }
@@ -140,19 +160,8 @@ function Get-LocalHostAllowlistSha256([string]$MachineName) {
     if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The allowlist path cannot traverse a reparse point.' }
   }
 
-  # Bound the actual read and validate and hash the same bytes, not a second read of the path.
-  $buffer = New-Object byte[] ($MaxRecordBytes + 1)
-  $stream = [IO.File]::Open($item.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-  try {
-    $length = 0
-    while ($length -lt $buffer.Length) {
-      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
-      if ($read -eq 0) { break }
-      $length += $read
-    }
-  } finally { $stream.Dispose() }
-  if ($length -gt $MaxRecordBytes) { throw 'The allowlist is oversized.' }
-  $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, 0, $length).TrimStart([char]0xFEFF)
+  $bytes = Read-BoundedFileBytes $item $MaxRecordBytes
+  $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes).TrimStart([char]0xFEFF)
   if (-not $text.TrimStart().StartsWith('{')) { throw 'The allowlist must be a JSON object.' }
   $local = ConvertFrom-Json -InputObject $text
   $property = $local.PSObject.Properties['allowedHosts']
@@ -162,16 +171,24 @@ function Get-LocalHostAllowlistSha256([string]$MachineName) {
       -not [string]::Equals($property.Value[0], $MachineName, [StringComparison]::Ordinal)) {
     throw 'The allowlist must name this computer exactly once.'
   }
-  $bytes = New-Object byte[] $length
-  [Array]::Copy($buffer, $bytes, $length)
-  Get-Sha256Bytes $bytes
+  $keyFile = Get-Item -LiteralPath (Join-Path $item.DirectoryName 'r3-allowed-hosts.hmac-key') -Force
+  if ($keyFile -isnot [IO.FileInfo] -or ($keyFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $keyFile.Length -ne 32) {
+    throw 'The local allowlist key must be a regular 32-byte file.'
+  }
+  $key = Read-BoundedFileBytes $keyFile 32
+  try {
+    if ($key.Length -ne 32) { throw 'The local allowlist key is not 32 bytes.' }
+    $hmac = [Security.Cryptography.HMACSHA256]::new($key)
+    try { ([BitConverter]::ToString($hmac.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() }
+    finally { $hmac.Dispose() }
+  } finally { [Array]::Clear($key, 0, $key.Length) }
 }
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
   schemaVersion = 3; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
   repository = @{ commitSha = $null; dirty = $null }
-  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistSha256 = $null
+  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
     approvedSnapshotSha256 = $(if ($ApprovedSnapshotSha256 -cmatch $Sha256Pattern) { $ApprovedSnapshotSha256 } else { $null })
     approvalId = $(if ($ApprovalId -cmatch $ApprovalPattern) { $ApprovalId } else { $null })
@@ -681,8 +698,8 @@ try {
   }
 
   if (-not $DryRun) {
-    try { $evidence.localAllowlistSha256 = Get-LocalHostAllowlistSha256 ([Environment]::MachineName) }
-    catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist is missing, invalid, or does not name this computer exactly; real mode refuses.' }
+    try { $evidence.localAllowlistHmacSha256 = Get-LocalHostAllowlistHmacSha256 ([Environment]::MachineName) }
+    catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist or its key is missing or invalid, or the allowlist does not name this computer exactly; real mode refuses.' }
     if (-not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)) { Stop-Run 'refused' 'backend' 'Real mode requires Windows Hyper-V.' }
   }
 
@@ -773,11 +790,17 @@ try {
   if ($staging) { Remove-Staging $staging }
   $evidence.endedAt = Get-Now
   $null = New-Item -ItemType Directory -Force -Path $evidenceDir
+  $files = [ordered]@{}
   if ($null -ne $script:renderedSandboxBytes) {
-    [IO.File]::WriteAllBytes((Join-Path $evidenceDir "$runId.wsb"), $script:renderedSandboxBytes)
+    $renderedPath = Join-Path $evidenceDir "$runId.wsb"
+    [IO.File]::WriteAllBytes($renderedPath, $script:renderedSandboxBytes)
+    $files["$runId.wsb"] = Get-Sha256File $renderedPath
   }
   $evidencePath = Join-Path $evidenceDir "$runId.json"
   [IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
+  $files["$runId.json"] = Get-Sha256File $evidencePath
+  $manifest = @{ schemaVersion = 1; runId = $runId; files = $files }
+  [IO.File]::WriteAllText((Join-Path $evidenceDir "$runId.manifest.json"), ($manifest | ConvertTo-Json -Depth 4))
 }
 
 [pscustomobject]@{ status = $evidence.outcome.status; stopReason = $evidence.outcome.stopReason; evidencePath = $evidencePath }

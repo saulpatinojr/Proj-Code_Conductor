@@ -20,3 +20,13 @@ The harness retains the rendered Windows Sandbox configuration as
 `sandbox.renderedSha256`. Do not launch the retained configuration or
 publish it: it contains local mapped-folder paths. This evidence does not
 enable R3 or R4 execution.
+
+`<runId>.manifest.json` lists SHA-256 digests of the evidence JSON and, when
+present, the retained `.wsb`. Verify each listed file before review. The
+manifest is not signed and cannot protect against someone who replaces it
+alongside the files. It does not include itself or the owner-local allowlist.
+
+The host gate records `localAllowlistHmacSha256`, keyed with the owner's
+random 32-byte `r3-allowed-hosts.hmac-key` beside the private allowlist. Keep
+the key out of Git and out of evidence bundles. Only a reviewer with the key
+and exact allowlist bytes can recompute that value.
