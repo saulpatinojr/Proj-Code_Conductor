@@ -307,11 +307,17 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   recheck before and after atomic consumption) exists but is not wired to
   `ccon run`, and no isolated backend qualified on the evaluated host; its
   tests use mocked backends only ([details](HANDOFFS.md#protected-launch-boundary-fail-closed)).
-- The [standalone synthetic harness](../tests/r3-harness/README.md) permits one
-  owner-run Windows Sandbox canary on a host named only in an owner-local
-  allowlist. The tracked list is empty, and evidence omits the hostname.
-  Remove the local allowlist after the canary (roadmap step 2.7). This does not
-  enable R3 or R4 execution; real isolation has not yet been verified.
+- The standalone synthetic harness permits one owner-run Windows Sandbox
+  canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
+  on a host named only in an owner-local allowlist. The tracked list is
+  empty, and evidence omits the hostname.
+  Remove the local allowlist after the canary (roadmap step 2.7). An earlier
+  canary supports a synthetic isolation result only; the extended probes and
+  authenticated broker channel still need an owner-run canary. An agent
+  running as the same OS user can still drive the prompt or replace the pins
+  and artifacts. A separate OS principal or OS/hardware-mediated user-presence
+  check (for example Windows Hello) remains a blocker for R3 enablement.
+  R3 and R4 execution remain disabled.
 
 ## Incremental knowledge parsing follow-up
 

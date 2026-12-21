@@ -7,6 +7,10 @@ enable an isolated backend. Under the owner-endorsed D-SBX decision, the
 configured backend is a disposable **Windows Sandbox** guest. No real run has
 happened on any host, so nothing here is evidence of guest isolation yet.
 
+For the owner's single real-mode Windows Sandbox canary, use the
+[canonical canary runbook](CANARY-RUNBOOK.md). This README is the harness
+reference, not an operator procedure.
+
 ## Files
 
 | File | Purpose |
@@ -42,7 +46,7 @@ harness refuses.
 1. Validates the four inputs.
 2. Loads the config. It must name exactly one backend (`windows-sandbox` or `hyper-v`). For Windows Sandbox, the template and guest runner must match their SHA-256 pins.
 3. In real mode, reads the [owner-local allowlist](#owner-local-host-allowlist) and refuses unless it contains exactly one name matching `[Environment]::MachineName` case-sensitively. Missing or invalid files refuse with `host-not-allowed` before any approval, broker or guest launch. Dry runs do not read it.
-4. Checks the approval without spending it. A dry run reads the plain test ledger record `state/approvals/<id>.json`, which must bind this approval id, the snapshot digest and the `SYNTHETIC` label, and must not be expired. Real mode checks only that the approval id is unused and the owner approval broker is present; it asks the owner later (see [Real-mode approval](#real-mode-approval-owner-at-an-interactive-terminal)).
+4. Checks the approval without spending it. A dry run reads the plain test ledger record `state/approvals/<id>.json`, which must bind this approval id, the snapshot digest and the `SYNTHETIC` label, and must not be expired. Real mode checks that the approval id is unused and both executable pins match; it asks the owner later (see [Real-mode approval](#real-mode-approval-owner-at-an-interactive-terminal)).
 5. Hashes `state/snapshots/<digest>.zip`. A mismatch stops the run before import and leaves the approval unspent.
 6. Reads `canary.json` from the archive as data and checks it is a `synthetic-canary` with bounded `emitBytes`, `sleepMilliseconds` and `exitCode`. Anything else is refused. Snapshot content is never executed.
 7. A dry run consumes its ledger record by atomic rename to `<id>.consumed.json`. Real mode instead asks the owner once, immediately before the guest starts (step 10). Replays are refused.
@@ -67,9 +71,10 @@ The approval is bound to this run exactly:
 - `timeoutSeconds` and `maxOutputBytes`: the run's limits;
 - `runnerProfileSha256`: the pinned runner profile (backend plus the template and guest-runner pins, or the Hyper-V base image).
 
-At preflight the harness only checks that the approval id is unused and that
-the broker (`node` and `packages/cli/dist/index.js`) is present. Immediately
-before `WindowsSandbox.exe` or `Start-VM` it:
+At preflight the harness checks that the approval id is unused and verifies
+the resolved absolute Node executable and built broker entry against the
+owner-reviewed and tracked pins, respectively. It rechecks both in the
+approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
 
 1. Reserves the approval id by creating `state/approvals/<id>.owner-approval.json`
    exclusively. The id is then spent whatever happens next, so a refused, failed
@@ -78,11 +83,13 @@ before `WindowsSandbox.exe` or `Start-VM` it:
 2. Runs `node packages/cli/dist/index.js r3-approve --request-id <id> --snapshot <sha256>
    --operation r3-synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>`
    with this terminal as its stdin and stderr, capturing only its stdout.
-3. Launches only if the broker exits `0` and its one JSON line says the owner
+3. Launches only if the broker exits `0` and its HMAC-authenticated response says the owner
    approved at `interactive-terminal`, the grant was claimed, the request id and
    every binding field and digest match this run, and it has not expired.
    The decision (accepted or refused, with the reason) is written into the
    reservation file and the evidence (`approval.approver`, `approval.grantId`).
+   The evidence also records both executable hashes and whether the harness
+   verified the approval. See [Evidence reference](EVIDENCE.md).
 
 The broker (`packages/cli/src/r3-owner-approval.ts`) recomputes the runner
 profile from the config pins and the pinned files and refuses a mismatch before
@@ -97,24 +104,15 @@ process, can be claimed.
 
 Limits of this design:
 
-- The harness trusts the broker's stdout only because it started the broker
-  itself. The broker is not pinned: `node` is whichever `node` comes first on
-  `PATH`, and `packages/cli/dist/index.js` is an unhashed build output that may
-  be stale or modified. The harness does not cryptographically verify the
-  answer, so the evidence keeps `approval.authenticated: false`. Anyone who can
-  change `PATH` order, put another `node` ahead of the real one, edit the
-  repository or rebuild or modify `dist` can fake the answer. Here the owner and
-  the operator are the same person; the boundary keeps unattended automation and
-  self-created files from approving, not the owner from themselves.
 - `TerminalApprover` checks only that stdin and stderr are TTYs. Processes
-  without a TTY (CI, piped automation) cannot approve. An agent driving a
-  pseudo-terminal on the owner's workstation could still answer the prompt, so
-  the owner must run the canary personally, with no agent-driven terminal in use.
+  without a TTY (CI, piped automation) cannot approve. An agent running as the
+  same OS user can still drive the prompt or replace the pins and artifacts.
+  The owner must run the canary personally. Independent user-presence
+  enforcement remains a blocker for R3 enablement.
 - The timeout starts after the owner answers, immediately before the guest
   starts, so prompt time is not taken from the approved timeout.
 - Tier 1 simulates the owner's answer, and also runs the real broker with piped
-  stdin to show that it refuses. No real owner approval has been given through
-  this path and no guest has been launched with it.
+  stdin to show that it refuses when the broker is built and its dependencies are installed.
 
 Exit codes: `0` completed, `2` stopped or refused, `1` harness error. Every
 invocation writes exactly one evidence record.
@@ -148,12 +146,15 @@ The workflow runs only `-DryRun` tests on GitHub-hosted runners, with
 It does **not** mean egress is blocked: hosted runners keep their default
 outbound network.
 
-## Real mode with Windows Sandbox (D-SBX): built, not yet run
+## Real mode with Windows Sandbox (D-SBX)
 
 This is the configured backend (`realMode.backend: windows-sandbox`). Under
 the owner-endorsed D-SBX decision it replaces the need for a dedicated Hyper-V
 host for **synthetic** verification only. The claim is "configured, probed,
 disposable", never dedicated-host isolation.
+
+An earlier revision was independently reviewed from one real synthetic run.
+That observation does not verify the current extended probes and broker channel.
 
 A real run:
 
@@ -162,14 +163,14 @@ A real run:
 3. Refuses if Windows Sandbox is missing, or if another sandbox is already running (it will not stop someone else's).
 4. Launches `WindowsSandbox.exe` with the rendered file. Inside the guest, the runner:
    - re-hashes the snapshot against the approved digest;
-   - probes the network (DNS lookup, TCP connect to 1.1.1.1:443);
+   - probes the network (IPv4/IPv6 TCP against owner-authorized peers, UDP DNS, and proxy variable presence);
    - probes host shares (writing to the read-only input folder, the host admin share, `\\tsclient`, mapped drives);
    - probes credentials (Credential Manager entries, credential-like variable names, credential files; counts only, no values).
 
    Only when the hash matches and every probe is blocked does it run the canary. It writes `out\output.bin`, then `out\result.json`, and shuts down.
-5. The host reads `out\output.bin` as it grows and stops the sandbox at `MaxOutputBytes` or the timeout. It then closes all `WindowsSandbox*` processes, imports the bounded `result.json` and applies the kill rule.
+5. The host reads `out\output.bin` as it grows and stops the sandbox at `MaxOutputBytes` or the timeout. It samples outbound TCP handshakes from the sandbox process tree when available, disposes the guest it started, imports the bounded `result.json` and applies the kill rule.
 
-Limits, all **unverified** until a real run:
+Limits:
 
 - The output folder is a writable host share by design. The guest writes into
   it, so a malicious guest could write other files there before the cap check
@@ -187,8 +188,8 @@ Limits, all **unverified** until a real run:
 | Package item | Source |
 |---|---|
 | Copilot per-repository sandbox policy summary (screenshot) | Taken by the owner; not produced by the harness |
-| Pinned sandbox configuration and hash | `sandbox.templateSha256`, `sandbox.renderedSha256`, `sandbox.runnerSha256` |
-| Owner-local host gate | `localAllowlistSha256` hashes the exact allowlist bytes that passed the gate; evidence schema v2 omits the hostname. |
+| Pinned sandbox configuration and hash | `sandbox.templateSha256`, `sandbox.renderedSha256`, `sandbox.runnerSha256`; retained `.wsb` and manifest next to the evidence JSON |
+| Owner-local host gate | `localAllowlistHmacSha256` authenticates the exact allowlist bytes without recording the hostname or hashing it without a private key. |
 | Snapshot hash, approval id, in-guest hash check | `inputs`, `snapshot`, `guest.hashVerified`, `guest.observedSha256` |
 | Harness evidence (timeout, output cap, cleanup), labelled SYNTHETIC | The evidence record |
 | In-guest negative probes | `guest.probes` (`evidence: observed` only on a real run) |
@@ -209,22 +210,10 @@ Test-Path "$env:WINDIR\System32\WindowsSandbox.exe"
 
 ### Owner-local host allowlist
 
-On the one approved test host, the owner creates `r3-allowed-hosts.json` by
-hand under `$env:CODE_CONDUCTOR_HOME` (default: `$env:USERPROFILE\.code-conductor`
-on Windows). Keep it outside the repository, in a private directory owned by
-the operator. Save this as a UTF-8 JSON regular file, at most 16 KB, with no
-reparse point in its path:
-
-```json
-{ "allowedHosts": ["<YOUR-HOSTNAME>"] }
-```
-
-Replace the placeholder with the exact output of `[Environment]::MachineName`;
-case matters. Keep the name and the file out of Git, PRs and public evidence.
-The file admits the host, not the run: the owner must still approve the one
-canary personally at an interactive terminal with no agent driving it. Remove
-the local file after the canary (roadmap step 2.7). Do not retry a void run
-under the single-canary authorization.
+The [runbook's allowlist step](CANARY-RUNBOOK.md#2-create-the-private-allowlist-and-build)
+defines where to create the private `r3-allowed-hosts.json` and what it must
+contain. The tracked list remains empty. Passing the host gate does not
+replace interactive owner approval.
 
 ## Real mode with Hyper-V (alternative backend): unverified design
 
