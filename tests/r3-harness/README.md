@@ -17,6 +17,7 @@ reference, not an operator procedure.
 |---|---|
 | `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
 | `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |
+| `Enroll-R3WindowsHello.ps1`, `R3HelloApproval.psm1` | Owner-only no-cache enrollment and per-run Hello signature verification. |
 | `r3-sandbox.wsb.template` | Pinned Windows Sandbox configuration. Networking, clipboard, printer, audio, video and vGPU off. Two per-run folders only. |
 | `Test-R3GuestIsolation.ps1` | Checks network, shared mounts, credentials and host-control interfaces from the rendered `.wsb` file (or Hyper-V settings). Read-only. |
 | `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
@@ -73,7 +74,8 @@ The approval is bound to this run exactly:
 
 At preflight the harness checks that the approval id is unused and verifies
 the resolved absolute Node executable and standalone broker bundle against the
-owner-reviewed and tracked pins, respectively. It rechecks both in the
+owner-reviewed and tracked pins, respectively, and checks the owner-local
+Hello enrollment against the separately recorded fingerprint. It rechecks them in the
 approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
 
 1. Reserves the approval id by creating `state/approvals/<id>.owner-approval.json`
@@ -84,10 +86,12 @@ approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
    absolute path, passing `--request-id <id> --snapshot <sha256>
    --operation r3-synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>`
    with this terminal as its stdin and stderr, capturing only its stdout.
-3. Launches only if the broker exits `0` and its HMAC-authenticated response says the owner
+3. Requires the broker to exit `0` and its HMAC-authenticated response to say the owner
    approved at `interactive-terminal`, the grant was claimed, the request id and
    every binding field and digest match this run, and it has not expired.
-   The decision (accepted or refused, with the reason) is written into the
+4. Asks Windows Hello to sign a fresh, expiring challenge bound to the run.
+   The guest starts only after the harness verifies that signature against
+   the enrolled key. The decision (accepted or refused, with the reason) is written into the
    reservation file and the evidence (`approval.approver`, `approval.grantId`).
    The evidence also records both executable hashes and whether the harness
    verified the approval. See [Evidence reference](EVIDENCE.md).
@@ -105,15 +109,15 @@ process, can be claimed.
 
 Limits of this design:
 
-- `TerminalApprover` checks only that stdin and stderr are TTYs. Processes
-  without a TTY (CI, piped automation) cannot approve. An agent running as the
-  same OS user can still drive the prompt or replace the pins and artifacts.
-  The owner must run the canary personally. Independent user-presence
-  enforcement remains a blocker for R3 enablement.
-- The timeout starts after the owner answers, immediately before the guest
+- Processes without a TTY (CI, piped automation) cannot pass typed confirmation.
+  Driving the terminal alone cannot supply the no-cache Hello signature.
+  A same-user agent can still edit the harness or replace the enrollment and
+  expected fingerprint. The owner must run the canary personally.
+- The guest timeout starts after both approvals, immediately before the guest
   starts, so prompt time is not taken from the approved timeout.
-- Tier 1 simulates the owner's answer, and also runs the real broker with piped
-  stdin to show that it refuses when the broker is built and its dependencies are installed.
+- Tier 1 simulates the owner's answer and uses software-only signature fixtures
+  on Windows. The real broker, when built, is also tested with piped stdin.
+  Automated tests never invoke native Hello; its behavior remains unverified.
 
 Exit codes: `0` completed, `2` stopped or refused, `1` harness error. Every
 invocation writes exactly one evidence record.

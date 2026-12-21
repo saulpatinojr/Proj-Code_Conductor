@@ -313,11 +313,12 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   empty, and evidence omits the hostname.
   Remove the local allowlist after the canary (roadmap step 2.7). An earlier
   canary supports a synthetic isolation result only; the extended probes and
-  authenticated broker channel still need an owner-run canary. An agent
-  running as the same OS user can still drive the prompt or replace the pins
-  and artifacts. A separate OS principal or OS/hardware-mediated user-presence
-  check (for example Windows Hello) remains a blocker for R3 enablement.
-  R3 and R4 execution remain disabled.
+  authenticated broker channel still need an owner-run canary. The synthetic
+  harness now requires Windows Hello with typed confirmation and an
+  owner-reviewed enrollment fingerprint; native Hello enrollment and signing
+  remain unverified. With the reviewed inputs intact, terminal control alone
+  is insufficient. A same-user agent could still edit the harness or replace
+  the enrollment and expected fingerprint. R3 and R4 execution remain disabled.
 
 ## Incremental knowledge parsing follow-up
 

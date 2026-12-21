@@ -51,7 +51,7 @@ This observer cannot see guest traffic: guest NAT goes through the Hyper-V
 virtual switch, not the sampled sandbox process sockets. It is informational
 only, regardless of the result, and is never evidence of isolation.
 
-Schema v4 records `approval.nodeSha256` and `approval.brokerSha256`. Before
+Schema v5 records `approval.nodeSha256` and `approval.brokerSha256`. Before
 calling the broker, the harness checks the resolved absolute Node executable
 against the owner-reviewed `R3_CANARY_NODE_SHA256` and the absolute
 `packages/cli/dist/r3-broker.mjs` bundle against `realMode.brokerBundleSha256`
@@ -69,13 +69,30 @@ and accepting that value as the pin does not establish provenance.
 The broker authenticates the exact response JSON (including the binding
 digest and grant claims) with HMAC-SHA-256 and a fresh per-attempt key and
 nonce. The harness verifies the MAC before trusting the response, and sets
-`approval.authenticated: true` only after both pins and the approval checks
-pass. The key is passed in the process environment and is not recorded.
+`approval.authenticated: true` only after both pins, the broker approval checks
+and Windows Hello verification pass. The HMAC key is passed in the process
+environment and is not recorded.
 This rejects unsigned, modified and replayed responses; it is not a
 third-party signature or attestation of human presence.
 
-An agent running as the same OS user can still drive the interactive prompt,
-change the trusted pins or their artifacts, or
-access this process's secrets. A separate OS principal or OS/hardware-mediated
-user-presence check (for example Windows Hello) remains a blocker for R3
-enablement. The synthetic harness does not enable R3 or R4 execution.
+After typed confirmation, Windows PowerShell 5.1 uses built-in WinRT
+`KeyCredentialManager` and `RequestSignAsync`. No external signer is needed.
+Enrollment requires explicit `NoCache` provisioning, without fallback to
+the legacy overload. The verifier checks the RSA PKCS#1 v1.5/SHA-256 signature
+over the ASCII string
+`r3-windows-hello-approval-v1|<nonce>|<bindingSha256>|<expiryUnixSeconds>`.
+The deadline is the earlier of grant expiry and 120 seconds after typed
+approval. Evidence records `approval.userPresence: windows-hello` and
+`approval.helloPublicKeySha256` only after verification, not the public key,
+signature, challenge, or type of gesture. Windows manages the private key
+and can protect it with hardware when available; the harness does not attest
+the key's backing or prove which gesture Windows accepted.
+
+With the reviewed harness, enrollment and expected fingerprint intact, a
+same-user agent cannot approve by driving the terminal alone: a Hello gesture
+is also required. A same-user agent can still edit the harness or replace the
+public-key file and expected fingerprint, or mislead the owner into approving
+a prompt. Use a clean, reviewed checkout and an independently recorded owner
+fingerprint. The verified software fixtures do not establish native Hello
+support or prompt behavior on any specific Windows build. The synthetic
+harness does not enable R3 or R4 execution.
