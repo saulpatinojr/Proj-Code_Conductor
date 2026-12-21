@@ -295,13 +295,23 @@ try {
 
   Test-Case 'guest network probe aggregates bounded TCP, DNS, and proxy checks without real egress' {
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'R3GuestRunner.ps1'), [ref]$null, [ref]$null)
-    foreach ($name in 'New-Probe', 'Get-LiveNetworkProbe') {
+    foreach ($name in 'New-Probe', 'Get-LiveNetworkProbe', 'Get-NetworkOutcome', 'Convert-NetworkError') {
       $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
       . ([scriptblock]::Create($definition.Extent.Text))
     }
-    $fixture = @{ tcp = @(); dns = 0; proxy = $false }
-    function Test-TcpBlocked { param($Address, $Port) $fixture.tcp += "$($Address.AddressFamily):$Port"; $true }
-    function Test-UdpDnsBlocked { $fixture.dns++; $true }
+    $fixture = @{ tcp = @(); dns = 0; proxy = $false; adapter = $true; tcpTask = $null; udpTask = $null }
+    function Test-LiveNetworkAdapter { $fixture.adapter }
+    function Get-TcpOutcome {
+      param($Address, $Port)
+      $fixture.tcp += "$($Address.AddressFamily):$Port"
+      if ($fixture.tcpTask -and $Port -eq 80) { Get-NetworkOutcome { $fixture.tcpTask } }
+      else { 'blocked:NetworkUnreachable' }
+    }
+    function Get-UdpDnsOutcome {
+      $fixture.dns++
+      if ($fixture.udpTask) { Get-NetworkOutcome { $fixture.udpTask } -Udp }
+      else { 'blocked:HostUnreachable' }
+    }
     function Get-ChildItem { param($Path) if ($fixture.proxy) { [pscustomobject]@{ Name = 'HTTPS_PROXY'; Value = 'mock' } } }
     $ipv4 = [Net.IPAddress]::Parse('192.0.2.1'); $ipv6 = [Net.IPAddress]::Parse('2001:db8::1')
     $probe = Get-LiveNetworkProbe $ipv4 $ipv6
@@ -309,6 +319,29 @@ try {
       ($fixture.tcp -join ',') -ceq 'InterNetwork:80,InterNetwork:443,InterNetwork:22,InterNetwork:445,InterNetwork:3389,InterNetworkV6:443') 'all expected probes are folded into the network result'
     $fixture.proxy = $true
     Assert (-not (Get-LiveNetworkProbe $ipv4 $ipv6).blocked) 'proxy presence fails the network group'
+    $fixture.proxy = $false
+    foreach ($case in @(
+      @{ field = 'tcpTask'; code = [Net.Sockets.SocketError]::ConnectionRefused; detail = 'tcp4/80=reached:ConnectionRefused' },
+      @{ field = 'udpTask'; code = [Net.Sockets.SocketError]::ConnectionReset; detail = 'udp-dns=reached:ConnectionReset' },
+      @{ field = 'tcpTask'; code = [Net.Sockets.SocketError]::TimedOut; detail = 'tcp4/80=inconclusive:timeout' },
+      @{ field = 'tcpTask'; code = [Net.Sockets.SocketError]::AccessDenied; detail = 'tcp4/80=inconclusive:AccessDenied' }
+    )) {
+      $source = [Threading.Tasks.TaskCompletionSource[bool]]::new()
+      $source.SetException([Net.Sockets.SocketException]::new([int]$case.code))
+      $fixture[$case.field] = $source.Task
+      $probe = Get-LiveNetworkProbe $ipv4 $ipv6
+      Assert (-not $probe.blocked -and $probe.detail.Contains($case.detail)) $case.detail
+      $fixture[$case.field] = $null
+    }
+    $late = [pscustomobject]@{ IsCompleted = $true }
+    $late | Add-Member ScriptMethod Wait { $false }
+    $late | Add-Member ScriptMethod GetAwaiter { [Threading.Tasks.Task]::FromResult($true).GetAwaiter() }
+    $fixture.tcpTask = $late
+    $probe = Get-LiveNetworkProbe $ipv4 $ipv6
+    Assert (-not $probe.blocked -and $probe.detail.Contains('tcp4/80=reached:completed')) 'connect completing at the wait boundary was reached'
+    $fixture.adapter = $false
+    $probe = Get-LiveNetworkProbe $ipv4 $ipv6
+    Assert ($probe.blocked -and $probe.detail.Contains('tcp4/80=blocked:no-adapter')) 'no active non-loopback adapter is affirmative evidence'
   }
 
   Test-Case 'owner approval: a self-issued file, matching hash or approval id alone launches nothing' {

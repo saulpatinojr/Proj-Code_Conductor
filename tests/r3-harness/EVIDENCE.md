@@ -37,14 +37,19 @@ ports 80, 443, 22, 445 and 3389 (IPv4) and 443 (IPv6). Never use arbitrary
 third-party TCP targets. The guest also sends one UDP DNS query to the public
 resolver `1.1.1.1` and checks whether HTTP proxy variables are present,
 without recording their values. Lack of a response is not proof of isolation
-if the corresponding test endpoint was unavailable.
+if the corresponding test endpoint was unavailable. `guest.probes.network.detail`
+records a code for each check, without endpoints or proxy values. No active
+non-loopback adapter and the socket errors `NetworkUnreachable`,
+`HostUnreachable` and `AddressFamilyNotSupported` count as blocked. A completed
+connection, TCP refusal or UDP reset shows reachability. A timeout without
+affirmative no-route evidence, or any other error, is inconclusive and voids
+the run. Proxy absence passes the proxy check only.
 
 Host-side polling records `host-observed` only when it obtained a TCP
 sample of the sandbox process tree; `not-run` means no successful samples.
-The observation is limited to outbound TCP handshakes visible in `SynSent`
-under the current user. It can miss short-lived connections, UDP, or traffic
-not attributed to that process tree. A negative observation is not proof that
-the host saw no egress, and it does not replace the guest's kill rule.
+This observer cannot see guest traffic: guest NAT goes through the Hyper-V
+virtual switch, not the sampled sandbox process sockets. It is informational
+only, regardless of the result, and is never evidence of isolation.
 
 Schema v4 records `approval.nodeSha256` and `approval.brokerSha256`. Before
 calling the broker, the harness checks the resolved absolute Node executable

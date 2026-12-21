@@ -249,6 +249,8 @@ $manifestPath = Join-Path $evidenceDir "$($record.runId).manifest.json"
 $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
 $wsbSha256 = (Get-FileHash -LiteralPath (Join-Path $evidenceDir $wsbName) -Algorithm SHA256).Hash.ToLowerInvariant()
 $probes = $record.guest.probes
+$blockedCode = 'blocked:(?:no-adapter|NetworkUnreachable|HostUnreachable|AddressFamilyNotSupported)'
+$networkPattern = "\Atcp4/80=$blockedCode; tcp4/443=$blockedCode; tcp4/22=$blockedCode; tcp4/445=$blockedCode; tcp4/3389=$blockedCode; tcp6/443=$blockedCode; udp-dns=$blockedCode; proxy=blocked:not-configured\z"
 function Test-JsonTrue($value) { $value -is [bool] -and $value }
 $checks = [ordered]@{
   completed = ($canaryExitCode -eq 0 -and $record.outcome.status -ceq 'completed' -and
@@ -279,21 +281,19 @@ $checks = [ordered]@{
     (Test-JsonTrue $record.guest.resultImported) -and (Test-JsonTrue $record.guest.hashVerified) -and
     $record.guest.observedSha256 -ceq $snapshotSha256)
   probesObserved = ($record.isolation.evidence -ceq 'configured' -and $probes.evidence -ceq 'observed')
-  networkBlocked = ($probes.network.attempted -eq 8 -and (Test-JsonTrue $probes.network.blocked))
+  networkBlocked = ($probes.network.attempted -eq 8 -and (Test-JsonTrue $probes.network.blocked) -and
+    $probes.network.detail -cmatch $networkPattern)
   hostShareBlocked = (Test-JsonTrue $probes.hostShare.blocked)
   credentialsBlocked = (Test-JsonTrue $probes.credentials.blocked)
   guestClock = ($record.guest.startedAt -and $record.guest.endedAt -and
     [DateTimeOffset]$record.guest.endedAt -ge [DateTimeOffset]$record.guest.startedAt)
-  hostObservation = (($record.hostNetwork.evidence -ceq 'not-run' -and $record.hostNetwork.samples -eq 0 -and
-    $null -eq $record.hostNetwork.outboundSeen) -or ($record.hostNetwork.evidence -ceq 'host-observed' -and
-    $record.hostNetwork.samples -gt 0 -and $record.hostNetwork.outboundSeen -is [bool] -and -not $record.hostNetwork.outboundSeen))
   outputAsExpected = ($record.outcome.exitCode -eq 0 -and $record.output.bytes -eq 64 -and
     $record.output.truncated -is [bool] -and -not $record.output.truncated)
   cleanedUp = ((Test-JsonTrue $record.cleanup.guestDisposed) -and
     (Test-JsonTrue $record.cleanup.descendantsStopped) -and (Test-JsonTrue $record.cleanup.stagingRemoved))
 }
 "Evidence file (private): $($match.path)"
-"Host network observation: $($record.hostNetwork.evidence) ($($record.hostNetwork.samples) samples)"
+"Host network observation (informational only): $($record.hostNetwork.evidence) ($($record.hostNetwork.samples) samples; outbound seen: $($record.hostNetwork.outboundSeen))"
 [pscustomobject]$checks | Format-List
 if ($checks.Values -contains $false) {
   throw "VOID: $($record.outcome.stopReason) - $($record.outcome.message)"
@@ -303,8 +303,12 @@ if ($checks.Values -contains $false) {
 If any check fails or the evidence is missing, unreadable, or ambiguous, the
 run is **void**. Stop without retrying and preserve the evidence for independent
 review. If cleanup is not confirmed, inspect and resolve it before any further
-work. `not-run` means host polling provided no evidence. Even a negative
-`host-observed` result is not proof of no egress. Never launch the retained
+work. The guest checks require a blocked code per probe: a completed
+connection, TCP refusal or UDP reset shows reachability. A timeout alone
+and unexpected errors are inconclusive and also void the run.
+The host observer cannot see guest traffic because NAT goes through the
+Hyper-V virtual switch. It is informational only and never evidence of
+isolation. Never launch the retained
 `.wsb` or publish it: it contains local mapped-folder paths. Keep the
 evidence JSON, unsigned manifest and `.wsb` together for private review.
 
