@@ -314,7 +314,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   still blocks every R3 provider assignment. Tests use a mocked host, guest and
   Hello key; no real guest has been launched through this route yet, so it is
   unverified on a host until the owner-run canary
-  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). R4 stays blocked.
+  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). The owner runs it
+  with one command from a clean local main equal to origin/main, in an
+  interactive Windows PowerShell 5.1 console:
+  `& .\tests\r3-harness\Start-R3Run.ps1`. R4 stays blocked.
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is
