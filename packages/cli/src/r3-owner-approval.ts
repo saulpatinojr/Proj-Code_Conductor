@@ -2,7 +2,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { closeSync, fstatSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { conductorTempDirectory } from '@code-conductor/core/home';
-import { ProtectedApprovalGate, type Approver, type ProtectedLedgerIntegrity, type ProtectedRunApprovalContext, type ProtectedRunnerProfile } from '@code-conductor/policy';
+import type { Approver } from '@code-conductor/policy';
+import { ProtectedApprovalGate, type ProtectedLedgerIntegrity, type ProtectedRunApprovalContext, type ProtectedRunnerProfile } from '@code-conductor/policy/protected-approval';
 
 /**
  * Owner-mediated approval broker for the standalone R3 synthetic harness (tests/r3-harness).

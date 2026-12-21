@@ -72,7 +72,7 @@ The approval is bound to this run exactly:
 - `runnerProfileSha256`: the pinned runner profile (backend plus the template and guest-runner pins, or the Hyper-V base image).
 
 At preflight the harness checks that the approval id is unused and verifies
-the resolved absolute Node executable and built broker entry against the
+the resolved absolute Node executable and standalone broker bundle against the
 owner-reviewed and tracked pins, respectively. It rechecks both in the
 approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
 
@@ -80,7 +80,8 @@ approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
    exclusively. The id is then spent whatever happens next, so a refused, failed
    or ambiguous attempt can never be retried; a retry needs a fresh approval id
    and a fresh owner decision.
-2. Runs `node packages/cli/dist/index.js r3-approve --request-id <id> --snapshot <sha256>
+2. Uses the pinned Node executable and `packages/cli/dist/r3-broker.mjs` by
+   absolute path, passing `--request-id <id> --snapshot <sha256>
    --operation r3-synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>`
    with this terminal as its stdin and stderr, capturing only its stdout.
 3. Launches only if the broker exits `0` and its HMAC-authenticated response says the owner
@@ -168,7 +169,7 @@ A real run:
    - probes credentials (Credential Manager entries, credential-like variable names, credential files; counts only, no values).
 
    Only when the hash matches and every probe is blocked does it run the canary. It writes `out\output.bin`, then `out\result.json`, and shuts down.
-5. The host reads `out\output.bin` as it grows and stops the sandbox at `MaxOutputBytes` or the timeout. It samples outbound TCP handshakes from the sandbox process tree when available, disposes the guest it started, imports the bounded `result.json` and applies the kill rule.
+5. The host reads `out\output.bin` as it grows and stops the sandbox at `MaxOutputBytes` or the timeout. It samples the sandbox process tree's outbound TCP handshakes for information only; this cannot see guest NAT through the Hyper-V virtual switch. It disposes the guest it started, imports the bounded `result.json` and applies the kill rule.
 
 Limits:
 

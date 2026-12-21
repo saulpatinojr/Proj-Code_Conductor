@@ -13,6 +13,14 @@
     "./bounded-read": {
       "types": "./dist/bounded-read.d.ts",
       "default": "./dist/bounded-read.js"
+    },
+    "./approvals": {
+      "types": "./dist/approvals.d.ts",
+      "default": "./dist/approvals.js"
+    },
+    "./protected-approval": {
+      "types": "./dist/protected-approval.d.ts",
+      "default": "./dist/protected-approval.js"
     }
   },
   "dependencies": {

@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { AgentAssignment, RiskClass, TaskEnvelope } from '@code-conductor/schemas';
 import { conductorTempDirectory } from '@code-conductor/core/home';
@@ -20,7 +19,7 @@ import { detectRepositoryProfiles, loadMcpCatalog, selectMcpServers } from '@cod
 import { gh, githubAuthStatus, pullRequestStatus, summarizePullRequest, type PullRequestSummary } from '@code-conductor/github-gate';
 import { ContextOptimizer } from '@code-conductor/context-optimizer';
 import { TerminalApprover } from './approval-prompt.js';
-import { brokerR3OwnerApproval, parseR3ApproveArgs } from './r3-owner-approval.js';
+import { r3Approve } from './r3-broker-command.js';
 import { terminalSafeJson, terminalText } from './terminal-text.js';
 import { resolveExecutable } from '@code-conductor/core/processes';
 import { prepareExecutionAssignment, verifyExecutionAssignment } from '@code-conductor/runtime';
@@ -541,34 +540,6 @@ function importRun(args: string[]): number {
  * result on stdout; the prompt uses this terminal's stdin and stderr. Exit 0 only when the owner
  * approved and the one-use grant was claimed. Starts nothing.
  */
-async function r3Approve(args: string[]): Promise<number> {
-  const nonce = process.env.R3_BROKER_NONCE;
-  const keyHex = process.env.R3_BROKER_KEY;
-  delete process.env.R3_BROKER_NONCE;
-  delete process.env.R3_BROKER_KEY;
-  if ((nonce !== undefined || keyHex !== undefined) &&
-      (nonce?.length !== 64 || keyHex?.length !== 64 || !/^[0-9a-f]{64}$/u.test(nonce) || !/^[0-9a-f]{64}$/u.test(keyHex))) {
-    console.error('Invalid R3 broker authentication challenge.');
-    return 3;
-  }
-  const input = parseR3ApproveArgs(args);
-  const harnessRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'tests', 'r3-harness');
-  const result = typeof input === 'string'
-    ? { kind: 'r3-owner-approval', version: 1, approved: false, consumed: false, requestId: null, bindingSha256: null, blocker: input }
-    : await brokerR3OwnerApproval(input, { harnessRoot, approver: new TerminalApprover() });
-  const payload = JSON.stringify(result);
-  if (nonce && keyHex) {
-    const key = Buffer.from(keyHex, 'hex');
-    try {
-      const mac = createHmac('sha256', key).update(`r3-broker-response-v1|${nonce}|${payload}`).digest('hex');
-      process.stdout.write(`${JSON.stringify({ payload, mac })}\n`);
-    } finally { key.fill(0); }
-  } else {
-    process.stdout.write(`${payload}\n`);
-  }
-  return result.approved ? 0 : 3;
-}
-
 function prepareAssignment(args: string[]): number {
   if (!args[0] || args[0].startsWith('--') || (args.length !== 1 && (args.length !== 3 || args[1] !== '--verify'))) {
     console.error('Usage: ccon prepare-assignment <assignment.json> [--verify <review-sha256>]');

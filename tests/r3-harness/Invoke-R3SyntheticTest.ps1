@@ -610,11 +610,11 @@ function Get-BindingSha256([object]$Binding) {
 
 function Get-ApprovalBroker {
   $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'index.js'))
+  $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'r3-broker.mjs'))
   if (-not $node -or -not [IO.Path]::IsPathRooted($node.Source) -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
   $nodePath = [IO.Path]::GetFullPath($node.Source)
   $nodePin = $env:R3_CANARY_NODE_SHA256
-  $brokerPin = Get-Prop (Get-Prop $config 'realMode') 'brokerEntrySha256'
+  $brokerPin = Get-Prop (Get-Prop $config 'realMode') 'brokerBundleSha256'
   try {
     $evidence.approval.nodeSha256 = Get-Sha256File $nodePath
     $evidence.approval.brokerSha256 = Get-Sha256File $cli
@@ -625,7 +625,7 @@ function Get-ApprovalBroker {
     Stop-Run 'refused' 'approval' 'The Node executable does not match the owner-reviewed SHA-256 pin.'
   }
   if ($brokerPin -cnotmatch $Sha256Pattern -or $evidence.approval.brokerSha256 -cne $brokerPin) {
-    Stop-Run 'refused' 'approval' 'The built approval broker does not match the tracked SHA-256 pin.'
+    Stop-Run 'refused' 'approval' 'The approval broker bundle does not match the tracked SHA-256 pin.'
   }
   @{ node = $nodePath; cli = $cli }
 }
@@ -648,7 +648,7 @@ function Invoke-OwnerApprovalBroker([object]$Broker, [string]$Id, [object]$Bindi
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $env:R3_BROKER_KEY = [BitConverter]::ToString($Key).Replace('-', '').ToLowerInvariant()
     $env:R3_BROKER_NONCE = $Nonce
-    $out = & $Broker.node $Broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
+    $out = & $Broker.node $Broker.cli '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
     @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
   } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
@@ -691,7 +691,7 @@ function Assert-OwnerApprovalPreflight([string]$Ledger, [string]$Id) {
     if (Test-Path -LiteralPath (Join-Path $Ledger "$Id$suffix")) { Stop-Run 'refused' 'approval' 'This approval id has already been used; a retry needs a fresh owner approval.' }
   }
   $broker = Get-ApprovalBroker
-  if (-not $broker) { Stop-Run 'refused' 'approval' 'The owner approval broker (node and packages/cli/dist) is not available; nothing was launched.' }
+  if (-not $broker) { Stop-Run 'refused' 'approval' 'The owner approval broker (Node and the built broker bundle) is not available; nothing was launched.' }
   $broker
 }
 

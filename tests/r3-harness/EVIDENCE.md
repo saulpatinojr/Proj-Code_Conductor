@@ -53,8 +53,16 @@ only, regardless of the result, and is never evidence of isolation.
 
 Schema v4 records `approval.nodeSha256` and `approval.brokerSha256`. Before
 calling the broker, the harness checks the resolved absolute Node executable
-against the owner-reviewed `R3_CANARY_NODE_SHA256` and the absolute built
-broker entry against `realMode.brokerEntrySha256` in the tracked config. The
+against the owner-reviewed `R3_CANARY_NODE_SHA256` and the absolute
+`packages/cli/dist/r3-broker.mjs` bundle against `realMode.brokerBundleSha256`
+in the tracked config. A mismatch refuses with `stopReason: approval`.
+The standard build uses the locked esbuild version to bundle the approval
+command and all its JavaScript dependencies into one file. It rejects outputs
+that split code or retain imports other than Node builtins. The harness does
+not invoke `dist/index.js`, load workspace package code at runtime, or bind
+the whole dependency tree just to verify the broker. When the broker changes,
+rebuild with `npm run build:r3-broker` and independently review the replacement
+bundle digest before updating the tracked pin. The
 owner must obtain the Node digest independently; hashing the same executable
 and accepting that value as the pin does not establish provenance.
 
@@ -67,7 +75,7 @@ This rejects unsigned, modified and replayed responses; it is not a
 third-party signature or attestation of human presence.
 
 An agent running as the same OS user can still drive the interactive prompt,
-change the trusted pins or their artifacts (including broker imports), or
+change the trusted pins or their artifacts, or
 access this process's secrets. A separate OS principal or OS/hardware-mediated
 user-presence check (for example Windows Hello) remains a blocker for R3
 enablement. The synthetic harness does not enable R3 or R4 execution.

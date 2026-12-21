@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import type { Readable, Writable } from 'node:stream';
 import type { ApprovalDecision, Approver } from '@code-conductor/policy';
-import { approvalDigest } from '@code-conductor/policy';
-import { printable } from '@code-conductor/runtime';
+import { approvalDigest } from '@code-conductor/policy/approvals';
+import { printable } from '@code-conductor/runtime/next-actions';
 import type { ApprovalRequest } from '@code-conductor/schemas';
 
 type TerminalInput = Readable & { isTTY?: boolean };

@@ -29,7 +29,7 @@
   "realMode": {
     "backend": "windows-sandbox",
     "allowedHosts": [],
-    "brokerEntrySha256": "0b2cd4f50b11d88778e30cfb6472bbf06710e53eedd87761d4e0904eba9f4934",
+    "brokerBundleSha256": "0c149fa3ea4a6bf93c9b0f97e49bc305a7a18de77a52a9796e4769ac23a10d2c",
     "windowsSandbox": {
       "templateSha256": "8b23be1476faca9adaad303ec340d7e746df748b6ba3e86a8b72997a9f47d85c",
       "runnerSha256": "a552c6bb28664d0a5123000dde71f3cc157bf9444b04660e873462c9b7b614c2"

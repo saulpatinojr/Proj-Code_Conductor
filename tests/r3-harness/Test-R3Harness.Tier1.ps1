@@ -246,7 +246,7 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
       try {
         $env:R3_BROKER_KEY = [BitConverter]::ToString($Key).Replace('-', '').ToLowerInvariant()
         $env:R3_BROKER_NONCE = $Nonce
-        $out = '' | & $Broker.node $Broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
+        $out = '' | & $Broker.node $Broker.cli '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
         $code = $LASTEXITCODE
       } finally {
         $env:CODE_CONDUCTOR_HOME = $previousHome
@@ -387,7 +387,7 @@ try {
         Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*owner did not approve*no interactive approver*') "real broker refused without a terminal ($($fixture.refusal))"
       } else {
         Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*broker*not available*') "no built broker refused ($($fixture.refusal))"
-        Write-Host '    (packages/cli/dist not built: the real broker path was not exercised)'
+        Write-Host '    (broker bundle not built: the real broker path was not exercised)'
       }
     }
   }
@@ -423,10 +423,10 @@ try {
       try {
         $env:R3_CANARY_NODE_SHA256 = '3' * 64
         Invoke-Launch ([guid]::NewGuid().ToString()) $binding
-        Assert ($fixture.refusal -like '*owner-reviewed SHA-256 pin*') 'Node pin mismatch'
+        Assert ($fixture.refusal -like 'refused/approval*owner-reviewed SHA-256 pin*') 'Node pin mismatch'
         $env:R3_CANARY_NODE_SHA256 = '1' * 64
         Invoke-Launch ([guid]::NewGuid().ToString()) $binding
-        Assert ($fixture.refusal -like '*tracked SHA-256 pin*') 'broker pin mismatch'
+        Assert ($fixture.refusal -like 'refused/approval*tracked SHA-256 pin*') 'broker bundle pin mismatch'
         Assert ($fixture.brokerCalls -eq 0 -and $fixture.launches -eq 0 -and
           -not $evidence.approval.authenticated -and @(Get-ChildItem -LiteralPath $ledger).Count -eq 0) 'neither mismatch reserves an id or calls the broker'
       } finally { $env:R3_CANARY_NODE_SHA256 = $previousPin }

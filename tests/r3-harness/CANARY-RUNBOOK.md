@@ -135,8 +135,8 @@ npm.cmd ci
 if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
 npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw 'npm run build failed.' }
-if ((Get-FileHash -LiteralPath '.\packages\cli\dist\index.js' -Algorithm SHA256).Hash.ToLowerInvariant() -cne $config.realMode.brokerEntrySha256) {
-  throw 'The built approval broker does not match the tracked digest. Do not change the pin to make the run pass.'
+if ((Get-FileHash -LiteralPath '.\packages\cli\dist\r3-broker.mjs' -Algorithm SHA256).Hash.ToLowerInvariant() -cne $config.realMode.brokerBundleSha256) {
+  throw 'The approval broker bundle does not match the tracked digest. Do not change the pin to make the run pass.'
 }
 ```
 
@@ -272,7 +272,7 @@ $checks = [ordered]@{
     (Test-JsonTrue $record.approval.consumed) -and (Test-JsonTrue $record.approval.authenticated) -and
     $record.approval.bindingSha256 -ceq $bindingSha256 -and
     $record.approval.nodeSha256 -ceq $env:R3_CANARY_NODE_SHA256 -and
-    $record.approval.brokerSha256 -ceq $config.realMode.brokerEntrySha256)
+    $record.approval.brokerSha256 -ceq $config.realMode.brokerBundleSha256)
   inputsMatch = ($record.inputs.approvedSnapshotSha256 -ceq $snapshotSha256 -and
     $record.inputs.timeoutSeconds -eq 120 -and $record.inputs.maxOutputBytes -eq 65536)
   hashVerified = ((Test-JsonTrue $record.snapshot.verifiedBeforeImport) -and
