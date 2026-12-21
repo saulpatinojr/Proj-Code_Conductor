@@ -43,6 +43,7 @@ $Sha256Pattern = '^[a-f0-9]{64}$'
 $ApprovalPattern = '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
 $MaxSnapshotBytes = 64MB
 $MaxRecordBytes = 16KB
+. (Join-Path $HarnessRoot 'R3CanaryPreflight.ps1')
 
 function Get-Prop([object]$Object, [string]$Name) {
   if ($null -ne $Object -and $Object.PSObject.Properties[$Name]) { return $Object.$Name }
@@ -119,74 +120,10 @@ function Read-BoundedJson([string]$Path, [int]$Max) {
   [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json
 }
 
-function Read-BoundedFileBytes([IO.FileInfo]$File, [int]$MaxBytes) {
-  $buffer = New-Object byte[] ($MaxBytes + 1)
-  $stream = [IO.File]::Open($File.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-  try {
-    $length = 0
-    while ($length -lt $buffer.Length) {
-      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
-      if ($read -eq 0) { break }
-      $length += $read
-    }
-    if ($length -gt $MaxBytes) { throw 'The local file is oversized.' }
-    $bytes = New-Object byte[] $length
-    [Array]::Copy($buffer, $bytes, $length)
-    return ,$bytes
-  } finally {
-    $stream.Dispose()
-    [Array]::Clear($buffer, 0, $buffer.Length)
-  }
-}
-
-function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
-  $homePath = $env:CODE_CONDUCTOR_HOME
-  if (-not $homePath) {
-    $profilePath = if ([IO.Path]::DirectorySeparatorChar -eq '\') { $env:USERPROFILE } else { $env:HOME }
-    if (-not $profilePath) { $profilePath = [Environment]::GetFolderPath('UserProfile') }
-    if (-not $profilePath) { throw 'Cannot resolve the owner home directory.' }
-    $homePath = [IO.Path]::Combine($profilePath, '.code-conductor')
-  }
-  $basePath = (Get-Location -PSProvider FileSystem).ProviderPath
-  $path = [IO.Path]::GetFullPath([IO.Path]::Combine($basePath, $homePath, 'r3-allowed-hosts.json'))
-  $repoPrefix = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..')).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-  if ($path.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'The allowlist must be outside the repository.' }
-
-  $item = Get-Item -LiteralPath $path -Force
-  if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt $MaxRecordBytes) {
-    throw 'The allowlist must be a bounded regular file.'
-  }
-  for ($dir = $item.Directory; $null -ne $dir; $dir = $dir.Parent) {
-    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The allowlist path cannot traverse a reparse point.' }
-  }
-
-  $bytes = Read-BoundedFileBytes $item $MaxRecordBytes
-  $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes).TrimStart([char]0xFEFF)
-  if (-not $text.TrimStart().StartsWith('{')) { throw 'The allowlist must be a JSON object.' }
-  $local = ConvertFrom-Json -InputObject $text
-  $property = $local.PSObject.Properties['allowedHosts']
-  if (@($local.PSObject.Properties).Count -ne 1 -or -not $property -or $property.Name -cne 'allowedHosts' -or
-      $property.Value -isnot [array] -or $property.Value.Count -ne 1 -or $property.Value[0] -isnot [string] -or
-      [string]::IsNullOrWhiteSpace($property.Value[0]) -or
-      -not [string]::Equals($property.Value[0], $MachineName, [StringComparison]::Ordinal)) {
-    throw 'The allowlist must name this computer exactly once.'
-  }
-  $keyFile = Get-Item -LiteralPath (Join-Path $item.DirectoryName 'r3-allowed-hosts.hmac-key') -Force
-  if ($keyFile -isnot [IO.FileInfo] -or ($keyFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $keyFile.Length -ne 32) {
-    throw 'The local allowlist key must be a regular 32-byte file.'
-  }
-  $key = Read-BoundedFileBytes $keyFile 32
-  try {
-    if ($key.Length -ne 32) { throw 'The local allowlist key is not 32 bytes.' }
-    $hmac = [Security.Cryptography.HMACSHA256]::new($key)
-    try { ([BitConverter]::ToString($hmac.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() }
-    finally { $hmac.Dispose() }
-  } finally { [Array]::Clear($key, 0, $key.Length) }
-}
-
 $runId = [guid]::NewGuid().ToString()
+$networkTargets = $null
 $evidence = [ordered]@{
-  schemaVersion = 6; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  schemaVersion = 7; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
   repository = @{ commitSha = $null; dirty = $null }
   mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
@@ -202,7 +139,7 @@ $evidence = [ordered]@{
     resultImported = $false; hashVerified = $null; observedSha256 = $null
     startedAt = $null; endedAt = $null
     probes = [ordered]@{
-      evidence = 'not-run'
+      evidence = 'not-run'; networkClaim = $null
       network = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
       hostShare = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
       credentials = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
@@ -481,15 +418,9 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
     mockProbes = $(if ($DryRun) { Get-Prop (Get-Prop $Config 'dryRun') 'mockProbes' } else { $null })
   }
   if (-not $DryRun) {
-    $ipv4 = $null; $ipv6 = $null
-    if (-not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV4, [ref]$ipv4) -or
-        $ipv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
-        -not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV6, [ref]$ipv6) -or
-        $ipv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) {
-      Stop-Run 'refused' 'config' 'Real Sandbox probes require owner-authorized IPv4 and IPv6 TCP test addresses.'
-    }
-    $run.probeIPv4 = $ipv4.ToString()
-    $run.probeIPv6 = $ipv6.ToString()
+    $run.networkClaim = $networkTargets.claim
+    $run.probeIPv4 = $networkTargets.ipv4
+    $run.probeIPv6 = $networkTargets.ipv6
   }
   [IO.File]::WriteAllText((Join-Path $inDir 'r3-run.json'), ($run | ConvertTo-Json -Depth 4))
   $outputPath = Join-Path $outDir 'output.bin'
@@ -557,6 +488,10 @@ function Import-GuestResult([string]$Path) {
   if (-not $evidence.guest.hashVerified) { Stop-Run 'stopped' 'hash-mismatch' 'The in-guest hash check did not match the approved digest; nothing ran.' }
 
   $probes = Get-Prop $result 'probes'
+  if (-not $DryRun) {
+    if ((Get-Prop $result 'networkClaim') -cne $networkTargets.claim) { Stop-Run 'stopped' 'isolation' 'The guest did not report the selected network probe mode; the run is void.' }
+    $evidence.guest.probes.networkClaim = $networkTargets.claim
+  }
   $evidence.guest.probes.evidence = $(if ($DryRun) { 'mocked' } else { 'observed' })
   $open = @()
   foreach ($name in 'network', 'hostShare', 'credentials') {
@@ -866,9 +801,13 @@ try {
   }
 
   if (-not $DryRun) {
-    try { $evidence.localAllowlistHmacSha256 = Get-LocalHostAllowlistHmacSha256 ([Environment]::MachineName) }
+    try { $evidence.localAllowlistHmacSha256 = Get-LocalHostAllowlistHmacSha256 (Get-R3AllowlistPath $HarnessRoot) ([Environment]::MachineName) }
     catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist or its key is missing or invalid, or the allowlist does not name this computer exactly; real mode refuses.' }
     if (-not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)) { Stop-Run 'refused' 'backend' 'Real mode requires Windows Hyper-V.' }
+    if ($backend -ceq 'windows-sandbox') {
+      try { $networkTargets = Get-R3NetworkTargets $env:R3_CANARY_EGRESS_IPV4 $env:R3_CANARY_EGRESS_IPV6 }
+      catch { Stop-Run 'refused' 'config' $_.Exception.Message }
+    }
   }
 
   $approvalPath = Join-Path $ledger "$ApprovalId.json"

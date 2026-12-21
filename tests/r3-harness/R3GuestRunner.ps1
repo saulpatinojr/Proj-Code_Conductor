@@ -27,7 +27,7 @@ $ProgressPreference = 'SilentlyContinue'
 $result = [ordered]@{
   label = 'SYNTHETIC'; runId = $null; hashVerified = $false; observedSha256 = $null
   startedAt = [DateTime]::UtcNow.ToString('o'); endedAt = $null
-  probeMode = $null; probes = $null; workloadRan = $false; exitCode = $null; error = $null
+  probeMode = $null; networkClaim = $null; probes = $null; workloadRan = $false; exitCode = $null; error = $null
 }
 
 function Get-Prop([object]$Object, [string]$Name) {
@@ -73,12 +73,12 @@ function Get-TcpOutcome([Net.IPAddress]$Address, [int]$Port) {
   finally { if ($client) { $client.Dispose() } }
 }
 
-function Get-UdpDnsOutcome {
+function Get-UdpDnsOutcome([Net.IPAddress]$Address) {
   $client = $null
   try {
     $client = [Net.Sockets.UdpClient]::new()
     # One DNS IN A query for example.com, without TCP fallback.
-    $client.Connect([Net.IPAddress]::Parse('1.1.1.1'), 53)
+    $client.Connect($Address, 53)
     $query = [byte[]](0x52,0x33,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1)
     $null = $client.Send($query, $query.Length)
     Get-NetworkOutcome { $client.ReceiveAsync() } -Udp
@@ -92,27 +92,32 @@ function Test-LiveNetworkAdapter {
   }).Count -gt 0
 }
 
-function Get-LiveNetworkProbe([Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
+function Get-LiveNetworkProbe([Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6, [switch]$NoPeer) {
   if ($IPv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
       $IPv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) { throw 'Invalid TCP probe address families.' }
   # A timeout alone cannot distinguish isolation from a reachable peer silently dropping traffic.
-  try { $hasAdapter = Test-LiveNetworkAdapter } catch { $hasAdapter = $true }
+  $hasAdapter = $true
+  if (-not $NoPeer) { try { $hasAdapter = Test-LiveNetworkAdapter } catch { $hasAdapter = $true } }
   $network = [ordered]@{}
   foreach ($port in 80, 443, 22, 445, 3389) {
     $network["tcp4/$port"] = if ($hasAdapter) { Get-TcpOutcome $IPv4 $port } else { 'blocked:no-adapter' }
   }
   $network['tcp6/443'] = if ($hasAdapter) { Get-TcpOutcome $IPv6 443 } else { 'blocked:no-adapter' }
-  $network['udp-dns'] = if ($hasAdapter) { Get-UdpDnsOutcome } else { 'blocked:no-adapter' }
+  $dnsAddress = if ($NoPeer) { $IPv4 } else { [Net.IPAddress]::Parse('1.1.1.1') }
+  $network['udp-dns'] = if ($hasAdapter) { Get-UdpDnsOutcome $dnsAddress } else { 'blocked:no-adapter' }
+  $socketBlocked = if ($NoPeer) {
+    @($network.Values | Where-Object { $_ -cnotin 'blocked:NetworkUnreachable', 'blocked:HostUnreachable' }).Count -eq 0
+  } else { @($network.Values -cnotlike 'blocked:*').Count -eq 0 }
   try {
     $proxy = @(Get-ChildItem env: | Where-Object { $_.Name -match '^(HTTP|HTTPS|ALL)_PROXY$' -and $_.Value }).Count -gt 0
     $network['proxy'] = if ($proxy) { 'reached:configured' } else { 'blocked:not-configured' }
   } catch { $network['proxy'] = 'inconclusive:unexpected-error' }
   $detail = ($network.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; '
-  New-Probe $network.Count (@($network.Values -cnotlike 'blocked:*').Count -eq 0) $detail
+  New-Probe $network.Count ($socketBlocked -and $network['proxy'] -ceq 'blocked:not-configured') $detail
 }
 
-function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
-  $network = Get-LiveNetworkProbe $IPv4 $IPv6
+function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6, [switch]$NoPeer) {
+  $network = Get-LiveNetworkProbe $IPv4 $IPv6 -NoPeer:$NoPeer
   $probeFile = Join-Path $InputRoot 'r3-probe-write.tmp'
   $share = @((Test-ShareDenied { [IO.File]::WriteAllText($probeFile, 'probe') }))
   if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
@@ -154,7 +159,11 @@ try {
   if ($result.hashVerified) {
     $result.probeMode = [string](Get-Prop $run 'probeMode')
     if ($result.probeMode -ceq 'live') {
-      $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) ([Net.IPAddress]::Parse($run.probeIPv4)) ([Net.IPAddress]::Parse($run.probeIPv6))
+      $result.networkClaim = Get-Prop $run 'networkClaim'
+      if ($result.networkClaim -cnotin 'no-network-path-from-guest', 'known-reachable-peer-test') { throw 'Unknown network probe claim.' }
+      $noPeer = $result.networkClaim -ceq 'no-network-path-from-guest'
+      if ($noPeer -and ($run.probeIPv4 -cne '192.0.2.1' -or $run.probeIPv6 -cne '2001:db8::1')) { throw 'Unexpected documentation addresses for no-peer probes.' }
+      $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) ([Net.IPAddress]::Parse($run.probeIPv4)) ([Net.IPAddress]::Parse($run.probeIPv6)) -NoPeer:$noPeer
     }
     elseif ($result.probeMode -ceq 'mock') { $result.probes = Get-MockProbes (Get-Prop $run 'mockProbes') }
     else { throw 'Unknown probe mode.' }

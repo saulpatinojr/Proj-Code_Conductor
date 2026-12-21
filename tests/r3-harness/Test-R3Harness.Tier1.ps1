@@ -14,6 +14,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Source = $PSScriptRoot
+. (Join-Path $Source 'R3CanaryPreflight.ps1')
 $Schema = [IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json')) | ConvertFrom-Json
 $script:Failures = New-Object System.Collections.Generic.List[string]
 $script:Passed = 0
@@ -72,6 +73,7 @@ function Assert-Evidence([string]$Path) {
   if ($record.mode -eq 'dry-run') {
     Assert ($record.isolation.evidence -ne 'observed' -and $record.isolation.evidence -ne 'configured' -and $record.guest.probes.evidence -ne 'observed') 'dry-run never reports observed or configured isolation'
     Assert ($null -eq $record.approval.helloKeyMode) 'dry-run never reports a Hello key mode'
+    Assert ($null -eq $record.guest.probes.networkClaim) 'dry-run never reports a live network claim'
   }
   return $record
 }
@@ -81,7 +83,7 @@ function New-Harness([scriptblock]$EditConfig, [switch]$NoConfig) {
   $root = Join-Path $repo 'tests/r3-harness'
   $null = New-Item -ItemType Directory -Path $root -Force
   $script:Temps.Add($repo)
-  Copy-Item (Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), (Join-Path $Source 'Test-R3GuestIsolation.ps1'), (Join-Path $Source 'R3GuestRunner.ps1'), (Join-Path $Source 'r3-sandbox.wsb.template') $root
+  Copy-Item (Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), (Join-Path $Source 'Test-R3GuestIsolation.ps1'), (Join-Path $Source 'R3GuestRunner.ps1'), (Join-Path $Source 'r3-sandbox.wsb.template'), (Join-Path $Source 'R3CanaryPreflight.ps1') $root
   if (-not $NoConfig) {
     $config = [IO.File]::ReadAllText((Join-Path $Source 'r3-harness.config.json')) | ConvertFrom-Json
     if ($EditConfig) { & $EditConfig $config }
@@ -128,8 +130,15 @@ function Test-Case([string]$Name, [scriptblock]$Body, [switch]$WindowsOnly) {
     Write-Host "SKIP  $Name (requires Windows CNG)"
     return
   }
+
   try { & $Body; $script:Passed += 1; Write-Host "PASS  $Name" }
   catch { $script:Failures.Add("$Name :: $($_.Exception.Message)"); Write-Host "FAIL  $Name :: $($_.Exception.Message)" }
+}
+
+function Assert-ThrowsLike([scriptblock]$Action, [string]$MessagePattern) {
+  $message = ''
+  try { $null = & $Action } catch { $message = $_.Exception.Message }
+  Assert ($message -like $MessagePattern) "expected refusal matching '$MessagePattern'; got '$message'"
 }
 
 function Test-SandboxProcessCount([bool]$HasProcess) {
@@ -337,7 +346,7 @@ try {
       $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
       . ([scriptblock]::Create($definition.Extent.Text))
     }
-    $fixture = @{ tcp = @(); dns = 0; proxy = $false; adapter = $true; tcpTask = $null; udpTask = $null }
+    $fixture = @{ tcp = @(); dns = 0; dnsTarget = $null; proxy = $false; adapter = $true; tcpTask = $null; udpTask = $null }
     function Test-LiveNetworkAdapter { $fixture.adapter }
     function Get-TcpOutcome {
       param($Address, $Port)
@@ -346,7 +355,9 @@ try {
       else { 'blocked:NetworkUnreachable' }
     }
     function Get-UdpDnsOutcome {
+      param($Address)
       $fixture.dns++
+      $fixture.dnsTarget = $Address.ToString()
       if ($fixture.udpTask) { Get-NetworkOutcome { $fixture.udpTask } -Udp }
       else { 'blocked:HostUnreachable' }
     }
@@ -380,6 +391,132 @@ try {
     $fixture.adapter = $false
     $probe = Get-LiveNetworkProbe $ipv4 $ipv6
     Assert ($probe.blocked -and $probe.detail.Contains('tcp4/80=blocked:no-adapter')) 'no active non-loopback adapter is affirmative evidence'
+    $probe = Get-LiveNetworkProbe $ipv4 $ipv6 -NoPeer
+    Assert (-not $probe.blocked -and $probe.detail.Contains('tcp4/80=reached:completed')) 'no-peer mode cannot skip socket probes when the adapter is absent'
+    $fixture.tcpTask = $null
+    $probe = Get-LiveNetworkProbe $ipv4 $ipv6 -NoPeer
+    Assert ($probe.blocked -and $probe.attempted -eq 8 -and $fixture.dnsTarget -ceq '192.0.2.1') 'only explicit no-route results pass and no-peer DNS also uses a documentation address'
+    foreach ($code in 'TimedOut', 'AddressFamilyNotSupported', 'ConnectionRefused') {
+      $task = [Threading.Tasks.TaskCompletionSource[bool]]::new()
+      $task.SetException([Net.Sockets.SocketException]::new([int][Net.Sockets.SocketError]$code))
+      $fixture.tcpTask = $task.Task
+      Assert (-not (Get-LiveNetworkProbe $ipv4 $ipv6 -NoPeer).blocked) "no-peer mode rejects $code"
+    }
+  }
+
+  Test-Case 'the canary refuses dirty, stale or non-main checkouts' {
+    $repo = Split-Path -Parent (Split-Path -Parent (New-Harness -NoConfig))
+    & git -C $repo init --quiet --initial-branch=main
+    Assert ($LASTEXITCODE -eq 0) 'fixture repository initialized'
+    & git -C $repo add --all
+    & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m fixture
+    Assert ($LASTEXITCODE -eq 0) 'fixture commit made'
+    $headCommit = & git -C $repo rev-parse HEAD
+    Assert-ThrowsLike { Get-R3ReviewedCommit $repo } '*must match the fetched origin/main*'
+    & git -C $repo update-ref refs/remotes/origin/main $headCommit
+    Assert ((Get-R3ReviewedCommit $repo) -ceq $headCommit) 'clean matching main returns its own commit'
+    $dirty = Join-Path $repo 'untracked.txt'
+    [IO.File]::WriteAllText($dirty, 'fixture')
+    Assert-ThrowsLike { Get-R3ReviewedCommit $repo } '*clean checkout*'
+    Remove-Item -LiteralPath $dirty
+    & git -C $repo symbolic-ref HEAD refs/heads/not-main
+    Assert-ThrowsLike { Get-R3ReviewedCommit $repo } '*local main*'
+  }
+
+  Test-Case 'owner preflight refuses an existing Sandbox and rejects partial or mapped peer settings' {
+    function Get-Process { [CmdletBinding()]param() [pscustomobject]@{ ProcessName = 'WindowsSandboxClient' } }
+    Assert-ThrowsLike { Assert-R3OwnerSandboxReady 'unused' } '*Another Windows Sandbox*'
+    $targets = Get-R3NetworkTargets '' ''
+    Assert ($targets.claim -ceq 'no-network-path-from-guest' -and $targets.ipv4 -ceq '192.0.2.1' -and $targets.ipv6 -ceq '2001:db8::1') 'both unset selects the no-peer targets'
+    Assert-ThrowsLike { Get-R3NetworkTargets '192.0.2.1' '' } '*Set both*'
+    Assert-ThrowsLike { Get-R3NetworkTargets '192.0.2.1' '::ffff:192.0.2.1' } '*Set both*'
+    Assert ((Get-R3NetworkTargets '192.0.2.1' '2001:db8::1').claim -ceq 'known-reachable-peer-test') 'both explicit addresses preserve peer testing'
+  }
+
+  Test-Case 'Node preflight requires the exact architecture pin and never substitutes the local digest' {
+    function Get-R3NodeRelease { param($Path) @{ version = '22.0.0'; archiveEntry = 'win-arm64/node.exe' } }
+    function Get-R3Sha256 { param($Path) 'a' * 64 }
+    $fixture = @{ contents = "$('b' * 64)  win-x64/node.exe`r`n$('a' * 64)  win-arm64/node.exe"; fetches = 0 }
+    function Invoke-WebRequest {
+      param($Uri, [switch]$UseBasicParsing, $MaximumRedirection, $TimeoutSec)
+      Assert ($Uri -ceq 'https://nodejs.org/dist/v22.0.0/SHASUMS256.txt' -and $MaximumRedirection -eq 0) 'expected HTTPS release file without redirects'
+      $fixture.fetches++
+      @{ StatusCode = 200; Content = $fixture.contents }
+    }
+    Assert ((Get-R3VerifiedNodePin 'synthetic-node.exe' '') -ceq ('a' * 64)) 'uses the exact Windows architecture entry'
+    $fixture.contents += "`n$('a' * 64)  win-arm64/node.exe"
+    Assert-ThrowsLike { Get-R3VerifiedNodePin 'synthetic-node.exe' '' } '*exactly one digest*'
+    Assert-ThrowsLike { Get-R3VerifiedNodePin 'synthetic-node.exe' ('b' * 64) } '*does not match the trusted*'
+    Assert ((Get-R3VerifiedNodePin 'synthetic-node.exe' ('a' * 64)) -ceq ('a' * 64) -and $fixture.fetches -eq 2) 'supplied pin bypasses downloads but not verification'
+  }
+
+  Test-Case 'Hello fingerprint preflight prompts only for a missing pin and sanitizes refusal text' {
+    $fixture = @{ prompts = 0; pin = 'a' * 64 }
+    function Read-Host {
+      param($Prompt, [switch]$AsSecureString)
+      Assert $AsSecureString 'fingerprint entry is masked'
+      $fixture.prompts++
+      ConvertTo-SecureString $fixture.pin -AsPlainText -Force
+    }
+    function Read-R3HelloEnrollment {
+      param($HarnessRoot, $ExpectedFingerprint)
+      if ($ExpectedFingerprint -cne $fixture.pin) { throw 'Fixture mismatch' }
+    }
+    Assert ((Get-R3CanaryHelloPin 'unused' '') -ceq $fixture.pin -and $fixture.prompts -eq 1) 'unset pin prompts once'
+    Assert-ThrowsLike { Get-R3CanaryHelloPin 'unused' ('b' * 64) } '*does not match the recorded fingerprint*'
+    Assert ($fixture.prompts -eq 1) 'configured invalid pin fails without fallback'
+    Assert ((Format-R3Refusal "Refused`n$($fixture.pin)" @($fixture.pin)) -ceq 'Refused [redacted]') 'one-line refusal redacts the fingerprint'
+  }
+
+  Test-Case 'owner evidence verification rejects an inconclusive no-peer code and modified manifest files' {
+    $root = New-Harness -NoConfig
+    $id = [guid]::NewGuid().ToString()
+    $json = Join-Path $root "$id.json"
+    $wsb = Join-Path $root "$id.wsb"
+    $manifest = Join-Path $root "$id.manifest.json"
+    [IO.File]::WriteAllText($wsb, 'inert fixture, not a Sandbox config')
+    $pin = 'a' * 64
+    $mode = 'no-network-path-from-guest'
+    $time = [DateTimeOffset]::UtcNow.ToString('o')
+    $record = @{
+      runId = $id; schemaVersion = 7; mode = 'real'; backend = 'windows-sandbox'; label = 'SYNTHETIC'; r3ExecutionEnabled = $false
+      repository = @{ commitSha = ('b' * 40); dirty = $false }; config = @{ sha256 = $pin }
+      sandbox = @{ templateSha256 = $pin; runnerSha256 = $pin; renderedSha256 = Get-R3Sha256 $wsb }
+      localAllowlistHmacSha256 = $pin; inputs = @{ approvedSnapshotSha256 = $pin; timeoutSeconds = 120; maxOutputBytes = 65536 }
+      approval = @{
+        kind = 'owner-interactive'; approver = 'interactive-terminal'; matched = $true; consumed = $true; authenticated = $true
+        userPresence = 'windows-hello'; helloKeyMode = 'standard'; helloPublicKeySha256 = $pin; bindingSha256 = $pin; nodeSha256 = $pin; brokerSha256 = $pin
+      }
+      snapshot = @{ verifiedBeforeImport = $true; observedSha256 = $pin; stagedCopySha256 = $pin }
+      guest = @{
+        resultImported = $true; hashVerified = $true; observedSha256 = $pin; startedAt = $time; endedAt = $time
+        probes = @{ evidence = 'observed'; networkClaim = $mode; network = @{ attempted = 8; blocked = $true }; hostShare = @{ blocked = $true }; credentials = @{ blocked = $true } }
+      }
+      isolation = @{ evidence = 'configured' }; outcome = @{ stopReason = 'none'; exitCode = 0 }
+      output = @{ bytes = 64; truncated = $false }; cleanup = @{ guestDisposed = $true; descendantsStopped = $true; stagingRemoved = $true }
+    }
+    $expected = @{
+      commit = ('b' * 40); config = $pin; template = $pin; runner = $pin; allowlist = $pin; binding = $pin; node = $pin; broker = $pin
+      hello = $pin; snapshot = $pin; timeout = 120; outputCap = 65536; network = $mode
+    }
+    function Write-FixtureEvidence {
+      [IO.File]::WriteAllText($json, ($record | ConvertTo-Json -Depth 8))
+      $files = @{ "$id.json" = Get-R3Sha256 $json; "$id.wsb" = Get-R3Sha256 $wsb }
+      [IO.File]::WriteAllText($manifest, (@{ schemaVersion = 1; runId = $id; files = $files } | ConvertTo-Json -Depth 4))
+    }
+    $codes = foreach ($key in 'tcp4/80', 'tcp4/443', 'tcp4/22', 'tcp4/445', 'tcp4/3389', 'tcp6/443', 'udp-dns') {
+      "$key=blocked:NetworkUnreachable"
+    }
+    $network = $record.guest.probes.network
+    $network.detail = ($codes + 'proxy=blocked:not-configured') -join '; '
+    Write-FixtureEvidence
+    Assert-R3CanaryEvidence (ConvertFrom-Json ([IO.File]::ReadAllText($json))) $json $expected
+    [IO.File]::AppendAllText($wsb, ' modified')
+    Assert-ThrowsLike { Assert-R3CanaryEvidence (ConvertFrom-Json ([IO.File]::ReadAllText($json))) $json $expected } "*check 'manifest' failed*"
+    [IO.File]::WriteAllText($wsb, 'inert fixture, not a Sandbox config')
+    $network.detail = $network.detail.Replace('tcp6/443=blocked:NetworkUnreachable', 'tcp6/443=inconclusive:timeout')
+    Write-FixtureEvidence
+    Assert-ThrowsLike { Assert-R3CanaryEvidence (ConvertFrom-Json ([IO.File]::ReadAllText($json))) $json $expected } "*check 'probes' failed*"
   }
 
   Test-Case 'owner approval: a self-issued file, matching hash or approval id alone launches nothing' {
@@ -943,27 +1080,20 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
   }
 
   Test-Case 'the isolated host gate matches case exactly and authenticates the accepted bytes with a private key' {
-    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
-    foreach ($name in 'Read-BoundedFileBytes', 'Get-LocalHostAllowlistHmacSha256') {
-      $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
-      . ([scriptblock]::Create($definition.Extent.Text))
-    }
-    $HarnessRoot = $Source
-    $MaxRecordBytes = 16KB
     $previousHome = $env:CODE_CONDUCTOR_HOME
     $env:CODE_CONDUCTOR_HOME = New-Harness -NoConfig
     try {
-      $path = Join-Path $env:CODE_CONDUCTOR_HOME 'r3-allowed-hosts.json'
+      $path = Get-R3AllowlistPath $Source
       [IO.File]::WriteAllText($path, ('{"allowedHosts":["R3-TEST-HOST"]}' + "`r`n"))
       $missing = $false
-      try { $null = Get-LocalHostAllowlistHmacSha256 'R3-TEST-HOST' } catch { $missing = $true }
+      try { $null = Get-LocalHostAllowlistHmacSha256 $path 'R3-TEST-HOST' } catch { $missing = $true }
       Assert $missing 'a matching allowlist without a key is refused'
       $key = [byte[]](0..31)
       [IO.File]::WriteAllBytes((Join-Path $env:CODE_CONDUCTOR_HOME 'r3-allowed-hosts.hmac-key'), $key)
       $hmac = [Security.Cryptography.HMACSHA256]::new($key)
       try { $digest = ([BitConverter]::ToString($hmac.ComputeHash([IO.File]::ReadAllBytes($path))) -replace '-', '').ToLowerInvariant() }
       finally { $hmac.Dispose() }
-      Assert ((Get-LocalHostAllowlistHmacSha256 'R3-TEST-HOST') -ceq $digest) 'matching host authenticates the exact bytes'
+      Assert ((Get-LocalHostAllowlistHmacSha256 $path 'R3-TEST-HOST') -ceq $digest) 'matching host authenticates the exact bytes'
       foreach ($case in @(
         @{ name = 'different casing'; hostName = 'r3-test-host'; text = '{"allowedHosts":["R3-TEST-HOST"]}' },
         @{ name = 'two entries including this host'; hostName = 'R3-TEST-HOST'; text = '{"allowedHosts":["R3-TEST-HOST","R3-OTHER-HOST"]}' },
@@ -971,7 +1101,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
       )) {
         [IO.File]::WriteAllText($path, $case.text)
         $refused = $false
-        try { $null = Get-LocalHostAllowlistHmacSha256 $case.hostName }
+        try { $null = Get-LocalHostAllowlistHmacSha256 $path $case.hostName }
         catch { $refused = $true }
         Assert $refused "$($case.name) refused"
       }

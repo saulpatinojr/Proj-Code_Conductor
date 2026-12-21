@@ -31,19 +31,30 @@ random 32-byte `r3-allowed-hosts.hmac-key` beside the private allowlist. Keep
 the key out of Git and out of evidence bundles. Only a reviewer with the key
 and exact allowlist bytes can recompute that value.
 
-The owner supplies `R3_CANARY_EGRESS_IPV4` and `R3_CANARY_EGRESS_IPV6` as
-literal addresses of TCP test endpoints they are authorized to probe on
-ports 80, 443, 22, 445 and 3389 (IPv4) and 443 (IPv6). Never use arbitrary
-third-party TCP targets. The guest also sends one UDP DNS query to the public
-resolver `1.1.1.1` and checks whether HTTP proxy variables are present,
-without recording their values. Lack of a response is not proof of isolation
-if the corresponding test endpoint was unavailable. `guest.probes.network.detail`
-records a code for each check, without endpoints or proxy values. No active
-non-loopback adapter and the socket errors `NetworkUnreachable`,
-`HostUnreachable` and `AddressFamilyNotSupported` count as blocked. A completed
-connection, TCP refusal or UDP reset shows reachability. A timeout without
-affirmative no-route evidence, or any other error, is inconclusive and voids
-the run. Proxy absence passes the proxy check only.
+Schema v7 adds `guest.probes.networkClaim`. It is `null` unless the host
+imports a matching live Windows Sandbox probe result. The claim labels the
+test mode, not whether it passed; inspect `network.blocked` and the individual
+codes in `network.detail`. The pinned and validated Sandbox config explicitly
+disables networking.
+
+- `no-network-path-from-guest` (default): TCP targets the documentation
+  addresses `192.0.2.1` (80, 443, 22, 445, 3389) and `2001:db8::1` (443).
+  The UDP DNS probe also uses `192.0.2.1`. Each socket probe must explicitly
+  report `NetworkUnreachable` or `HostUnreachable`. Neither adapter absence
+  nor an unsupported address family substitutes for a socket result. A pass
+  supports no path to the attempted destinations from this guest, not
+  reachability of any reference endpoint or proof against every egress route.
+- `known-reachable-peer-test`: the owner supplies both
+  `R3_CANARY_EGRESS_IPV4` and `R3_CANARY_EGRESS_IPV6` with independently
+  established, authorized TCP peers on the same ports. The UDP DNS probe
+  uses `1.1.1.1`. This mode also accepts no active non-loopback adapter or
+  `AddressFamilyNotSupported` as blocked. Do not use arbitrary third-party
+  TCP targets.
+
+Both modes check for proxy variables without recording their values,
+and record codes rather than endpoints. A completed connection, TCP refusal
+or UDP reset indicates reachability; a timeout or unexpected error is
+inconclusive and voids the run. Proxy absence passes only the proxy check.
 
 Host-side polling records `host-observed` only when it obtained a TCP
 sample of the sandbox process tree; `not-run` means no successful samples.

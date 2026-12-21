@@ -29,7 +29,7 @@
     }
   },
   "properties": {
-    "schemaVersion": { "const": 6 },
+    "schemaVersion": { "const": 7 },
     "label": { "const": "SYNTHETIC" },
     "r3ExecutionEnabled": { "const": false },
     "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
@@ -98,9 +98,10 @@
         "probes": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["evidence", "network", "hostShare", "credentials"],
+          "required": ["evidence", "networkClaim", "network", "hostShare", "credentials"],
           "properties": {
             "evidence": { "enum": ["mocked", "observed", "not-run"], "description": "'observed' is self-reported by the pinned runner inside the guest; 'mocked' never proves isolation." },
+            "networkClaim": { "enum": [null, "no-network-path-from-guest", "known-reachable-peer-test"] },
             "network": { "$ref": "#/definitions/probe" },
             "hostShare": { "$ref": "#/definitions/probe" },
             "credentials": { "$ref": "#/definitions/probe" }

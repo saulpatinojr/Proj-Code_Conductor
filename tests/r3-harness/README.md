@@ -15,6 +15,8 @@ reference, not an operator procedure.
 
 | File | Purpose |
 |---|---|
+| `Start-R3Canary.ps1` | Owner's one-command Windows PowerShell 5.1 entry point for the real synthetic canary. |
+| `R3CanaryPreflight.ps1` | Shared owner-host preflight and evidence verification helpers. |
 | `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
 | `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |
 | `Enroll-R3WindowsHello.ps1`, `R3HelloApproval.psm1` | Owner-only standard key enrollment and per-run Hello signature verification. |
@@ -172,7 +174,7 @@ A real run:
 3. Refuses if Windows Sandbox is missing, or if another sandbox is already running (it will not stop someone else's).
 4. Launches `WindowsSandbox.exe` with the rendered file. Inside the guest, the runner:
    - re-hashes the snapshot against the approved digest;
-   - probes the network (IPv4/IPv6 TCP against owner-authorized peers, UDP DNS, and proxy variable presence);
+   - probes the network (IPv4/IPv6 TCP and UDP DNS against documentation addresses by default, or owner-authorized TCP peers and a public resolver when peers are configured; also checks proxy variable presence);
    - probes host shares (writing to the read-only input folder, the host admin share, `\\tsclient`, mapped drives);
    - probes credentials (Credential Manager entries, credential-like variable names, credential files; counts only, no values).
 
