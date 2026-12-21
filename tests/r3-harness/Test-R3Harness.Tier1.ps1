@@ -208,7 +208,7 @@ function Test-StagingCleanup([int]$LockedAttempts) {
 function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
   Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
-  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Sha256File', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Get-BrokerResponseMac', 'Invoke-OwnerApprovalBroker', 'Read-BrokerResponse', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
+  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Sha256File', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Get-BrokerResponseMac', 'Invoke-OwnerApprovalBroker', 'Read-BrokerResponse', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Get-HelloApprovalDeadline', 'Format-HelloApprovalFailure', 'Use-OwnerApproval') {
     $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
     Assert ($null -ne $definition) "found $name in the harness"
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -479,6 +479,37 @@ try {
       Assert ($fixture.launches -eq 1 -and $fixture.refusal -like 'refused/approval*signature verification*') 'a signed answer is not reusable with a new run nonce'
     }
   } -WindowsOnly
+
+  foreach ($faultStep in 'expiry parse', 'challenge', 'sign', 'verify', 'confirm') {
+    Test-Case "Hello $faultStep exception refuses and records only safe diagnostics" {
+      Invoke-GrantScenario {
+        $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+        $id = [guid]::NewGuid().ToString()
+        $privateDetail = " token=$id`r`n" + $ledger + ('x' * 2048)
+        $errorMessage = if ($faultStep -eq 'sign') { "The Windows Hello operation timed out.$privateDetail" } else { $privateDetail }
+        function Throw-HelloFixtureFailure([string]$Step) {
+          if ($faultStep -eq $Step) {
+            throw [InvalidOperationException]::new('Fixture wrapper', [TimeoutException]::new($errorMessage))
+          }
+        }
+        function Get-HelloApprovalDeadline { Throw-HelloFixtureFailure 'expiry parse'; [DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeSeconds() }
+        function New-R3HelloChallenge { Throw-HelloFixtureFailure 'challenge'; return ,([byte[]](1)) }
+        function Invoke-R3HelloSignature { Throw-HelloFixtureFailure 'sign'; return ,([byte[]](2)) }
+        function Test-R3HelloSignature { Throw-HelloFixtureFailure 'verify'; return $true }
+        function Read-Host { Throw-HelloFixtureFailure 'confirm'; return 'YES' }
+        $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
+
+        Invoke-Launch $id $binding
+        $record = Get-Content -Raw (Join-Path $ledger "$id.owner-approval.json") | ConvertFrom-Json
+        $safeMessage = if ($faultStep -eq 'sign') { 'The Windows Hello operation timed out. [remainder redacted]' } else { '[message redacted]' }
+        $expected = "Windows Hello approval failed at ${faultStep}: System.TimeoutException (HRESULT 0x80131505): $safeMessage No fallback is allowed."
+        Assert ($record.reason -ceq $expected) 'ledger records only bounded, safe diagnostic text'
+        Assert ($fixture.refusal -ceq "refused/approval $expected Nothing was launched.") 'evidence refusal receives the same diagnostic'
+        Assert ($record.response.approved -and $record.response.consumed -and -not $record.accepted -and
+          -not $evidence.approval.authenticated -and $fixture.launches -eq 0) 'authenticated broker approval alone cannot launch'
+      }
+    }
+  }
 
   Test-Case 'Hello verification rejects an expired signed challenge' {
     Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local

@@ -720,6 +720,35 @@ function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Bin
   return $null
 }
 
+function Get-HelloApprovalDeadline([object]$Response) {
+  $grantExpiry = ([DateTimeOffset](Get-Prop $Response 'expiresAt')).ToUnixTimeSeconds()
+  [Math]::Min($grantExpiry, [DateTimeOffset]::UtcNow.AddSeconds(120).ToUnixTimeSeconds())
+}
+
+function Format-HelloApprovalFailure([string]$Step, [Exception]$Cause) {
+  # Retain only known message prefixes: exception text can embed paths, input, or credentials.
+  $message = '[message redacted]'
+  foreach ($prefix in @(
+    'Invalid Hello approval challenge.',
+    'The enrolled Windows Hello key could not be opened.',
+    'The Windows Hello challenge expired.',
+    'Windows Hello requires Windows PowerShell 5.1.',
+    'The Windows Runtime task bridge is unavailable.',
+    'The Windows Hello operation timed out.',
+    'PowerShell is in NonInteractive mode. Read and Prompt functionality is not available.',
+    'Access is denied.',
+    'No such interface supported',
+    'The parameter is incorrect.'
+  )) {
+    if ($Cause.Message.StartsWith($prefix, [StringComparison]::Ordinal)) {
+      $message = if ($Cause.Message.Length -eq $prefix.Length) { $prefix } else { "$prefix [remainder redacted]" }
+      break
+    }
+  }
+  $type = Limit-Text $Cause.GetType().FullName 128
+  'Windows Hello approval failed at {0}: {1} (HRESULT 0x{2:X8}): {3} No fallback is allowed.' -f $Step, $type, $Cause.HResult, $message
+}
+
 # Called immediately before the guest starts. Reserves the id first, so a refused, failed or
 # ambiguous attempt still spends it: a retry always needs a fresh owner approval.
 function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
@@ -748,20 +777,26 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
     $reason = $(if ($null -eq $response) { 'The owner approval broker gave no authenticated answer.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
     if (-not $reason -and $answer.exitCode -ne 0) { $reason = 'The owner approval broker gave no approval.' }
     if (-not $reason) {
+      $step = 'expiry parse'
       try {
-        $grantExpiry = ([DateTimeOffset](Get-Prop $response 'expiresAt')).ToUnixTimeSeconds()
-        $deadline = [Math]::Min($grantExpiry, [DateTimeOffset]::UtcNow.AddSeconds(120).ToUnixTimeSeconds())
+        $deadline = Get-HelloApprovalDeadline $response
+        $step = 'challenge'
         $challenge = New-R3HelloChallenge $nonce $record.bindingSha256 $deadline
+        $step = 'sign'
         $signature = Invoke-R3HelloSignature $challenge $deadline
+        $step = 'verify'
         if (-not (Test-R3HelloSignature $preflight.hello.publicKey $signature $nonce $record.bindingSha256 $deadline)) {
           $reason = 'Windows Hello approval was cancelled, expired, or failed signature verification.'
-        } elseif ((Read-Host 'Type YES only if you saw and completed a fresh Windows Hello prompt for this approval; otherwise press Enter to abort') -cne 'YES') {
-          $reason = 'The owner did not confirm a fresh Windows Hello prompt.'
-        } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $deadline) {
-          $reason = 'Windows Hello approval expired before the owner confirmed the prompt.'
+        } else {
+          $step = 'confirm'
+          if ((Read-Host 'Type YES only if you saw and completed a fresh Windows Hello prompt for this approval; otherwise press Enter to abort') -cne 'YES') {
+            $reason = 'The owner did not confirm a fresh Windows Hello prompt.'
+          } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $deadline) {
+            $reason = 'Windows Hello approval expired before the owner confirmed the prompt.'
+          }
         }
       } catch {
-        $reason = 'Windows Hello approval was unavailable or failed; no fallback is allowed.'
+        $reason = Format-HelloApprovalFailure $step $_.Exception.GetBaseException()
       }
     }
     $record.accepted = -not $reason

@@ -91,6 +91,12 @@ public key, signature, challenge, or type of gesture. Windows manages the privat
 and can protect it with hardware when available; the harness does not attest
 the key's backing or prove which gesture Windows accepted.
 
+If expiry parsing, challenge construction, signing, verification, or prompt
+confirmation throws, the harness refuses without a fallback. The approval
+ledger reason and evidence outcome message identify the failed step, exception
+type, and HRESULT. Only recognized safe message text is retained; unknown text
+and trailing details are redacted.
+
 The signature alone does not prove Windows showed a fresh prompt. The owner must
 see and complete one for each approval, or abort. Same-user tampering is out of
 scope: an agent running as the owner can drive the terminal, edit the harness,
