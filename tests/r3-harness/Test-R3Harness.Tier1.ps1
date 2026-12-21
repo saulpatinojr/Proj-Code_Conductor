@@ -120,7 +120,11 @@ function Invoke-Harness([string]$Root, [string]$Hash, [string]$Id, [int]$Timeout
 
 $OkCanary = @{ kind = 'synthetic-canary'; emitBytes = 64; sleepMilliseconds = 0; exitCode = 0 }
 
-function Test-Case([string]$Name, [scriptblock]$Body) {
+function Test-Case([string]$Name, [scriptblock]$Body, [switch]$WindowsOnly) {
+  if ($WindowsOnly -and $PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) {
+    Write-Host "SKIP  $Name (requires Windows CNG)"
+    return
+  }
   try { & $Body; $script:Passed += 1; Write-Host "PASS  $Name" }
   catch { $script:Failures.Add("$Name :: $($_.Exception.Message)"); Write-Host "FAIL  $Name :: $($_.Exception.Message)" }
 }
@@ -199,6 +203,7 @@ function Test-StagingCleanup([int]$LockedAttempts) {
 # owner at the broker's interactive terminal (tests only); -RealBroker keeps the shipped broker
 # call, which this non-interactive test process can never approve.
 function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
+  Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
   foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Sha256File', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Get-BrokerResponseMac', 'Invoke-OwnerApprovalBroker', 'Read-BrokerResponse', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
     $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
@@ -212,8 +217,37 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
   }
   $HarnessRoot = $Source
   $config = Get-Content -Raw (Join-Path $Source 'r3-harness.config.json') | ConvertFrom-Json
-  $evidence = @{ approval = @{ matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null } }
-  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true; unsigned = $false; forge = $false; replay = $false; previousEnvelope = $null }
+  $evidence = @{ approval = @{ matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null } }
+  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true; unsigned = $false; forge = $false; replay = $false; previousEnvelope = $null; helloMode = 'valid'; helloCalls = 0; previousSignature = $null }
+  $softwareKey = $null
+  if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
+    $softwareKey = [Security.Cryptography.RSACng]::new(2048)
+    $publicBlob = $softwareKey.Key.Export([Security.Cryptography.CngKeyBlobFormat]::new('RSAPUBLICBLOB'))
+  } else {
+    # Existing broker-flow tests also run on hosts without Windows CNG.
+    $publicBlob = [byte[]](1)
+    function Test-R3HelloSignature { return $true }
+  }
+  function Read-R3HelloEnrollment {
+    if ($fixture.helloMode -eq 'missing') { throw 'Fixture enrollment unavailable.' }
+    @{ publicKey = $publicBlob; fingerprint = Get-Sha256Bytes $publicBlob }
+  }
+  function Invoke-R3HelloSignature([byte[]]$Challenge, [long]$ExpiresUnixSeconds) {
+    $fixture.helloCalls++
+    if (-not $softwareKey) { return ,([byte[]](1)) }
+    if ($fixture.helloMode -eq 'cancelled') { return $null }
+    if ($fixture.helloMode -eq 'replay') { return ,$fixture.previousSignature }
+    $hash = [Security.Cryptography.HashAlgorithmName]::SHA256
+    $padding = [Security.Cryptography.RSASignaturePadding]::Pkcs1
+    if ($fixture.helloMode -eq 'wrong-key') {
+      $other = [Security.Cryptography.RSACng]::new(2048)
+      try { return ,($other.SignData($Challenge, $hash, $padding)) } finally { $other.Dispose() }
+    }
+    $signature = $softwareKey.SignData($Challenge, $hash, $padding)
+    if ($fixture.helloMode -eq 'forged') { $signature[0] = $signature[0] -bxor 1 }
+    $fixture.previousSignature = $signature
+    return ,$signature
+  }
   $ledger = Join-Path ([IO.Path]::GetTempPath()) ('r3a-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
   $null = New-Item -ItemType Directory -Path $ledger
   $script:Temps.Add($ledger)
@@ -272,7 +306,7 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
     foreach ($key in $Change.Keys) { if ($response.binding.Contains($key)) { $response.binding[$key] = $Change[$key] } else { $response[$key] = $Change[$key] } }
     @{ exitCode = 0; stdout = ($response | ConvertTo-Json -Depth 4 -Compress) }
   }
-  . $Body
+  try { . $Body } finally { if ($softwareKey) { $softwareKey.Dispose() } }
 }
 
 try {
@@ -353,6 +387,7 @@ try {
       $fixture.answer = { param($Id, $Binding) @{ exitCode = 3; stdout = '{"kind":"r3-owner-approval","version":1,"approved":false,"consumed":false,"blocker":"no interactive approver was available"}' } }
       Invoke-Launch $id $binding
       Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*owner did not approve*no interactive approver*') "file plus non-interactive broker refused ($($fixture.refusal))"
+      Assert ($fixture.helloCalls -eq 0) 'typed broker denial cannot reach the Hello signer'
       $id2 = [guid]::NewGuid().ToString()
       $fixture.answer = { param($Id, $Binding) $a = New-OwnerAnswer $Id $Binding; $a.exitCode = 3; $a }
       Invoke-Launch $id2 $binding
@@ -412,6 +447,70 @@ try {
         $fixture.refusal -like '*no authenticated answer*') 'prior authenticated envelope refused under new challenge'
     }
   }
+
+  Test-Case 'Hello approval requires an enrolled key and rejects cancelled, forged, wrong-key and replayed signatures' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
+      foreach ($mode in 'missing', 'cancelled', 'forged', 'wrong-key') {
+        $fixture.helloMode = $mode
+        $before = $fixture.brokerCalls
+        Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+        Assert ($fixture.refusal -like 'refused/approval*Windows Hello*' -and -not $evidence.approval.authenticated -and
+          $null -eq $evidence.approval.userPresence -and $fixture.launches -eq 0) "$mode cannot launch"
+        if ($mode -eq 'missing') { Assert ($fixture.brokerCalls -eq $before) 'missing enrollment stops before the broker' }
+      }
+      $fixture.helloMode = 'valid'
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.launches -eq 1 -and $evidence.approval.authenticated -and $evidence.approval.userPresence -ceq 'windows-hello' -and
+        $evidence.approval.helloPublicKeySha256 -ceq (Get-Sha256Bytes $publicBlob)) 'software-backed fixture proves positive verification'
+      $fixture.helloMode = 'replay'
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.launches -eq 1 -and $fixture.refusal -like 'refused/approval*signature verification*') 'a signed answer is not reusable with a new run nonce'
+    }
+  } -WindowsOnly
+
+  Test-Case 'Hello verification rejects an expired signed challenge' {
+    Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local
+    $key = [Security.Cryptography.RSACng]::new(2048)
+    try {
+      $nonce = 'a' * 64; $binding = 'b' * 64
+      $expiry = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToUnixTimeSeconds()
+      $challenge = New-R3HelloChallenge $nonce $binding $expiry
+      $signature = $key.SignData($challenge, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+      $publicKey = $key.Key.Export([Security.Cryptography.CngKeyBlobFormat]::new('RSAPUBLICBLOB'))
+      Assert (-not (Test-R3HelloSignature $publicKey $signature $nonce $binding $expiry)) 'a correctly signed but expired challenge fails'
+    } finally { $key.Dispose() }
+  } -WindowsOnly
+
+  Test-Case 'Hello enrollment loads only a bounded public key matching the reviewed fingerprint' {
+    Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local
+    $previousHome = $env:CODE_CONDUCTOR_HOME
+    $homeDir = Join-Path ([IO.Path]::GetTempPath()) ('r3-hello-enrollment-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $homeDir
+    $script:Temps.Add($homeDir)
+    $env:CODE_CONDUCTOR_HOME = $homeDir
+    $key = [Security.Cryptography.RSACng]::new(2048)
+    try {
+      $blob = $key.Key.Export([Security.Cryptography.CngKeyBlobFormat]::new('RSAPUBLICBLOB'))
+      $sha = [Security.Cryptography.SHA256]::Create()
+      try { $pin = [BitConverter]::ToString($sha.ComputeHash($blob)).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+      $path = Join-Path $homeDir 'r3-hello-public-key.blob'
+      $missingRefused = $false
+      try { $null = Read-R3HelloEnrollment $Source $pin } catch [Management.Automation.ItemNotFoundException] { $missingRefused = $true }
+      Assert $missingRefused 'missing public key is refused'
+      [IO.File]::WriteAllBytes($path, $blob)
+      Assert ((Read-R3HelloEnrollment $Source $pin).fingerprint -ceq $pin) 'the reviewed public key is accepted'
+      foreach ($case in 'wrong-pin', 'oversized') {
+        $checkPin = $pin
+        if ($case -eq 'wrong-pin') { $checkPin = '0' * 64 }
+        else { [IO.File]::WriteAllBytes($path, [byte[]]::new((16KB + 1))) }
+        $refused = $false
+        try { $null = Read-R3HelloEnrollment $Source $checkPin } catch { $refused = $true }
+        Assert $refused "$case enrollment is refused"
+      }
+    } finally { $key.Dispose(); $env:CODE_CONDUCTOR_HOME = $previousHome }
+  } -WindowsOnly
 
   Test-Case 'owner approval: wrong Node or broker pin refuses before reservation' {
     Invoke-GrantScenario -RealBroker {
@@ -528,7 +627,7 @@ try {
 
   Test-Case 'real mode asks the owner immediately before launch and never uses the dry-run ledger' {
     $text = [IO.File]::ReadAllText((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'))
-    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''[^\r\n]*\r?\n[^\r\n]*\r?\n\s+Initialize-OwnerApprovalLedger \$ledger\s+\$null = Assert-OwnerApprovalPreflight') 'real-mode preflight prepares the ledger first'
+    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''.*?\s+Initialize-OwnerApprovalLedger \$ledger\s+\$null = Assert-OwnerApprovalPreflight') 'real-mode preflight prepares the ledger first'
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
     foreach ($pair in @(@{ fn = 'Invoke-SandboxGuest'; launch = 'Start-Process' }, @{ fn = 'Invoke-RealGuest'; launch = 'Start-VM' })) {
       $body = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $pair.fn }, $false).Body.Extent.Text

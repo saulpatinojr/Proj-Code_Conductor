@@ -29,7 +29,7 @@
     }
   },
   "properties": {
-    "schemaVersion": { "const": 4 },
+    "schemaVersion": { "const": 5 },
     "label": { "const": "SYNTHETIC" },
     "r3ExecutionEnabled": { "const": false },
     "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
@@ -111,12 +111,14 @@
     "approval": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "matched", "consumed", "authenticated", "bindingSha256", "approver", "grantId", "nodeSha256", "brokerSha256"],
+      "required": ["kind", "matched", "consumed", "authenticated", "userPresence", "helloPublicKeySha256", "bindingSha256", "approver", "grantId", "nodeSha256", "brokerSha256"],
       "properties": {
         "kind": { "enum": ["dry-run-ledger", "owner-interactive", null], "description": "Dry runs use the plain test ledger; real mode accepts only the owner's live answer from the ccon r3-approve broker. null when the run stopped before approval." },
         "matched": { "type": "boolean" },
         "consumed": { "type": "boolean" },
-        "authenticated": { "type": "boolean", "description": "True only when the harness accepts an owner approval over the per-attempt authenticated channel and verifies both executable pins. This is not a user-presence attestation." },
+        "authenticated": { "type": "boolean", "description": "True only when the broker channel, both executable pins and the Windows Hello challenge signature all verify." },
+        "userPresence": { "enum": ["windows-hello", null], "description": "Set only after verifying the enrolled Windows Hello key's signature. This is not hardware attestation." },
+        "helloPublicKeySha256": { "$ref": "#/definitions/sha256OrNull", "description": "SHA-256 of the enrolled public key; the key and signature are not stored in evidence." },
         "nodeSha256": { "$ref": "#/definitions/sha256OrNull" },
         "brokerSha256": { "$ref": "#/definitions/sha256OrNull" },
         "bindingSha256": { "$ref": "#/definitions/sha256OrNull", "description": "Digest of the snapshot, operation, timeout, output cap and runner profile the owner approved." },

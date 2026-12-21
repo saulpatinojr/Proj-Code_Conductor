@@ -186,7 +186,7 @@ function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 4; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  schemaVersion = 5; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
   repository = @{ commitSha = $null; dirty = $null }
   mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
@@ -208,7 +208,7 @@ $evidence = [ordered]@{
       credentials = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
     }
   }
-  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
+  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
   snapshot = [ordered]@{ observedSha256 = $null; verifiedBeforeImport = $false; stagedCopySha256 = $null }
   isolation = [ordered]@{
     evidence = 'not-checked'
@@ -692,7 +692,9 @@ function Assert-OwnerApprovalPreflight([string]$Ledger, [string]$Id) {
   }
   $broker = Get-ApprovalBroker
   if (-not $broker) { Stop-Run 'refused' 'approval' 'The owner approval broker (Node and the built broker bundle) is not available; nothing was launched.' }
-  $broker
+  try { $hello = Read-R3HelloEnrollment $HarnessRoot $env:R3_CANARY_HELLO_SHA256 }
+  catch { Stop-Run 'refused' 'approval' 'Windows Hello enrollment is missing, invalid, or does not match the reviewed fingerprint.' }
+  @{ broker = $broker; hello = $hello }
 }
 
 function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Binding) {
@@ -721,7 +723,7 @@ function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Bin
 # Called immediately before the guest starts. Reserves the id first, so a refused, failed or
 # ambiguous attempt still spends it: a retry always needs a fresh owner approval.
 function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
-  $broker = Assert-OwnerApprovalPreflight $Ledger $Id
+  $preflight = Assert-OwnerApprovalPreflight $Ledger $Id
   $reservation = Join-Path $Ledger "$Id.owner-approval.json"
   try { $stream = [IO.File]::Open($reservation, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
   catch {
@@ -740,11 +742,24 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($key); $rng.GetBytes($nonceBytes) } finally { $rng.Dispose() }
     $nonce = [BitConverter]::ToString($nonceBytes).Replace('-', '').ToLowerInvariant()
-    $answer = Invoke-OwnerApprovalBroker $broker $Id $Binding $key $nonce
+    $answer = Invoke-OwnerApprovalBroker $preflight.broker $Id $Binding $key $nonce
     $response = Read-BrokerResponse $answer.stdout $key $nonce
     $record.response = $response
     $reason = $(if ($null -eq $response) { 'The owner approval broker gave no authenticated answer.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
     if (-not $reason -and $answer.exitCode -ne 0) { $reason = 'The owner approval broker gave no approval.' }
+    if (-not $reason) {
+      try {
+        $grantExpiry = ([DateTimeOffset](Get-Prop $response 'expiresAt')).ToUnixTimeSeconds()
+        $deadline = [Math]::Min($grantExpiry, [DateTimeOffset]::UtcNow.AddSeconds(120).ToUnixTimeSeconds())
+        $challenge = New-R3HelloChallenge $nonce $record.bindingSha256 $deadline
+        $signature = Invoke-R3HelloSignature $challenge $deadline
+        if (-not (Test-R3HelloSignature $preflight.hello.publicKey $signature $nonce $record.bindingSha256 $deadline)) {
+          $reason = 'Windows Hello approval was cancelled, expired, or failed signature verification.'
+        }
+      } catch {
+        $reason = 'Windows Hello approval was unavailable or failed; no fallback is allowed.'
+      }
+    }
     $record.accepted = -not $reason
     $record.reason = $reason
   } finally {
@@ -758,6 +773,8 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
   $evidence.approval.matched = $true
   $evidence.approval.consumed = $true
   $evidence.approval.authenticated = $true
+  $evidence.approval.userPresence = 'windows-hello'
+  $evidence.approval.helloPublicKeySha256 = $preflight.hello.fingerprint
   $evidence.approval.bindingSha256 = $record.bindingSha256
   $evidence.approval.approver = 'interactive-terminal'
   $evidence.approval.grantId = [string](Get-Prop $response 'approvalId')
@@ -819,6 +836,8 @@ try {
   if (-not $DryRun) {
     $evidence.approval.kind = 'owner-interactive'
     $grantBinding = New-GrantBinding $ApprovedSnapshotSha256 $TimeoutSeconds $MaxOutputBytes (Get-RunnerProfileSha256 $backend (Get-Prop $config 'realMode'))
+    try { Import-Module (Join-Path $HarnessRoot 'R3HelloApproval.psm1') -Scope Local }
+    catch { Stop-Run 'refused' 'approval' 'The Windows Hello approval module is unavailable.' }
     Initialize-OwnerApprovalLedger $ledger
     $null = Assert-OwnerApprovalPreflight $ledger $ApprovalId
   } else {
