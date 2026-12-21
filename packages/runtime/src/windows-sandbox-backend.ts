@@ -414,13 +414,54 @@ export function rsaPublicKeyFromBcryptBlob(blob: Buffer): KeyObject {
  * `Invoke-R3HelloSignature` call, which shows the Windows Hello prompt. The module is not
  * trusted: every signature is verified by the backend against the fingerprinted enrolled key.
  */
+/** Reads the owner's enrolled Windows Hello public key blob from `<Code Conductor home>`; undefined when none is enrolled. */
+export function enrolledHelloPublicKey(env: NodeJS.ProcessEnv = process.env): Buffer | undefined {
+  return nodeWindowsSandboxHost().readFile(join(conductorHome(env), HELLO_ENROLLMENT_FILE), MAX_HELLO_KEY_BYTES);
+}
+
+/**
+ * Asks the owner's enrolled Windows Hello key to sign `challenge` through the harness's
+ * `R3HelloApproval.psm1` in Windows PowerShell 5.1, which shows the Windows Hello prompt.
+ * Resolves undefined when cancelled, failed, aborted or malformed. The result is untrusted:
+ * every caller verifies it against the fingerprinted enrolled key.
+ */
+export function invokeWindowsHelloSignature(options: { harnessRoot: string; env?: NodeJS.ProcessEnv }, challenge: Buffer, expiresUnixSeconds: number, signal: AbortSignal): Promise<Buffer | undefined> {
+  const env = options.env ?? process.env;
+  return new Promise<Buffer | undefined>((resolveSignature) => {
+    const shell = join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const script = "$ErrorActionPreference = 'Stop'; Import-Module -Name $env:R3_HELLO_MODULE -Scope Local; "
+      + '$s = Invoke-R3HelloSignature ([Convert]::FromBase64String($env:R3_HELLO_CHALLENGE)) ([long]$env:R3_HELLO_EXPIRES); '
+      + 'if ($s) { [Convert]::ToBase64String($s) }';
+    let settled = false;
+    const finish = (value: Buffer | undefined): void => { if (!settled) { settled = true; resolveSignature(value); } };
+    if (signal.aborted) { finish(undefined); return; }
+    let child: ChildProcess;
+    try {
+      child = spawn(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...env, R3_HELLO_MODULE: join(resolve(options.harnessRoot), HELLO_MODULE_FILE), R3_HELLO_CHALLENGE: challenge.toString('base64'), R3_HELLO_EXPIRES: String(expiresUnixSeconds) },
+      });
+    } catch { finish(undefined); return; }
+    let stdout = '';
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => { stdout += chunk; if (stdout.length > MAX_HELLO_SIGNATURE_BYTES * 2) child.kill(); });
+    const abort = (): void => { child.kill(); finish(undefined); };
+    signal.addEventListener('abort', abort, { once: true });
+    child.on('error', () => finish(undefined));
+    child.on('close', (code) => {
+      signal.removeEventListener('abort', abort);
+      const text = stdout.trim();
+      finish(code === 0 && /^[A-Za-z0-9+/]{16,}={0,2}$/.test(text) ? Buffer.from(text, 'base64') : undefined);
+    });
+  });
+}
+
 export function windowsHelloOwnerPresence(options: { harnessRoot: string; env?: NodeJS.ProcessEnv; describe?: (text: string) => void }): WindowsHelloOwnerPresence {
   const env = options.env ?? process.env;
   const describe = options.describe ?? ((text: string) => { process.stderr.write(text); });
-  const files = nodeWindowsSandboxHost();
   return {
-    publicKey: () => files.readFile(join(conductorHome(env), HELLO_ENROLLMENT_FILE), MAX_HELLO_KEY_BYTES),
-    sign: (request, signal) => new Promise<Buffer | undefined>((resolveSignature) => {
+    publicKey: () => enrolledHelloPublicKey(env),
+    sign: (request, signal) => {
       describe([
         '\nArchitect Code Conductor: Windows Hello approval for ONE Windows Sandbox launch.',
         `  launch: ${request.launchId}`,
@@ -429,31 +470,8 @@ export function windowsHelloOwnerPresence(options: { harnessRoot: string; env?: 
         `  launch binding: ${request.bindingSha256}`,
         'Complete the Windows Hello prompt only if you started this launch. Cancel it otherwise.\n',
       ].join('\n'));
-      const shell = join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const script = "$ErrorActionPreference = 'Stop'; Import-Module -Name $env:R3_HELLO_MODULE -Scope Local; "
-        + '$s = Invoke-R3HelloSignature ([Convert]::FromBase64String($env:R3_HELLO_CHALLENGE)) ([long]$env:R3_HELLO_EXPIRES); '
-        + 'if ($s) { [Convert]::ToBase64String($s) }';
-      let settled = false;
-      const finish = (value: Buffer | undefined): void => { if (!settled) { settled = true; resolveSignature(value); } };
-      let child: ChildProcess;
-      try {
-        child = spawn(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
-          stdio: ['ignore', 'pipe', 'ignore'],
-          env: { ...env, R3_HELLO_MODULE: join(resolve(options.harnessRoot), HELLO_MODULE_FILE), R3_HELLO_CHALLENGE: request.challenge.toString('base64'), R3_HELLO_EXPIRES: String(request.expiresUnixSeconds) },
-        });
-      } catch { finish(undefined); return; }
-      let stdout = '';
-      child.stdout?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => { stdout += chunk; if (stdout.length > MAX_HELLO_SIGNATURE_BYTES * 2) child.kill(); });
-      const abort = (): void => { child.kill(); finish(undefined); };
-      signal.addEventListener('abort', abort, { once: true });
-      child.on('error', () => finish(undefined));
-      child.on('close', (code) => {
-        signal.removeEventListener('abort', abort);
-        const text = stdout.trim();
-        finish(code === 0 && /^[A-Za-z0-9+/]{16,}={0,2}$/.test(text) ? Buffer.from(text, 'base64') : undefined);
-      });
-    }),
+      return invokeWindowsHelloSignature({ harnessRoot: options.harnessRoot, env }, request.challenge, request.expiresUnixSeconds, signal);
+    },
   };
 }
 

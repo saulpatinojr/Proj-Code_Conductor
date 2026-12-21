@@ -314,7 +314,23 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   still blocks every R3 provider assignment. Tests use a mocked host, guest and
   Hello key; no real guest has been launched through this route yet, so it is
   unverified on a host until the owner-run canary
-  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). R4 stays blocked.
+  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)).
+- R4 is available only as one protected route, `ccon r4-run`: one pre-declared
+  action (target, acting identity, operation and parameters, blast radius,
+  recovery) is planned with no side effect, then executed only after the plan
+  matches the owner-reviewed digest, the owner approves the exact action in an
+  interactive terminal, and a fresh owner Windows Hello signature over that
+  binding verifies; drift or expiry refuses before the one-use grant is spent,
+  and recovery runs after a failure. The only adapter that can execute is the
+  owner-local `local-marker` canary (create, verify and remove one marker file
+  outside the checkout); cloud adapters are refused and no R4 path uses a
+  credential or the network. Tests use a mocked adapter, approver and Hello key
+  plus the real marker adapter in a temporary directory; the owner-run canary
+  (`tests/r4-harness/Start-R4Canary.ps1`) has not been run, so the Windows Hello
+  step is unverified on a host
+  ([details](HANDOFFS.md#r4-protected-path-ccon-r4-run)). Live cloud R4 work stays
+  blocked until the owner separately authorizes a named target, identity,
+  operation and recovery.
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is
@@ -327,7 +343,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   remain unverified. The harness does not enforce Windows' no-cache behavior:
   the owner must see and complete a fresh Hello prompt for every approval or
   abort before launch. No-cache and VBS-enclave provisioning need a future native
-  helper. Same-user tampering remains out of scope. R3 and R4 execution remain disabled.
+  helper. Same-user tampering remains out of scope. The standalone harness itself enables neither R3 nor R4 execution.
 
 ## Incremental knowledge parsing follow-up
 

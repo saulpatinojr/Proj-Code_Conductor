@@ -105,8 +105,8 @@ blocked.
 `launchProtectedRun` in `packages/runtime/src/protected-launch.ts` is the only
 place a protected R3 launch can start. Its only caller is the R3 protected path
 below (`ccon r3-run`); `executeTask` and `ccon run` still block every R3
-provider assignment before any provider, gate, worktree or approval request,
-and R4 stays blocked.
+provider assignment before any provider, gate, worktree or approval request.
+R4 never reaches this launcher; it has its own path (`ccon r4-run`, below).
 
 - **Exact staged bytes.** `stageCommittedSnapshot` writes the raw committed blob
   bytes of the reviewed source tree (read with `git cat-file`, never a checkout,
@@ -152,7 +152,7 @@ and R4 stays blocked.
 `windowsSandboxBackend` in `packages/runtime/src/windows-sandbox-backend.ts` is
 the first real `IsolatedBackend`. It is reached only through the R3 protected
 path below, not through `executeTask` or `ccon run`, adds no operation beyond
-`synthetic-canary`, and R4 stays blocked. No real launch has been run through
+`synthetic-canary`, and no R4 action reaches it. No real launch has been run through
 it; its tests use a mocked host and guest, plus one Windows-only read-only
 qualification test that never starts a sandbox and is skipped elsewhere.
 
@@ -279,6 +279,48 @@ Windows Sandbox is the only backend it can dispatch to.
 - **Evidence.** The tests (`tests/runtime/protected-r3.test.ts`) use a mocked
   host, guest and Hello key. No real guest has run through this route; it is
   unverified on a host until the owner runs it.
+
+### R4 protected path (`ccon r4-run`)
+
+`runProtectedR4Action` in `packages/runtime/src/protected-r4.ts`, exposed as
+`ccon r4-run`, is the only way R4 work executes. `executeTask` and `ccon run`
+still block R4 before any provider, gate or approval. It implements the R4
+sequence in [AUTHENTICATION.md](AUTHENTICATION.md#what-r4-can-do-today-ccon-r4-run)
+for one pre-declared action against one explicit target, through a narrow
+`R4Adapter` (read-only identity check and plan; `execute`, `verify`, `recover`).
+
+- **What it can run.** Only the `local-marker` adapter: create one
+  `ccon-r4-canary-*.txt` file in an existing owner-chosen directory outside the
+  checkout and Code Conductor home (never overwriting), verify it, and remove it
+  only if it still has the planned content. `azure`, `aws` and `google-cloud`
+  are refused placeholders; no cloud credential, network call or live cloud
+  change is reachable.
+- **Plan.** `ccon r4-run <action.json> --plan` checks the declaration and
+  identity and records the plan and its SHA-256 with no side effect.
+- **Run.** `ccon r4-run <action.json> --plan-sha256 <sha256>
+  --owner-hello-sha256 <sha256>` re-plans and refuses a different plan; shows the
+  target, acting identity, operation, blast radius, recovery, plan and binding
+  digest in this terminal for a typed confirmation code (a non-interactive
+  terminal cannot approve); issues a one-use in-process grant; and requires a
+  fresh owner Windows Hello signature over that binding (the R3 Hello key and
+  module, with an R4-specific binding digest), verified against the recorded
+  fingerprint.
+- **Fail closed.** A changed declaration, identity or target state, or an
+  expired approval, refuses after Hello without spending the grant. Once
+  execution starts the grant is spent: a failed, ambiguous or unverified result
+  runs recovery and is reported with the recovery outcome, and any retry needs a
+  new plan and approval. Every run writes `r4-run.json` (and the plan) under
+  `<conductor home>/r4-runs/<run id>/`.
+- **Owner canary (one command).** From a clean local `main` equal to
+  `origin/main`, in an interactive Windows PowerShell 5.1 console:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`.
+  It asks only for the recorded Hello fingerprint and a scratch directory,
+  builds the CLI, plans, then hands the approval and Hello prompts to the owner;
+  it never answers them.
+- **Evidence.** `tests/runtime/protected-r4.test.ts` and `tests/cli/r4-run.test.ts`
+  use a mocked adapter, approver and Hello key, plus the real marker adapter in a
+  temporary directory. The owner canary has not been run; the Windows Hello step
+  and the marker adapter on the owner's host are unverified until it is.
 
 ### Backend evaluation (2026-12-19)
 
