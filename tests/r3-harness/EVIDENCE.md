@@ -45,3 +45,24 @@ The observation is limited to outbound TCP handshakes visible in `SynSent`
 under the current user. It can miss short-lived connections, UDP, or traffic
 not attributed to that process tree. A negative observation is not proof that
 the host saw no egress, and it does not replace the guest's kill rule.
+
+Schema v4 records `approval.nodeSha256` and `approval.brokerSha256`. Before
+calling the broker, the harness checks the resolved absolute Node executable
+against the owner-reviewed `R3_CANARY_NODE_SHA256` and the absolute built
+broker entry against `realMode.brokerEntrySha256` in the tracked config. The
+owner must obtain the Node digest independently; hashing the same executable
+and accepting that value as the pin does not establish provenance.
+
+The broker authenticates the exact response JSON (including the binding
+digest and grant claims) with HMAC-SHA-256 and a fresh per-attempt key and
+nonce. The harness verifies the MAC before trusting the response, and sets
+`approval.authenticated: true` only after both pins and the approval checks
+pass. The key is passed in the process environment and is not recorded.
+This rejects unsigned, modified and replayed responses; it is not a
+third-party signature or attestation of human presence.
+
+An agent running as the same OS user can still drive the interactive prompt,
+change the trusted pins or their artifacts (including broker imports), or
+access this process's secrets. A separate OS principal or OS/hardware-mediated
+user-presence check (for example Windows Hello) remains a blocker for R3
+enablement. The synthetic harness does not enable R3 or R4 execution.

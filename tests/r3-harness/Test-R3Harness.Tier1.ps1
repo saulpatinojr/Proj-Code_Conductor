@@ -200,39 +200,59 @@ function Test-StagingCleanup([int]$LockedAttempts) {
 # call, which this non-interactive test process can never approve.
 function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
-  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Invoke-OwnerApprovalBroker', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
+  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Sha256File', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Get-BrokerResponseMac', 'Invoke-OwnerApprovalBroker', 'Read-BrokerResponse', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
     $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
     Assert ($null -ne $definition) "found $name in the harness"
     . ([scriptblock]::Create($definition.Extent.Text))
   }
-  foreach ($variable in '$GrantOperation', '$MaxBrokerOutputBytes', '$ApprovalPattern') {
+  foreach ($variable in '$GrantOperation', '$MaxBrokerOutputBytes', '$ApprovalPattern', '$Sha256Pattern') {
     $assignment = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq $variable }, $false)
     Assert ($null -ne $assignment) "found $variable"
     . ([scriptblock]::Create($assignment.Extent.Text))
   }
   $HarnessRoot = $Source
-  $evidence = @{ approval = @{ matched = $false; consumed = $false; bindingSha256 = $null; approver = $null; grantId = $null } }
-  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true }
+  $config = Get-Content -Raw (Join-Path $Source 'r3-harness.config.json') | ConvertFrom-Json
+  $evidence = @{ approval = @{ matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null } }
+  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true; unsigned = $false; forge = $false; replay = $false; previousEnvelope = $null }
   $ledger = Join-Path ([IO.Path]::GetTempPath()) ('r3a-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
   $null = New-Item -ItemType Directory -Path $ledger
   $script:Temps.Add($ledger)
   function Stop-Run { param($Status, $Reason, $Message) $fixture.refusal = "$Status/$Reason $Message"; throw 'R3HarnessStop' }
   if (-not $RealBroker) {
     function Get-ApprovalBroker { if ($fixture.available) { @{ node = 'node'; cli = 'stub' } } else { $null } }
-    function Invoke-OwnerApprovalBroker { param($Id, $Binding) $fixture.brokerCalls++; & $fixture.answer $Id $Binding }
+    function Invoke-OwnerApprovalBroker {
+      param($Broker, $Id, $Binding, $Key, $Nonce)
+      $fixture.brokerCalls++
+      $answer = & $fixture.answer $Id $Binding
+      if ($fixture.replay) { return @{ exitCode = 0; stdout = $fixture.previousEnvelope } }
+      if ($answer.stdout -and -not $fixture.unsigned) {
+        $mac = Get-BrokerResponseMac $Key $Nonce $answer.stdout
+        if ($fixture.forge) { $mac = '0' * 64 }
+        $answer.stdout = @{ payload = $answer.stdout; mac = $mac } | ConvertTo-Json -Compress
+        $fixture.previousEnvelope = $answer.stdout
+      }
+      $answer
+    }
   } else {
     # The shipped broker and arguments, with piped (never a terminal) stdin so the result does not
     # depend on whether this suite itself was started from an interactive console.
     function Invoke-OwnerApprovalBroker {
-      param($Id, $Binding)
+      param($Broker, $Id, $Binding, $Key, $Nonce)
       $fixture.brokerCalls++
-      $broker = Get-ApprovalBroker
       $previousHome = $env:CODE_CONDUCTOR_HOME
+      $previousKey = $env:R3_BROKER_KEY
+      $previousNonce = $env:R3_BROKER_NONCE
       $env:CODE_CONDUCTOR_HOME = Join-Path $ledger 'conductor-home'
       try {
-        $out = '' | & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
+        $env:R3_BROKER_KEY = [BitConverter]::ToString($Key).Replace('-', '').ToLowerInvariant()
+        $env:R3_BROKER_NONCE = $Nonce
+        $out = '' | & $Broker.node $Broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
         $code = $LASTEXITCODE
-      } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
+      } finally {
+        $env:CODE_CONDUCTOR_HOME = $previousHome
+        $env:R3_BROKER_KEY = $previousKey
+        $env:R3_BROKER_NONCE = $previousNonce
+      }
       @{ exitCode = $code; stdout = (@($out) -join "`n") }
     }
   }
@@ -322,14 +342,61 @@ try {
       . ([scriptblock]::Create($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerProfileSha256' }, $false).Extent.Text))
       $binding = New-GrantBinding ('1' * 64) 120 65536 (Get-RunnerProfileSha256 'windows-sandbox' $config.realMode)
       $id = [guid]::NewGuid().ToString()
-      $available = [bool](Get-ApprovalBroker)
-      Invoke-Launch $id $binding
+      $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      $previousPin = $env:R3_CANARY_NODE_SHA256
+      try {
+        # Test fixture only: this check proves the non-interactive refusal, not release provenance.
+        if ($node) { $env:R3_CANARY_NODE_SHA256 = Get-Sha256File $node.Source }
+        $available = [bool](Get-ApprovalBroker)
+        Invoke-Launch $id $binding
+      } finally { $env:R3_CANARY_NODE_SHA256 = $previousPin }
       if ($available) {
         Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*owner did not approve*no interactive approver*') "real broker refused without a terminal ($($fixture.refusal))"
       } else {
         Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*broker*not available*') "no built broker refused ($($fixture.refusal))"
         Write-Host '    (packages/cli/dist not built: the real broker path was not exercised)'
       }
+    }
+  }
+
+  Test-Case 'owner approval: unsigned, forged and replayed authentication never launches' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
+      foreach ($variant in 'unsigned', 'forge') {
+        $fixture[$variant] = $true
+        Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+        Assert ($fixture.launches -eq 0 -and -not $evidence.approval.authenticated -and
+          $fixture.refusal -like '*no authenticated answer*') "$variant response refused"
+        $fixture[$variant] = $false
+      }
+      $fixture.answer = { param($Id, $Binding) $a = New-OwnerAnswer $Id $Binding; $a.exitCode = 3; $a }
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.refusal -like '*gave no approval*') 'first response authenticated but did not grant approval'
+      $fixture.replay = $true
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.launches -eq 0 -and -not $evidence.approval.authenticated -and
+        $fixture.refusal -like '*no authenticated answer*') 'prior authenticated envelope refused under new challenge'
+    }
+  }
+
+  Test-Case 'owner approval: wrong Node or broker pin refuses before reservation' {
+    Invoke-GrantScenario -RealBroker {
+      function Get-Command { [CmdletBinding()]param($Name, $CommandType) @{ Source = (Join-Path $ledger 'node.exe') } }
+      function Test-Path { param($LiteralPath, $PathType) $PathType -eq 'Leaf' }
+      function Get-Sha256File { param($Path) if ($Path -like '*node.exe') { '1' * 64 } else { '2' * 64 } }
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $previousPin = $env:R3_CANARY_NODE_SHA256
+      try {
+        $env:R3_CANARY_NODE_SHA256 = '3' * 64
+        Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+        Assert ($fixture.refusal -like '*owner-reviewed SHA-256 pin*') 'Node pin mismatch'
+        $env:R3_CANARY_NODE_SHA256 = '1' * 64
+        Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+        Assert ($fixture.refusal -like '*tracked SHA-256 pin*') 'broker pin mismatch'
+        Assert ($fixture.brokerCalls -eq 0 -and $fixture.launches -eq 0 -and
+          -not $evidence.approval.authenticated -and @(Get-ChildItem -LiteralPath $ledger).Count -eq 0) 'neither mismatch reserves an id or calls the broker'
+      } finally { $env:R3_CANARY_NODE_SHA256 = $previousPin }
     }
   }
 
@@ -369,7 +436,7 @@ try {
       $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
       Invoke-Launch $id $binding
       $record = Get-Content -Raw (Join-Path $ledger "$id.owner-approval.json") | ConvertFrom-Json
-      Assert ($fixture.launches -eq 1 -and $evidence.approval.consumed -and $evidence.approval.approver -eq 'interactive-terminal' -and $evidence.approval.grantId -match '^[a-f0-9-]{36}$' -and $evidence.approval.bindingSha256 -eq (Get-BindingSha256 $binding)) 'owner approval launched once with evidence'
+      Assert ($fixture.launches -eq 1 -and $evidence.approval.consumed -and $evidence.approval.authenticated -and $evidence.approval.approver -eq 'interactive-terminal' -and $evidence.approval.grantId -match '^[a-f0-9-]{36}$' -and $evidence.approval.bindingSha256 -eq (Get-BindingSha256 $binding)) 'owner approval launched once with evidence'
       Assert ($record.accepted -eq $true -and $record.response.approved -eq $true) 'decision recorded'
       Invoke-Launch $id $binding
       Assert ($fixture.launches -eq 1 -and $fixture.refusal -like '*already been used*' -and $fixture.brokerCalls -eq 1) "reused id refused without asking ($($fixture.refusal))"
@@ -428,7 +495,7 @@ try {
 
   Test-Case 'real mode asks the owner immediately before launch and never uses the dry-run ledger' {
     $text = [IO.File]::ReadAllText((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'))
-    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''[^\r\n]*\r?\n[^\r\n]*\r?\n\s+Initialize-OwnerApprovalLedger \$ledger\s+Assert-OwnerApprovalPreflight') 'real-mode preflight prepares the ledger first'
+    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''[^\r\n]*\r?\n[^\r\n]*\r?\n\s+Initialize-OwnerApprovalLedger \$ledger\s+\$null = Assert-OwnerApprovalPreflight') 'real-mode preflight prepares the ledger first'
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
     foreach ($pair in @(@{ fn = 'Invoke-SandboxGuest'; launch = 'Start-Process' }, @{ fn = 'Invoke-RealGuest'; launch = 'Start-VM' })) {
       $body = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $pair.fn }, $false).Body.Extent.Text

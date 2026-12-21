@@ -186,7 +186,7 @@ function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 3; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  schemaVersion = 4; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
   repository = @{ commitSha = $null; dirty = $null }
   mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
@@ -208,7 +208,7 @@ $evidence = [ordered]@{
       credentials = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
     }
   }
-  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null }
+  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
   snapshot = [ordered]@{ observedSha256 = $null; verifiedBeforeImport = $false; stagedCopySha256 = $null }
   isolation = [ordered]@{
     evidence = 'not-checked'
@@ -611,17 +611,63 @@ function Get-BindingSha256([object]$Binding) {
 function Get-ApprovalBroker {
   $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'index.js'))
-  if (-not $node -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
-  @{ node = $node.Source; cli = $cli }
+  if (-not $node -or -not [IO.Path]::IsPathRooted($node.Source) -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
+  $nodePath = [IO.Path]::GetFullPath($node.Source)
+  $nodePin = $env:R3_CANARY_NODE_SHA256
+  $brokerPin = Get-Prop (Get-Prop $config 'realMode') 'brokerEntrySha256'
+  try {
+    $evidence.approval.nodeSha256 = Get-Sha256File $nodePath
+    $evidence.approval.brokerSha256 = Get-Sha256File $cli
+  } catch {
+    Stop-Run 'refused' 'approval' 'Could not hash the approval broker or its Node executable.'
+  }
+  if ($nodePin -cnotmatch $Sha256Pattern -or $evidence.approval.nodeSha256 -cne $nodePin) {
+    Stop-Run 'refused' 'approval' 'The Node executable does not match the owner-reviewed SHA-256 pin.'
+  }
+  if ($brokerPin -cnotmatch $Sha256Pattern -or $evidence.approval.brokerSha256 -cne $brokerPin) {
+    Stop-Run 'refused' 'approval' 'The built approval broker does not match the tracked SHA-256 pin.'
+  }
+  @{ node = $nodePath; cli = $cli }
 }
 
-# Runs the broker with this terminal as its stdin and stderr (the owner's prompt) and captures only
-# its stdout, one JSON line. Nothing secret is passed: every argument is part of the shown binding.
-function Invoke-OwnerApprovalBroker([string]$Id, [object]$Binding) {
-  $broker = Get-ApprovalBroker
-  if (-not $broker) { return @{ exitCode = -1; stdout = '' } }
-  $out = & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
-  @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
+function Get-BrokerResponseMac([byte[]]$Key, [string]$Nonce, [string]$Payload) {
+  $hmac = [Security.Cryptography.HMACSHA256]::new($Key)
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes("r3-broker-response-v1|$Nonce|$Payload")
+    [BitConverter]::ToString($hmac.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+  } finally { $hmac.Dispose() }
+}
+
+# Keep stdin and stderr on the owner's terminal. The one-use key is not a command argument.
+function Invoke-OwnerApprovalBroker([object]$Broker, [string]$Id, [object]$Binding, [byte[]]$Key, [string]$Nonce) {
+  $previous = @{}
+  foreach ($name in 'R3_BROKER_KEY', 'R3_BROKER_NONCE', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE') {
+    $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+  }
+  try {
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    $env:R3_BROKER_KEY = [BitConverter]::ToString($Key).Replace('-', '').ToLowerInvariant()
+    $env:R3_BROKER_NONCE = $Nonce
+    $out = & $Broker.node $Broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
+    @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
+  } finally {
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+  }
+}
+
+function Read-BrokerResponse([string]$Stdout, [byte[]]$Key, [string]$Nonce) {
+  if (-not $Stdout -or $Stdout.Length -gt $MaxBrokerOutputBytes) { return $null }
+  try { $envelope = ConvertFrom-Json -InputObject $Stdout } catch { return $null }
+  $payload = Get-Prop $envelope 'payload'
+  $mac = Get-Prop $envelope 'mac'
+  if ($payload -isnot [string] -or $mac -isnot [string] -or $mac.Length -ne 64 -or $mac -cnotmatch $Sha256Pattern) { return $null }
+  $expected = Get-BrokerResponseMac $Key $Nonce $payload
+  $difference = 0
+  for ($i = 0; $i -lt $expected.Length; $i++) {
+    $difference = $difference -bor ([int]$expected[$i] -bxor [int]$mac[$i])
+  }
+  if ($difference -ne 0) { return $null }
+  try { ConvertFrom-Json -InputObject $payload } catch { return $null }
 }
 
 function Initialize-OwnerApprovalLedger([string]$Ledger) {
@@ -644,7 +690,9 @@ function Assert-OwnerApprovalPreflight([string]$Ledger, [string]$Id) {
   foreach ($suffix in '.consumed.json', '.owner-approval.json') {
     if (Test-Path -LiteralPath (Join-Path $Ledger "$Id$suffix")) { Stop-Run 'refused' 'approval' 'This approval id has already been used; a retry needs a fresh owner approval.' }
   }
-  if (-not (Get-ApprovalBroker)) { Stop-Run 'refused' 'approval' 'The owner approval broker (node and packages/cli/dist) is not available; nothing was launched.' }
+  $broker = Get-ApprovalBroker
+  if (-not $broker) { Stop-Run 'refused' 'approval' 'The owner approval broker (node and packages/cli/dist) is not available; nothing was launched.' }
+  $broker
 }
 
 function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Binding) {
@@ -673,7 +721,7 @@ function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Bin
 # Called immediately before the guest starts. Reserves the id first, so a refused, failed or
 # ambiguous attempt still spends it: a retry always needs a fresh owner approval.
 function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
-  Assert-OwnerApprovalPreflight $Ledger $Id
+  $broker = Assert-OwnerApprovalPreflight $Ledger $Id
   $reservation = Join-Path $Ledger "$Id.owner-approval.json"
   try { $stream = [IO.File]::Open($reservation, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
   catch {
@@ -686,24 +734,30 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
   $record = [ordered]@{ requestId = $Id; bindingSha256 = (Get-BindingSha256 $Binding); reservedAt = (Get-Now); response = $null; accepted = $false; reason = $null }
   $response = $null
   $reason = 'The owner approval broker failed; nothing was approved.'
+  $key = [byte[]]::new(32)
+  $nonceBytes = [byte[]]::new(32)
   try {
-    $answer = Invoke-OwnerApprovalBroker $Id $Binding
-    if ($answer.stdout.Length -gt 0 -and $answer.stdout.Length -le $MaxBrokerOutputBytes) {
-      try { $response = $answer.stdout | ConvertFrom-Json } catch { $response = $null }
-    }
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($key); $rng.GetBytes($nonceBytes) } finally { $rng.Dispose() }
+    $nonce = [BitConverter]::ToString($nonceBytes).Replace('-', '').ToLowerInvariant()
+    $answer = Invoke-OwnerApprovalBroker $broker $Id $Binding $key $nonce
+    $response = Read-BrokerResponse $answer.stdout $key $nonce
     $record.response = $response
-    $reason = $(if ($null -eq $response) { 'The owner approval broker gave no approval.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
+    $reason = $(if ($null -eq $response) { 'The owner approval broker gave no authenticated answer.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
     if (-not $reason -and $answer.exitCode -ne 0) { $reason = 'The owner approval broker gave no approval.' }
     $record.accepted = -not $reason
     $record.reason = $reason
   } finally {
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 6))
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Dispose()
+    [Array]::Clear($key, 0, $key.Length)
+    try {
+      $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 6))
+      $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
   }
   if ($reason) { Stop-Run 'refused' 'approval' "$reason Nothing was launched." }
   $evidence.approval.matched = $true
   $evidence.approval.consumed = $true
+  $evidence.approval.authenticated = $true
   $evidence.approval.bindingSha256 = $record.bindingSha256
   $evidence.approval.approver = 'interactive-terminal'
   $evidence.approval.grantId = [string](Get-Prop $response 'approvalId')
@@ -766,7 +820,7 @@ try {
     $evidence.approval.kind = 'owner-interactive'
     $grantBinding = New-GrantBinding $ApprovedSnapshotSha256 $TimeoutSeconds $MaxOutputBytes (Get-RunnerProfileSha256 $backend (Get-Prop $config 'realMode'))
     Initialize-OwnerApprovalLedger $ledger
-    Assert-OwnerApprovalPreflight $ledger $ApprovalId
+    $null = Assert-OwnerApprovalPreflight $ledger $ApprovalId
   } else {
   $evidence.approval.kind = 'dry-run-ledger'
   if (Test-Path -LiteralPath $consumedPath) { Stop-Run 'refused' 'approval' 'Approval has already been consumed.' }
