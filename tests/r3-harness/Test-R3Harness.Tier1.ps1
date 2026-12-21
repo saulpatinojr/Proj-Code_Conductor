@@ -442,6 +442,9 @@ try {
     Assert ($first.approval.consumed -and $first.snapshot.verifiedBeforeImport -and $first.snapshot.stagedCopySha256 -eq $hash) 'approval consumed and bytes verified'
     Assert ($first.isolation.evidence -eq 'mocked' -and $first.output.bytes -eq 64 -and -not $first.output.truncated) 'mocked isolation and bounded output'
     Assert ($first.backend -eq 'windows-sandbox' -and $first.guest.resultImported -and $first.guest.hashVerified -and $first.guest.observedSha256 -eq $hash) 'guest re-verified the approved bytes'
+    Assert ($first.guest.startedAt -and $first.guest.endedAt -and
+      ([DateTime]$first.guest.startedAt) -le ([DateTime]$first.guest.endedAt)) 'guest reports ordered start and end times'
+    Assert ($null -eq $first.repository.commitSha -and $null -eq $first.repository.dirty) 'copied fixture does not claim Git provenance'
     Assert ($first.guest.probes.evidence -eq 'mocked' -and $first.guest.probes.network.blocked -and $first.guest.probes.network.attempted -eq 0) 'probes mocked, none attempted'
     Assert ($null -ne $first.sandbox.renderedSha256 -and $first.isolation.noNetwork.passed -and $first.isolation.noSharedMounts.passed -and $first.isolation.noHostControlInterfaces.passed) 'rendered sandbox config passed its checks'
     # PowerShell 7 ConvertFrom-Json yields [DateTime] for ISO strings and [long] for integers; the schema check must accept both.

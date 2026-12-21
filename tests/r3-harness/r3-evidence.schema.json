@@ -5,7 +5,7 @@
   "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "localAllowlistSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
   "definitions": {
     "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
     "probe": {
@@ -29,11 +29,20 @@
     }
   },
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "label": { "const": "SYNTHETIC" },
     "r3ExecutionEnabled": { "const": false },
     "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
     "mode": { "enum": ["dry-run", "real"] },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commitSha", "dirty"],
+      "properties": {
+        "commitSha": { "type": ["string", "null"], "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
+        "dirty": { "type": ["boolean", "null"], "description": "Worktree status at preflight, including untracked files. Null means Git provenance was unavailable." }
+      }
+    },
     "localAllowlistSha256": { "$ref": "#/definitions/sha256OrNull", "description": "SHA-256 of the exact owner-local allowlist bytes that passed the host gate, or null if it did not pass or was not checked. The hostname is not recorded." },
     "inputs": {
       "type": "object",
@@ -69,11 +78,13 @@
     "guest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["resultImported", "hashVerified", "observedSha256", "probes"],
+      "required": ["resultImported", "hashVerified", "observedSha256", "startedAt", "endedAt", "probes"],
       "properties": {
         "resultImported": { "type": "boolean" },
         "hashVerified": { "type": ["boolean", "null"], "description": "In-guest SHA-256 check of the imported snapshot against the approved digest." },
         "observedSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "startedAt": { "type": ["string", "null"], "format": "date-time" },
+        "endedAt": { "type": ["string", "null"], "format": "date-time" },
         "probes": {
           "type": "object",
           "additionalProperties": false,

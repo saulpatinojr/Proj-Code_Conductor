@@ -54,6 +54,27 @@ function Get-Sha256Bytes([byte[]]$Bytes) {
   try { ([BitConverter]::ToString($sha.ComputeHash($Bytes)) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
 }
 function Get-Now { (Get-Date).ToUniversalTime().ToString('o') }
+function Get-RepositoryProvenance {
+  $unknown = @{ commitSha = $null; dirty = $null }
+  $root = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..'))
+  if (-not (Test-Path -LiteralPath (Join-Path $root '.git'))) { return $unknown }
+  $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $git) { return $unknown }
+  $arguments = @('--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', $root)
+  $commit = & $git.Source @arguments rev-parse --verify HEAD 2>$null
+  if ($LASTEXITCODE -ne 0 -or $commit -isnot [string] -or $commit -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') { return $unknown }
+  $status = @(& $git.Source @arguments status --porcelain=v1 --untracked-files=normal 2>$null)
+  if ($LASTEXITCODE -ne 0) { return @{ commitSha = $commit; dirty = $null } }
+  @{ commitSha = $commit; dirty = ($status.Count -gt 0) }
+}
+function ConvertTo-EvidenceTime([object]$Value) {
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime().ToString('o') }
+  $date = [DateTimeOffset]::MinValue
+  if ($Value -is [string] -and [DateTimeOffset]::TryParseExact($Value, 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$date)) {
+    return $date.UtcDateTime.ToString('o')
+  }
+  return $null
+}
 function Limit-Text([string]$Text, [int]$Max) { if ($Text.Length -gt $Max) { $Text.Substring(0, $Max) } else { $Text } }
 
 function Remove-Staging([string]$Path) {
@@ -148,7 +169,8 @@ function Get-LocalHostAllowlistSha256([string]$MachineName) {
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 2; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  schemaVersion = 3; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  repository = @{ commitSha = $null; dirty = $null }
   mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistSha256 = $null
   inputs = [ordered]@{
     approvedSnapshotSha256 = $(if ($ApprovedSnapshotSha256 -cmatch $Sha256Pattern) { $ApprovedSnapshotSha256 } else { $null })
@@ -160,6 +182,7 @@ $evidence = [ordered]@{
   sandbox = [ordered]@{ templateSha256 = $null; runnerSha256 = $null; renderedSha256 = $null }
   guest = [ordered]@{
     resultImported = $false; hashVerified = $null; observedSha256 = $null
+    startedAt = $null; endedAt = $null
     probes = [ordered]@{
       evidence = 'not-run'
       network = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
@@ -447,6 +470,11 @@ function Import-GuestResult([string]$Path) {
   try { $result = Read-BoundedJson $Path $MaxRecordBytes } catch { Stop-Run 'stopped' 'isolation' 'The guest result could not be read; the run is void.' }
   if ((Get-Prop $result 'runId') -cne $runId -or (Get-Prop $result 'label') -cne 'SYNTHETIC') { Stop-Run 'stopped' 'isolation' 'The guest result does not belong to this SYNTHETIC run; the run is void.' }
   $evidence.guest.resultImported = $true
+  $evidence.guest.startedAt = ConvertTo-EvidenceTime (Get-Prop $result 'startedAt')
+  $evidence.guest.endedAt = ConvertTo-EvidenceTime (Get-Prop $result 'endedAt')
+  if (-not $evidence.guest.startedAt -or -not $evidence.guest.endedAt -or $evidence.guest.startedAt -cgt $evidence.guest.endedAt) {
+    Stop-Run 'stopped' 'isolation' 'The guest timing record is missing or invalid; the run is void.'
+  }
   $observed = [string](Get-Prop $result 'observedSha256')
   $evidence.guest.observedSha256 = $(if ($observed -cmatch $Sha256Pattern) { $observed } else { $null })
   $evidence.guest.hashVerified = ((Get-Prop $result 'hashVerified') -eq $true) -and ($observed -ceq $ApprovedSnapshotSha256)
@@ -617,6 +645,7 @@ function Set-Isolation([object]$Result) {
 }
 
 try {
+  $evidence.repository = Get-RepositoryProvenance
   if ($ApprovedSnapshotSha256 -cnotmatch $Sha256Pattern) { Stop-Run 'refused' 'invalid-input' 'Approved snapshot digest must be 64 lowercase hex characters.' }
   if ($ApprovalId -cnotmatch $ApprovalPattern) { Stop-Run 'refused' 'invalid-input' 'Approval id must be a lowercase UUID v4.' }
   if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 600) { Stop-Run 'refused' 'invalid-input' 'Timeout must be 1 to 600 seconds.' }

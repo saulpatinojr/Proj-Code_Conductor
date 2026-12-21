@@ -26,6 +26,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $result = [ordered]@{
   label = 'SYNTHETIC'; runId = $null; hashVerified = $false; observedSha256 = $null
+  startedAt = [DateTime]::UtcNow.ToString('o'); endedAt = $null
   probeMode = $null; probes = $null; workloadRan = $false; exitCode = $null; error = $null
 }
 
@@ -124,6 +125,7 @@ try {
   $message = [string]$_.Exception.Message
   $result.error = $message.Substring(0, [Math]::Min(256, $message.Length))
 } finally {
+  $result.endedAt = [DateTime]::UtcNow.ToString('o')
   $temp = Join-Path $OutputRoot 'result.tmp'
   [IO.File]::WriteAllText($temp, ($result | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
   Move-Item -LiteralPath $temp -Destination (Join-Path $OutputRoot 'result.json') -Force
