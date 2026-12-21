@@ -305,8 +305,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - R3 execution remains blocked. A fail-closed protected launch boundary
   (exact staged committed bytes, one-use grant bound to the full launch binding,
   recheck before and after atomic consumption) exists but is not wired to
-  `ccon run`, and no isolated backend qualified on the evaluated host; its
-  tests use mocked backends only ([details](HANDOFFS.md#protected-launch-boundary-fail-closed)).
+  `ccon run`. A Windows Sandbox `IsolatedBackend` that reuses the pinned harness
+  template, guest runner, probes and kill rule now exists, but it is not wired
+  to `executeTask` or any command, has not launched a real guest, and is
+  tested with a mocked host and guest plus a Windows-only read-only
+  qualification check ([details](HANDOFFS.md#windows-sandbox-backend-exists-not-wired)).
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is

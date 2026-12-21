@@ -12,8 +12,9 @@ import type { ProtectedApprovalGate, ProtectedRunApprovalContext, ProtectedRunne
  * effective runner profile, and rechecks all of them immediately before an isolated
  * backend may start. It does not establish isolation itself: a backend must present
  * observed qualification evidence that the independent runner-profile trust authority
- * vouches for. No built-in backend qualifies, and `executeTask` still blocks every R3
- * assignment; nothing here is reachable from `ccon run`.
+ * vouches for. Only `windowsSandboxBackend` (./windows-sandbox-backend.ts) can report
+ * observed evidence, and `executeTask` still blocks every R3 assignment; nothing here is
+ * reachable from `ccon run`.
  */
 
 const SHA256 = /^[a-f0-9]{64}$/;

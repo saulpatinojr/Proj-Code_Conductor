@@ -146,6 +146,65 @@ before any provider, gate, worktree or approval request, and R4 stays blocked.
 - **Untrusted results.** Guest output is bounded, redacted and labelled
   untrusted in a redacted audit record.
 
+### Windows Sandbox backend (exists, not wired)
+
+`windowsSandboxBackend` in `packages/runtime/src/windows-sandbox-backend.ts` is
+the first real `IsolatedBackend`. It is **not** connected to `executeTask`,
+`ccon run` or any CLI command, adds no operation beyond `synthetic-canary`, and
+R3 and R4 execution stay blocked. No real launch has been run through it; its
+tests use a mocked host and guest, plus one Windows-only read-only
+qualification test that never starts a sandbox and is skipped elsewhere.
+
+It reuses the reviewed harness mechanics unchanged: the pinned
+`r3-sandbox.wsb.template` and `R3GuestRunner.ps1` (pins read from
+`r3-harness.config.json`), the guest's hash check, live no-peer probes and
+kill rule, a host-side timeout and output cap, and disposal of every
+`WindowsSandbox` process.
+
+- **Qualification (observed host evidence only).** `qualify()` never starts a
+  guest. It requires a Windows host, reads and hashes `WindowsSandbox.exe`,
+  re-hashes the template and runner against their pins, renders the template
+  and checks it element by element (networking off; only the per-run
+  read-only input and writable output folders; clipboard, printer, audio,
+  video and vGPU off; protected client on; no unknown or repeated setting; the
+  pinned logon command), refuses when another sandbox is running, and observes
+  the launcher's Windows SID. Any missing observation reports `unavailable`.
+  The record is deterministic: `identitySha256` is the SID digest,
+  `imageSha256` covers the Windows Sandbox executable, OS release and
+  architecture, and `toolchainSha256` covers the two pins and the logon
+  command. Its digest is the effective runner profile, which the independent
+  trust authority must still vouch for at issue and consumption.
+- **Launch.** Only after `launchProtectedRun` has consumed the one-use grant
+  and rechecked everything, the backend refuses anything but the fixed
+  `synthetic-canary` arguments or a snapshot without `canary.json`, re-checks
+  the host and pins, writes the sealed bytes as a deterministic stored ZIP, the
+  pinned runner and a live no-peer `r3-run.json` into a new private run
+  folder, re-hashes them, renders and checks the configuration again, and
+  starts exactly one sandbox. Its own guest budget is the runtime limit minus
+  the disposal timeout and a five-second margin (a smaller limit is refused),
+  so a timed-out guest is stopped and its disposal confirmed before
+  `launchProtectedRun`'s own timer fires. It stops the guest at the output
+  cap, that budget, cancellation or five seconds after the guest writes its
+  result, terminates only process ids currently named `WindowsSandbox`, and
+  confirms disposal only when no such process remains.
+- **Attribution.** The backend reports the approved snapshot digest as
+  imported only when the guest's archive hash matches the staged archive, the
+  result belongs to this launch, every probe is blocked, every no-peer socket
+  code is `NetworkUnreachable` or `HostUnreachable` with no proxy, the workload
+  ran and disposal is confirmed. Otherwise it reports no import, so
+  `launchProtectedRun` returns `ambiguous` and the spent grant is never
+  reused. Unconfirmed disposal leaves the output unread.
+- **Approval.** The backend cannot approve. Approval stays with
+  `ProtectedApprovalGate` and the caller's trust authority. The wiring slice
+  must issue grants only through the owner broker with Windows Hello, as the
+  harness does; no agent or non-interactive process may approve.
+
+Limits: the guest's probe results are self-reported by the pinned runner; the
+output folder is a writable host share by design; disposal relies on process
+names that have not been observed on a host with Windows Sandbox enabled; the
+SID digest identifies the launching account, not a separate protected
+principal. Same-user tampering remains out of scope.
+
 ### Backend evaluation (2026-12-19)
 
 Only one backend type is acceptable: a disposable, offline VM per launch with
@@ -162,9 +221,9 @@ backend:
 | Docker Desktop | engine not running; containers share one VM and kernel | not qualifying |
 | QEMU, VirtualBox, VMware | executables not found | not available |
 
-No backend was installed and no host setting was changed. Therefore no
-backend adapter is shipped, `unavailableIsolatedBackend` is the only built-in
-backend, and R3 execution remains blocked. The launch tests use labelled mocked
+No backend was installed and no host setting was changed. At that evaluation no
+backend adapter was shipped and `unavailableIsolatedBackend` was the only built-in
+backend; the Windows Sandbox backend above was added later. R3 execution remains blocked. The launch tests use labelled mocked
 backends: they prove binding, recheck, one-use consumption and fail-closed
 ordering, not isolation. Enabling R3 execution still requires a real backend
 whose controls are observed on a host, inert synthetic canary runs against it,
