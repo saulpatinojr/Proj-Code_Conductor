@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { constants as cryptoConstants, createHash, createHmac, generateKeyPairSync, sign as rsaSign, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,17 +11,57 @@ import {
   stageCommittedSnapshot, type GuestLaunchRequest, type ProtectedLaunchBinding, type SealedSnapshot,
 } from '../../packages/runtime/src/protected-launch.js';
 import {
-  checkSandboxConfig, crc32, GUEST_LOGON_COMMAND, nodeWindowsSandboxHost, renderSandboxConfig, sealedSnapshotArchive,
-  WINDOWS_SANDBOX_BACKEND_ID, WINDOWS_SANDBOX_FINDINGS, windowsSandboxBackend, windowsSandboxPinsFromHarness, type WindowsSandboxHostOps,
+  checkSandboxConfig, crc32, GUEST_LOGON_COMMAND, helloChallenge, nodeWindowsSandboxHost, ownerPresenceBindingSha256, renderSandboxConfig, rsaPublicKeyFromBcryptBlob, sealedSnapshotArchive,
+  WINDOWS_SANDBOX_BACKEND_ID, WINDOWS_SANDBOX_FINDINGS, windowsSandboxBackend, windowsSandboxPinsFromHarness,
+  type OwnerPresenceRequest, type WindowsHelloOwnerPresence, type WindowsSandboxHostOps,
 } from '../../packages/runtime/src/windows-sandbox-backend.js';
 
 // The Windows Sandbox host and guest here are MOCKED test doubles, except in the Windows-only
 // read-only qualification test. These tests prove staging, ordering, the kill rule and
 // fail-closed results; they are not evidence of guest isolation. No test starts a real sandbox.
+// The owner's Windows Hello key is replaced by a test RSA key; no Hello prompt is ever shown.
 
 const HARNESS = resolve('tests/r3-harness');
 const { pins, workload } = windowsSandboxPinsFromHarness(HARNESS);
 const sha256 = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
+
+/** A BCRYPT RSAPUBLICBLOB, the format the harness enrolls from Windows Hello. */
+function bcryptBlob(publicKey: KeyObject): Buffer {
+  const jwk = publicKey.export({ format: 'jwk' });
+  const e = Buffer.from(jwk.e!, 'base64url');
+  const n = Buffer.from(jwk.n!, 'base64url');
+  const header = Buffer.alloc(24);
+  header.writeUInt32LE(0x31415352, 0); header.writeUInt32LE(n.length * 8, 4); header.writeUInt32LE(e.length, 8); header.writeUInt32LE(n.length, 12);
+  return Buffer.concat([header, e, n]);
+}
+const OWNER = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const OWNER_BLOB = bcryptBlob(OWNER.publicKey);
+const OWNER_SHA = sha256(OWNER_BLOB);
+const STRANGER = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+type HelloMode = 'sign' | 'cancel' | 'throw' | 'stranger' | 'other-binding' | 'late' | 'wait-for-abort';
+/** Test double for the owner's Hello key; `sign` stands in for the owner completing the prompt. */
+function helloOwner(events: string[] = [], mode: HelloMode = 'sign', clock?: { offset: number }) {
+  const requests: OwnerPresenceRequest[] = [];
+  const presence: WindowsHelloOwnerPresence = {
+    publicKey: () => OWNER_BLOB,
+    async sign(request, signal) {
+      events.push('hello');
+      requests.push(request);
+      const signWith = (key: KeyObject, bytes: Buffer): Buffer => rsaSign('sha256', bytes, { key, padding: cryptoConstants.RSA_PKCS1_PADDING });
+      switch (mode) {
+        case 'cancel': return undefined;
+        case 'throw': throw new Error('Hello unavailable');
+        case 'stranger': return signWith(STRANGER.privateKey, request.challenge);
+        case 'other-binding': return signWith(OWNER.privateKey, Buffer.from(request.challenge.toString('ascii').replace(request.bindingSha256, 'f'.repeat(64)), 'ascii'));
+        case 'late': clock!.offset += 10 * 60_000; return signWith(OWNER.privateKey, request.challenge);
+        case 'wait-for-abort': await new Promise((done) => signal.addEventListener('abort', done, { once: true })); return undefined;
+        default: return signWith(OWNER.privateKey, request.challenge);
+      }
+    },
+  };
+  return { presence, requests };
+}
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -97,8 +137,9 @@ function fakeHost(script: GuestScript = {}, overrides: Partial<WindowsSandboxHos
   return { host, events, state, executable };
 }
 
-const backendFor = (host: WindowsSandboxHostOps) => windowsSandboxBackend({
+const backendFor = (host: WindowsSandboxHostOps, presence: WindowsHelloOwnerPresence = helloOwner().presence) => windowsSandboxBackend({
   harnessRoot: HARNESS, pins, workload, workRoot: scratch('cc-wsb-work-'), host, pollMs: 1, startupGraceMs: 200, disposalTimeoutMs: 50,
+  ownerHelloPublicKeySha256: OWNER_SHA, ownerPresence: presence,
 });
 
 const approve: Approver = { decide: async () => ({ approved: true, approver: 'test-principal' }) };
@@ -125,9 +166,10 @@ function canaryRepository() {
   return { root, base, baseTree: git('rev-parse', `${base}^{tree}`), source, sourceTree: git('rev-parse', `${source}^{tree}`) };
 }
 
-async function protectedLaunch(script: GuestScript = {}, limits = { timeoutMs: 20_000, maxOutputBytes: 4096 }) {
+async function protectedLaunch(script: GuestScript = {}, limits = { timeoutMs: 20_000, maxOutputBytes: 4096 }, hello: HelloMode = 'sign') {
   const fake = fakeHost(script);
-  const backend = backendFor(fake.host);
+  const owner = helloOwner(fake.events, hello);
+  const backend = backendFor(fake.host, owner.presence);
   const qualifyOnce = backend.qualify.bind(backend);
   backend.qualify = () => { fake.events.push('qualify'); return qualifyOnce(); };
   const qualification = await qualifyOnce();
@@ -151,7 +193,7 @@ async function protectedLaunch(script: GuestScript = {}, limits = { timeoutMs: 2
   gate.consume = (...args: Parameters<typeof gate.consume>) => { fake.events.push('consume'); return consume(...args); };
   const current = { reviewedAssignmentSha256: binding.reviewedAssignmentSha256, policySha256: binding.policySha256, baseTree: repo.baseTree, sourceTree: repo.sourceTree };
   const run = () => launchProtectedRun({ gate, backend, approvalId: issued.approvalId ?? '', binding, snapshotRoot: snapshot.root, recheck: () => current });
-  return { ...fake, backend, binding, run };
+  return { ...fake, backend, binding, owner, run };
 }
 
 describe('Windows Sandbox backend qualification (mocked host observations)', () => {
@@ -182,11 +224,49 @@ describe('Windows Sandbox backend qualification (mocked host observations)', () 
 
   it('never qualifies when the template or guest runner differs from its pin', async () => {
     const host = fakeHost().host;
-    const template = windowsSandboxBackend({ harnessRoot: HARNESS, pins: { ...pins, templateSha256: '0'.repeat(64) }, workRoot: scratch('cc-wsb-work-'), host });
-    const runner = windowsSandboxBackend({ harnessRoot: HARNESS, pins: { ...pins, runnerSha256: '0'.repeat(64) }, workRoot: scratch('cc-wsb-work-'), host });
+    const template = windowsSandboxBackend({ harnessRoot: HARNESS, pins: { ...pins, templateSha256: '0'.repeat(64) }, workRoot: scratch('cc-wsb-work-'), host, ownerHelloPublicKeySha256: OWNER_SHA, ownerPresence: helloOwner().presence });
+    const runner = windowsSandboxBackend({ harnessRoot: HARNESS, pins: { ...pins, runnerSha256: '0'.repeat(64) }, workRoot: scratch('cc-wsb-work-'), host, ownerHelloPublicKeySha256: OWNER_SHA, ownerPresence: helloOwner().presence });
     expect((await template.qualify()).findings.join(' ')).toMatch(/r3-sandbox\.wsb\.template differs from its pin/);
     expect((await runner.qualify()).findings.join(' ')).toMatch(/R3GuestRunner\.ps1 differs from its pin/);
     expect((await template.qualify()).evidence).toBe('unavailable');
+  });
+
+  it.each([
+    ['no enrolled owner Hello key', { publicKey: () => undefined }, /No owner Windows Hello key is enrolled/],
+    ['an enrolled key that differs from the recorded fingerprint', { publicKey: () => bcryptBlob(STRANGER.publicKey) }, /does not match the independently recorded fingerprint/],
+  ] as const)('never qualifies with %s', async (_name, override, finding) => {
+    const qualification = await backendFor(fakeHost().host, { ...helloOwner().presence, ...override }).qualify();
+    expect(qualification.evidence).toBe('unavailable');
+    expect(qualification.findings.join(' ')).toMatch(finding);
+  });
+
+  it('binds the owner Hello key fingerprint into the runner profile', async () => {
+    const host = fakeHost().host;
+    const stranger = bcryptBlob(STRANGER.publicKey);
+    const other = windowsSandboxBackend({ harnessRoot: HARNESS, pins, workRoot: scratch('cc-wsb-work-'), host, ownerHelloPublicKeySha256: sha256(stranger), ownerPresence: { ...helloOwner().presence, publicKey: () => stranger } });
+    const mine = await backendFor(host).qualify();
+    const theirs = await other.qualify();
+    expect(theirs.evidence).toBe('observed');
+    expect(theirs.toolchainSha256).not.toBe(mine.toolchainSha256);
+    expect(qualificationSha256(theirs)).not.toBe(qualificationSha256(mine));
+  });
+
+  it('refuses to build without a recorded owner Hello fingerprint', () => {
+    expect(() => windowsSandboxBackend({ harnessRoot: HARNESS, pins, workRoot: scratch('cc-wsb-work-'), host: fakeHost().host, ownerHelloPublicKeySha256: '' })).toThrow(/Hello key fingerprint/);
+  });
+});
+
+describe('owner Windows Hello key handling', () => {
+  it('uses the harness challenge format', () => {
+    expect(helloChallenge('a'.repeat(64), 'b'.repeat(64), 1_800_000_000).toString('ascii')).toBe(`r3-windows-hello-approval-v1|${'a'.repeat(64)}|${'b'.repeat(64)}|1800000000`);
+    expect(() => helloChallenge('A'.repeat(64), 'b'.repeat(64), 1)).toThrow(/Invalid Hello approval challenge/);
+  });
+
+  it('reads the enrolled RSAPUBLICBLOB and refuses short or malformed keys', () => {
+    expect(rsaPublicKeyFromBcryptBlob(OWNER_BLOB).asymmetricKeyDetails?.modulusLength).toBe(2048);
+    expect(() => rsaPublicKeyFromBcryptBlob(bcryptBlob(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey))).toThrow(/at least 2048 bits/);
+    expect(() => rsaPublicKeyFromBcryptBlob(OWNER_BLOB.subarray(0, OWNER_BLOB.length - 1))).toThrow(/malformed/);
+    expect(() => rsaPublicKeyFromBcryptBlob(Buffer.alloc(64))).toThrow(/not an RSA public key blob/);
   });
 });
 
@@ -251,7 +331,7 @@ describe('Windows Sandbox backend through launchProtectedRun (mocked guest)', ()
     const h = await protectedLaunch();
     const result = await h.run();
     expect(result).toMatchObject({ status: 'completed', launched: true, grantConsumed: true });
-    expect(h.events).toEqual(['qualify', 'consume', 'qualify', 'start']);
+    expect(h.events).toEqual(['qualify', 'consume', 'qualify', 'hello', 'start']);
     const report = h.backend.lastReport()!;
     expect(report).toMatchObject({ stopReason: 'completed', attributed: true, guestDisposed: true, stagingRemoved: true, problems: [] });
     expect(report.guest?.probes.network.blocked).toBe(true);
@@ -311,7 +391,8 @@ describe('Windows Sandbox backend through launchProtectedRun (mocked guest)', ()
     expect(h.state.terminated).toEqual([4243]);
   });
 
-  it('reports ambiguous and leaves output unread when disposal cannot be confirmed', async () => {    const h = await protectedLaunch({ stuck: true });
+  it('reports ambiguous and leaves output unread when disposal cannot be confirmed', async () => {
+    const h = await protectedLaunch({ stuck: true });
     const result = await h.run();
     expect(result).toMatchObject({ status: 'ambiguous', grantConsumed: true, audit: { guestDisposed: false, descendantsStopped: false } });
     expect(result.blocker).toMatch(/disposal or descendant termination was not confirmed/);
@@ -348,11 +429,79 @@ describe('Windows Sandbox backend launch refusals (mocked host)', () => {
     expect(backend.lastReport()!.detail).toMatch(/no time to stop and dispose/);
   });
 
-  it('refuses without starting a guest when another sandbox appears before launch', async () => {    const fake = fakeHost({}, { sandboxProcessIds: () => [99] });
+  it('refuses without starting a guest when another sandbox appears before launch', async () => {
+    const fake = fakeHost({}, { sandboxProcessIds: () => [99] });
     const backend = backendFor(fake.host);
     expect((await backend.launch(request())).importedSnapshotSha256).toBe('');
     expect(fake.state.started).toBe(0);
     expect(backend.lastReport()!.detail).toMatch(/already running/);
+  });
+
+  it('asks the owner to sign this exact launch and starts the guest only after the signature verifies', async () => {
+    const fake = fakeHost();
+    const owner = helloOwner(fake.events);
+    const backend = backendFor(fake.host, owner.presence);
+    const outcome = await backend.launch(request());
+    expect(outcome.importedSnapshotSha256).toBe('e'.repeat(64));
+    expect(fake.events).toEqual(['hello', 'start']);
+    const asked = owner.requests[0]!;
+    expect(asked).toMatchObject({ launchId: 'launch-1', snapshotSha256: 'e'.repeat(64), operation: 'synthetic-canary', timeoutMs: 20_000, maxOutputBytes: 1024 });
+    expect(asked.bindingSha256).toBe(ownerPresenceBindingSha256({ ...asked, templateSha256: pins.templateSha256, runnerSha256: pins.runnerSha256, helloPublicKeySha256: OWNER_SHA }));
+    expect(asked.challenge.toString('ascii')).toMatch(new RegExp(`^r3-windows-hello-approval-v1\\|[a-f0-9]{64}\\|${asked.bindingSha256}\\|${asked.expiresUnixSeconds}$`));
+    expect(backend.lastReport()!.ownerPresence).toEqual({ bindingSha256: asked.bindingSha256, helloPublicKeySha256: OWNER_SHA, verified: true });
+  });
+
+  it('uses a fresh challenge for every launch', async () => {
+    const fake = fakeHost();
+    const owner = helloOwner(fake.events);
+    const backend = backendFor(fake.host, owner.presence);
+    await backend.launch(request());
+    await backend.launch(request());
+    expect(owner.requests).toHaveLength(2);
+    expect(owner.requests[0]!.challenge.equals(owner.requests[1]!.challenge)).toBe(false);
+  });
+
+  it.each([
+    ['the owner cancels the Hello prompt', 'cancel', /cancelled, failed or timed out/],
+    ['Hello fails', 'throw', /cancelled, failed or timed out/],
+    ['a key other than the enrolled owner key signs', 'stranger', /does not verify against the enrolled owner key/],
+    ['the signature covers a different launch binding', 'other-binding', /does not verify against the enrolled owner key/],
+    ['the signature arrives after the challenge expired', 'late', /expired/],
+  ] as const)('starts nothing when %s', async (_name, mode, detail) => {
+    const clock = { offset: 0 };
+    const fake = fakeHost({}, { now: () => Date.now() + clock.offset });
+    const owner = helloOwner(fake.events, mode, clock);
+    const backend = backendFor(fake.host, owner.presence);
+    const outcome = await backend.launch(request());
+    expect(outcome).toMatchObject({ importedSnapshotSha256: '', guestDisposed: true });
+    expect(fake.state.started).toBe(0);
+    expect(fake.events).toEqual(['hello']);
+    expect(backend.lastReport()).toMatchObject({ stopReason: 'refused', guestStarted: false, stagingRemoved: true, ownerPresence: { verified: false } });
+    expect(backend.lastReport()!.detail).toMatch(detail);
+  });
+
+  it('starts nothing when the launch is cancelled while the owner is being asked', async () => {
+    const fake = fakeHost();
+    const backend = backendFor(fake.host, helloOwner(fake.events, 'wait-for-abort').presence);
+    const controller = new AbortController();
+    const pending = backend.launch(request({ signal: controller.signal }));
+    await new Promise((done) => setTimeout(done, 10));
+    controller.abort();
+    expect((await pending).importedSnapshotSha256).toBe('');
+    expect(fake.state.started).toBe(0);
+    expect(backend.lastReport()).toMatchObject({ stopReason: 'aborted', guestStarted: false });
+  });
+});
+
+describe('owner Windows Hello through launchProtectedRun (mocked guest)', () => {
+  it('spends the grant but launches nothing when the owner declines Hello', async () => {
+    const h = await protectedLaunch({}, undefined, 'cancel');
+    const result = await h.run();
+    expect(result).toMatchObject({ status: 'ambiguous', grantConsumed: true });
+    expect(h.events).toEqual(['qualify', 'consume', 'qualify', 'hello']);
+    expect(h.state.started).toBe(0);
+    expect((await h.run()).status).toBe('blocked');
+    expect(h.owner.requests).toHaveLength(1);
   });
 });
 
@@ -360,7 +509,9 @@ describe('Windows Sandbox backend launch refusals (mocked host)', () => {
 // a sandbox. Elsewhere it is skipped, and the skip is reported by name.
 describe.skipIf(process.platform !== 'win32')('Windows Sandbox backend on a real Windows host (read-only qualification; skipped on non-Windows)', () => {
   it('qualifies from observed host evidence or reports exactly why it cannot', async () => {
-    const backend = windowsSandboxBackend({ harnessRoot: HARNESS, pins, workload, workRoot: scratch('cc-wsb-real-') });
+    // The owner's recorded fingerprint when set; otherwise qualification reports why it is unavailable.
+    const recorded = /^[a-f0-9]{64}$/.test(process.env.R3_CANARY_HELLO_SHA256 ?? '') ? process.env.R3_CANARY_HELLO_SHA256! : '0'.repeat(64);
+    const backend = windowsSandboxBackend({ harnessRoot: HARNESS, pins, workload, workRoot: scratch('cc-wsb-real-'), ownerHelloPublicKeySha256: recorded });
     const qualification = await backend.qualify();
     if (qualification.evidence === 'observed') {
       expect(qualificationProblems(qualification)).toEqual([]);

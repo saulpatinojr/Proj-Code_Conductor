@@ -168,16 +168,24 @@ kill rule, a host-side timeout and output cap, and disposal of every
   read-only input and writable output folders; clipboard, printer, audio,
   video and vGPU off; protected client on; no unknown or repeated setting; the
   pinned logon command), refuses when another sandbox is running, and observes
-  the launcher's Windows SID. Any missing observation reports `unavailable`.
+  the launcher's Windows SID. It also reads the owner's enrolled Windows Hello
+  public key (`r3-hello-public-key.blob` in the Code Conductor home, as
+  enrolled by `Enroll-R3WindowsHello.ps1`) and requires its SHA-256 to equal
+  the fingerprint the caller passes as `ownerHelloPublicKeySha256` (the value
+  the owner recorded for the canary). Any missing observation, missing
+  enrollment or fingerprint mismatch reports `unavailable`.
   The record is deterministic: `identitySha256` is the SID digest,
   `imageSha256` covers the Windows Sandbox executable, OS release and
-  architecture, and `toolchainSha256` covers the two pins and the logon
-  command. Its digest is the effective runner profile, which the independent
-  trust authority must still vouch for at issue and consumption.
+  architecture, and `toolchainSha256` covers the two pins, the logon command
+  and the owner Hello key fingerprint. Its digest is the effective runner
+  profile, which the independent trust authority must still vouch for at
+  issue and consumption, so vouching for the profile also vouches for the
+  owner key.
 - **Launch.** Only after `launchProtectedRun` has consumed the one-use grant
   and rechecked everything, the backend refuses anything but the fixed
   `synthetic-canary` arguments or a snapshot without `canary.json`, re-checks
-  the host and pins, writes the sealed bytes as a deterministic stored ZIP, the
+  the host and pins, and then requires owner presence (below) before it writes
+  anything. It then writes the sealed bytes as a deterministic stored ZIP, the
   pinned runner and a live no-peer `r3-run.json` into a new private run
   folder, re-hashes them, renders and checks the configuration again, and
   starts exactly one sandbox. Its own guest budget is the runtime limit minus
@@ -194,16 +202,40 @@ kill rule, a host-side timeout and output cap, and disposal of every
   ran and disposal is confirmed. Otherwise it reports no import, so
   `launchProtectedRun` returns `ambiguous` and the spent grant is never
   reused. Unconfirmed disposal leaves the output unread.
-- **Approval.** The backend cannot approve. Approval stays with
-  `ProtectedApprovalGate` and the caller's trust authority. The wiring slice
-  must issue grants only through the owner broker with Windows Hello, as the
-  harness does; no agent or non-interactive process may approve.
+- **Owner presence (Windows Hello).** Before staging or starting anything,
+  every launch needs a fresh Windows Hello signature from the owner. The
+  backend computes a binding over the launch id, approved snapshot digest,
+  staged archive digest, operation, runtime and output limits, template and
+  runner pins and the owner key fingerprint; builds the harness challenge
+  `r3-windows-hello-approval-v1|nonce|binding|expiry` with a new random nonce
+  and an expiry of at most 120 seconds (taken from the runtime limit); and
+  verifies the RSA PKCS#1 SHA-256 signature against the fingerprinted
+  enrolled key. The default signer shows the launch details on the terminal
+  and calls `Invoke-R3HelloSignature` from the harness's
+  `R3HelloApproval.psm1` in Windows PowerShell 5.1, which raises the Windows
+  Hello prompt. The signer is not trusted: a cancelled, failed, late,
+  replayed or wrongly bound signature, or one from another key, starts
+  nothing. The grant is already spent at that point, so `launchProtectedRun`
+  returns `ambiguous` and a retry needs a fresh grant.
+- **Approval.** The backend cannot approve; it can only verify a Hello
+  signature, and producing one needs the owner's Hello gesture (PIN or
+  biometric) on this host, which an agent cannot supply. Grant issuance stays
+  with `ProtectedApprovalGate`, its interactive approver and the caller's
+  trust authority, unchanged. Neither layer alone is enough: a grant from any
+  approver still cannot start a guest without the owner's Hello signature for
+  that exact launch, and a Hello signature cannot start one without a
+  matching unspent grant and a vouched runner profile.
 
 Limits: the guest's probe results are self-reported by the pinned runner; the
 output folder is a writable host share by design; disposal relies on process
 names that have not been observed on a host with Windows Sandbox enabled; the
 SID digest identifies the launching account, not a separate protected
-principal. Same-user tampering remains out of scope.
+principal. The Hello signer path has not been run on a host: whether the
+Windows Hello prompt appears for a Windows PowerShell child of Node is
+unverified, and unlike the canary there is no typed confirmation after the
+prompt. Anyone who knows the owner's Windows Hello PIN can still answer the
+prompt, so the PIN must never be shared with an agent session. Same-user
+tampering remains out of scope.
 
 ### Backend evaluation (2026-12-19)
 

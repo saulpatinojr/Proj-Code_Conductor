@@ -306,10 +306,13 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   (exact staged committed bytes, one-use grant bound to the full launch binding,
   recheck before and after atomic consumption) exists but is not wired to
   `ccon run`. A Windows Sandbox `IsolatedBackend` that reuses the pinned harness
-  template, guest runner, probes and kill rule now exists, but it is not wired
-  to `executeTask` or any command, has not launched a real guest, and is
-  tested with a mocked host and guest plus a Windows-only read-only
-  qualification check ([details](HANDOFFS.md#windows-sandbox-backend-exists-not-wired)).
+  template, guest runner, probes and kill rule now exists. Each launch also
+  needs a fresh owner Windows Hello signature over that exact launch, which
+  the backend verifies against the owner's fingerprinted enrolled key. The
+  backend is not wired to `executeTask` or any command, has not launched a
+  real guest, and is tested with a mocked host, guest and Hello key plus a
+  Windows-only read-only qualification check
+  ([details](HANDOFFS.md#windows-sandbox-backend-exists-not-wired)).
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is

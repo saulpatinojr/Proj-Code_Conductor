@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { constants as cryptoConstants, createHash, createPublicKey, randomBytes, verify as verifySignature, type KeyObject } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, hostname, release } from 'node:os';
 import { join, resolve } from 'node:path';
+import { conductorHome } from '@code-conductor/core/home';
 import { redactSecrets } from '@code-conductor/git';
 import { PROTECTED_OPERATIONS, type BackendQualification, type GuestLaunchOutcome, type GuestLaunchRequest, type IsolatedBackend, type SealedSnapshot } from './protected-launch.js';
 
@@ -21,7 +22,10 @@ import { PROTECTED_OPERATIONS, type BackendQualification, type GuestLaunchOutcom
  * the guest's own probe evidence must show every probe blocked and the imported archive hash
  * must match, or the result is not attributed to the approved snapshot. The backend never
  * approves anything; the one-use `ProtectedApprovalGate` grant and the independent
- * runner-profile trust authority stay with `launchProtectedRun` and its caller.
+ * runner-profile trust authority stay with `launchProtectedRun` and its caller. In addition,
+ * no guest starts without a fresh owner Windows Hello signature over that launch's exact
+ * binding, verified here against the enrolled Hello public key whose independently recorded
+ * fingerprint is part of the runner profile. The backend can only verify; it cannot sign.
  *
  * Nothing here is wired to `executeTask` or `ccon run`, and R3 and R4 stay blocked.
  */
@@ -44,6 +48,14 @@ const NO_PEER_IPV6 = '2001:db8::1';
 const NETWORK_CLAIM = 'no-network-path-from-guest';
 /** Time reserved after the backend's own deadline for stopping the guest and reading its result. */
 const STOP_MARGIN_MS = 5_000;
+/** Longest the owner has to complete the Windows Hello prompt; it also comes out of the runtime limit. */
+const HELLO_WINDOW_MS = 120_000;
+const MAX_HELLO_KEY_BYTES = 16 * 1024;
+const MAX_HELLO_SIGNATURE_BYTES = 4096;
+const HELLO_ENROLLMENT_FILE = 'r3-hello-public-key.blob';
+const HELLO_MODULE_FILE = 'R3HelloApproval.psm1';
+const LAUNCH_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+export const OWNER_PRESENCE_SCHEME = 'windows-hello-rsa-pkcs1-sha256-v1';
 
 /** Stable statements recorded in every qualification; they are part of the runner profile digest. */
 export const WINDOWS_SANDBOX_FINDINGS: readonly string[] = Object.freeze([
@@ -53,6 +65,7 @@ export const WINDOWS_SANDBOX_FINDINGS: readonly string[] = Object.freeze([
   'Probe results are self-reported by the pinned guest runner; the host cannot re-run them.',
   'Runtime, output and disposal limits are enforced by this host monitor; disposal is confirmed only when no WindowsSandbox process remains.',
   'Only the synthetic-canary operation exists; no live, gate-run or R4 operation is available.',
+  'Every launch needs a fresh owner Windows Hello signature over its exact binding, verified against the enrolled key whose fingerprint is in this profile; the backend only verifies and cannot sign.',
 ]);
 
 /** Host operations, injectable so ordering and fail-closed behaviour can be tested without a guest. */
@@ -84,10 +97,43 @@ export interface WindowsSandboxHostOps {
 
 export interface WindowsSandboxPins { templateSha256: string; runnerSha256: string }
 
+/** What the owner confirms with Windows Hello for exactly one launch. */
+export interface OwnerPresenceRequest {
+  launchId: string;
+  snapshotSha256: string;
+  archiveSha256: string;
+  operation: string;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  bindingSha256: string;
+  expiresUnixSeconds: number;
+  /** Exact bytes to sign; the harness challenge format `r3-windows-hello-approval-v1|nonce|binding|expiry`. */
+  challenge: Buffer;
+}
+
+/**
+ * The owner's Windows Hello key. Producing a signature requires the owner's Hello gesture
+ * (PIN or biometric) on this host; the backend only verifies what this returns.
+ */
+export interface WindowsHelloOwnerPresence {
+  /** The enrolled RSA public key as a BCRYPT RSAPUBLICBLOB, or undefined when none is enrolled. */
+  publicKey(): Buffer | undefined;
+  /** Asks the owner for a fresh signature over `request.challenge`; undefined when cancelled, failed or timed out. */
+  sign(request: OwnerPresenceRequest, signal: AbortSignal): Promise<Buffer | undefined>;
+}
+
 export interface WindowsSandboxBackendOptions {
   /** Directory holding the pinned template and guest runner (normally `tests/r3-harness`). */
   harnessRoot: string;
   pins: WindowsSandboxPins;
+  /**
+   * Independently recorded SHA-256 of the owner's enrolled Windows Hello public key (as for the
+   * canary's `R3_CANARY_HELLO_SHA256`). It is part of the runner profile, so the independent
+   * trust authority vouches for the owner key together with the rest of the backend.
+   */
+  ownerHelloPublicKeySha256: string;
+  /** Defaults to `windowsHelloOwnerPresence` using the harness's Hello module and enrollment. */
+  ownerPresence?: WindowsHelloOwnerPresence;
   /** Parent of the private per-launch staging directories. */
   workRoot: string;
   workload?: { maxEmitBytes: number; maxSleepMilliseconds: number };
@@ -112,6 +158,8 @@ export interface WindowsSandboxLaunchReport {
   stagingRemoved: boolean;
   outputBytes: number;
   attributed: boolean;
+  /** The owner Windows Hello check for this launch; `verified` is true only for a valid fresh signature. */
+  ownerPresence?: { bindingSha256: string; helloPublicKeySha256: string; verified: boolean };
   guest?: {
     untrusted: true;
     hashVerified: boolean;
@@ -331,6 +379,83 @@ export function sealedSnapshotArchive(snapshot: SealedSnapshot): Buffer {
   return Buffer.concat([...locals, directory, end]);
 }
 
+// ---- Owner presence (Windows Hello) --------------------------------------------------------
+
+/** Must match New-R3HelloChallenge in tests/r3-harness/R3HelloApproval.psm1. */
+export function helloChallenge(nonce: string, bindingSha256: string, expiresUnixSeconds: number): Buffer {
+  if (!SHA256.test(nonce) || !SHA256.test(bindingSha256) || !Number.isSafeInteger(expiresUnixSeconds) || expiresUnixSeconds <= 0) throw new Error('Invalid Hello approval challenge.');
+  return Buffer.from(`r3-windows-hello-approval-v1|${nonce}|${bindingSha256}|${expiresUnixSeconds}`, 'ascii');
+}
+
+/** The exact launch the owner's Hello signature covers. */
+export function ownerPresenceBindingSha256(fields: Omit<OwnerPresenceRequest, 'bindingSha256' | 'expiresUnixSeconds' | 'challenge'> & { templateSha256: string; runnerSha256: string; helloPublicKeySha256: string }): string {
+  const names = ['launchId', 'snapshotSha256', 'archiveSha256', 'operation', 'timeoutMs', 'maxOutputBytes', 'templateSha256', 'runnerSha256', 'helloPublicKeySha256'] as const;
+  return sha256(`r3-windows-sandbox-launch-v1|${names.map((name) => `${name}=${fields[name]}`).join('|')}`);
+}
+
+/** Parses a BCRYPT RSAPUBLICBLOB (what the harness enrolls) into an RSA public key of at least 2048 bits. */
+export function rsaPublicKeyFromBcryptBlob(blob: Buffer): KeyObject {
+  if (blob.length < 24 || blob.readUInt32LE(0) !== 0x31415352) throw new Error('The Hello enrollment is not an RSA public key blob.');
+  const bits = blob.readUInt32LE(4);
+  const exponentBytes = blob.readUInt32LE(8);
+  const modulusBytes = blob.readUInt32LE(12);
+  if (blob.readUInt32LE(16) !== 0 || blob.readUInt32LE(20) !== 0 || exponentBytes < 1 || exponentBytes > 8 || modulusBytes !== Math.ceil(bits / 8) || blob.length !== 24 + exponentBytes + modulusBytes) {
+    throw new Error('The Hello enrollment RSA public key blob is malformed.');
+  }
+  if (bits < 2048) throw new Error('The Hello enrollment must contain an RSA public key of at least 2048 bits.');
+  const base64url = (bytes: Buffer): string => bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return createPublicKey({ key: { kty: 'RSA', e: base64url(blob.subarray(24, 24 + exponentBytes)), n: base64url(blob.subarray(24 + exponentBytes)) }, format: 'jwk' });
+}
+
+/**
+ * The owner's Windows Hello key through the harness's `R3HelloApproval.psm1`: the enrolled public
+ * key from `<Code Conductor home>/r3-hello-public-key.blob` and a Windows PowerShell 5.1
+ * `Invoke-R3HelloSignature` call, which shows the Windows Hello prompt. The module is not
+ * trusted: every signature is verified by the backend against the fingerprinted enrolled key.
+ */
+export function windowsHelloOwnerPresence(options: { harnessRoot: string; env?: NodeJS.ProcessEnv; describe?: (text: string) => void }): WindowsHelloOwnerPresence {
+  const env = options.env ?? process.env;
+  const describe = options.describe ?? ((text: string) => { process.stderr.write(text); });
+  const files = nodeWindowsSandboxHost();
+  return {
+    publicKey: () => files.readFile(join(conductorHome(env), HELLO_ENROLLMENT_FILE), MAX_HELLO_KEY_BYTES),
+    sign: (request, signal) => new Promise<Buffer | undefined>((resolveSignature) => {
+      describe([
+        '\nArchitect Code Conductor: Windows Hello approval for ONE Windows Sandbox launch.',
+        `  launch: ${request.launchId}`,
+        `  approved snapshot: ${request.snapshotSha256}`,
+        `  operation: ${request.operation}  timeout: ${request.timeoutMs} ms  max output: ${request.maxOutputBytes} bytes`,
+        `  launch binding: ${request.bindingSha256}`,
+        'Complete the Windows Hello prompt only if you started this launch. Cancel it otherwise.\n',
+      ].join('\n'));
+      const shell = join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const script = "$ErrorActionPreference = 'Stop'; Import-Module -Name $env:R3_HELLO_MODULE -Scope Local; "
+        + '$s = Invoke-R3HelloSignature ([Convert]::FromBase64String($env:R3_HELLO_CHALLENGE)) ([long]$env:R3_HELLO_EXPIRES); '
+        + 'if ($s) { [Convert]::ToBase64String($s) }';
+      let settled = false;
+      const finish = (value: Buffer | undefined): void => { if (!settled) { settled = true; resolveSignature(value); } };
+      let child: ChildProcess;
+      try {
+        child = spawn(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          env: { ...env, R3_HELLO_MODULE: join(resolve(options.harnessRoot), HELLO_MODULE_FILE), R3_HELLO_CHALLENGE: request.challenge.toString('base64'), R3_HELLO_EXPIRES: String(request.expiresUnixSeconds) },
+        });
+      } catch { finish(undefined); return; }
+      let stdout = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => { stdout += chunk; if (stdout.length > MAX_HELLO_SIGNATURE_BYTES * 2) child.kill(); });
+      const abort = (): void => { child.kill(); finish(undefined); };
+      signal.addEventListener('abort', abort, { once: true });
+      child.on('error', () => finish(undefined));
+      child.on('close', (code) => {
+        signal.removeEventListener('abort', abort);
+        const text = stdout.trim();
+        finish(code === 0 && /^[A-Za-z0-9+/]{16,}={0,2}$/.test(text) ? Buffer.from(text, 'base64') : undefined);
+      });
+    }),
+  };
+}
+
 // ---- Node host operations ------------------------------------------------------------------
 
 /** Real host operations. Listing processes, reading files and the SID are read-only. */
@@ -483,6 +608,18 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
   let last: WindowsSandboxLaunchReport | undefined;
 
   if (!SHA256.test(options.pins?.templateSha256 ?? '') || !SHA256.test(options.pins?.runnerSha256 ?? '')) throw new Error('Windows Sandbox pins must be full SHA-256 digests.');
+  if (!SHA256.test(options.ownerHelloPublicKeySha256 ?? '')) throw new Error('The independently recorded owner Windows Hello key fingerprint must be a full SHA-256 digest.');
+  const helloPublicKeySha256 = options.ownerHelloPublicKeySha256;
+  const presence = options.ownerPresence ?? windowsHelloOwnerPresence({ harnessRoot });
+
+  /** The enrolled owner Hello key, only when it matches the independently recorded fingerprint. */
+  const ownerKey = (): { key: KeyObject; modulusBytes: number } => {
+    const blob = presence.publicKey();
+    if (!blob || blob.length > MAX_HELLO_KEY_BYTES) throw new Error('No owner Windows Hello key is enrolled on this host.');
+    if (sha256(blob) !== helloPublicKeySha256) throw new Error('The enrolled Windows Hello key does not match the independently recorded fingerprint.');
+    const key = rsaPublicKeyFromBcryptBlob(blob);
+    return { key, modulusBytes: blob.readUInt32LE(12) };
+  };
 
   const pinnedFiles = (): PinnedFiles => {
     const template = host.readFile(join(harnessRoot, TEMPLATE_FILE), MAX_TEMPLATE_BYTES);
@@ -508,6 +645,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       const pinned = pinnedFiles();
       const sid = host.launcherSid();
       if (!sid || !/^S-1-[0-9-]+$/.test(sid)) return unavailable('The launcher identity (Windows SID) could not be observed.');
+      ownerKey();
       // Rendered with representative per-run folders; each launch renders and checks its own again.
       const sample = { input: join(workRoot, 'wsb-qualify', 'in'), output: join(workRoot, 'wsb-qualify', 'out') };
       const check = checkSandboxConfig(renderSandboxConfig(pinned.template.toString('utf8'), sample), sample);
@@ -516,7 +654,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
         evidence: 'observed',
         identitySha256: sha256(`windows-sid:${sid}`),
         imageSha256: sha256(canonical({ kind: 'windows-sandbox-host-image-v1', windowsSandboxExeSha256: sha256(executableBytes), osRelease: host.osRelease(), architecture: host.architecture() })),
-        toolchainSha256: sha256(canonical({ kind: 'r3-guest-toolchain-v1', templateSha256: options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, logonCommand: GUEST_LOGON_COMMAND })),
+        toolchainSha256: sha256(canonical({ kind: 'r3-guest-toolchain-v1', templateSha256: options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, logonCommand: GUEST_LOGON_COMMAND, ownerPresence: OWNER_PRESENCE_SCHEME, ownerHelloPublicKeySha256: helloPublicKeySha256 })),
         controls: {
           noGuestNetwork: check.noNetwork,
           noSharedMounts: check.onlyApprovedFolders,
@@ -551,6 +689,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
 
     const fixed = PROTECTED_OPERATIONS['synthetic-canary']!;
     if (canonical([...request.argv]) !== canonical(fixed)) return notImported('refused', 'Only the synthetic-canary operation can run in Windows Sandbox.');
+    if (!LAUNCH_ID.test(request.launchId)) return notImported('refused', 'The launch id is not a bounded printable identifier.');
     const canary = request.snapshot.files.find((file) => file.path === 'canary.json');
     if (!canary || canary.bytes.length > MAX_CANARY_BYTES) return notImported('refused', 'The approved snapshot has no bounded canary.json.');
     if (request.signal.aborted) return notImported('aborted', 'The launch was cancelled before the guest started.');
@@ -566,6 +705,48 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
     const { executable, pinned, archive } = prepared;
     const archiveSha256 = sha256(archive);
     report.archiveSha256 = archiveSha256;
+
+    // Owner presence: a fresh Windows Hello signature over this exact launch, before anything is staged.
+    const presenceRefusal = await (async (): Promise<string | undefined> => {
+      let owner: { key: KeyObject; modulusBytes: number };
+      try { owner = ownerKey(); } catch (error) { return errorText(error); }
+      const fields = {
+        launchId: request.launchId, snapshotSha256: request.snapshot.sha256, archiveSha256, operation: 'synthetic-canary',
+        timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes,
+      };
+      const bindingSha256 = ownerPresenceBindingSha256({ ...fields, templateSha256: options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, helloPublicKeySha256 });
+      const record = { bindingSha256, helloPublicKeySha256, verified: false };
+      report.ownerPresence = record;
+      const started = host.now();
+      const expiresUnixSeconds = Math.floor((started + Math.min(HELLO_WINDOW_MS, deadline - started)) / 1000);
+      if (expiresUnixSeconds * 1000 <= started) return 'The runtime limit leaves no time for the owner Windows Hello approval.';
+      const challenge = helloChallenge(randomBytes(32).toString('hex'), bindingSha256, expiresUnixSeconds);
+      const stop = new AbortController();
+      const forward = (): void => stop.abort();
+      request.signal.addEventListener('abort', forward, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let signature: Buffer | undefined;
+      try {
+        signature = await Promise.race([
+          presence.sign({ ...fields, bindingSha256, expiresUnixSeconds, challenge }, stop.signal),
+          new Promise<undefined>((done) => { timer = setTimeout(() => { stop.abort(); done(undefined); }, Math.max(0, expiresUnixSeconds * 1000 - started)); }),
+        ]);
+      } catch { signature = undefined; } finally {
+        if (timer) clearTimeout(timer);
+        request.signal.removeEventListener('abort', forward);
+        stop.abort();
+      }
+      if (request.signal.aborted) return 'The launch was cancelled during the owner Windows Hello approval.';
+      if (!Buffer.isBuffer(signature) || !signature.length) return 'The owner Windows Hello approval was cancelled, failed or timed out; nothing was launched.';
+      if (host.now() >= expiresUnixSeconds * 1000) return 'The owner Windows Hello approval expired; nothing was launched.';
+      let valid = false;
+      try { valid = signature.length === owner.modulusBytes && verifySignature('sha256', challenge, { key: owner.key, padding: cryptoConstants.RSA_PKCS1_PADDING }, signature); } catch { valid = false; }
+      if (!valid) return 'The Windows Hello signature does not verify against the enrolled owner key for this exact launch; nothing was launched.';
+      record.verified = true;
+      if (deadline <= host.now()) return 'The owner Windows Hello approval used the whole runtime budget; nothing was launched.';
+      return undefined;
+    })();
+    if (presenceRefusal) return notImported(request.signal.aborted ? 'aborted' : 'refused', presenceRefusal);
 
     let runRoot: string | undefined;
     const cleanup = (): void => { if (runRoot) report.stagingRemoved = host.removeTree(runRoot); };
