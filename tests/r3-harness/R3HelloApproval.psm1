@@ -85,21 +85,52 @@ function Initialize-R3HelloWinRt {
 }
 
 function Wait-R3HelloOperation([object]$Operation, [type]$ResultType, [int]$TimeoutSeconds) {
+  $operationTypeName = if ($ResultType) { 'IAsyncOperation`1' } else { 'IAsyncAction' }
   $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and
-      $_.GetParameters().Length -eq 2 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' -and
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -eq ($null -ne $ResultType) -and
+      $_.GetParameters().Length -eq 2 -and $_.GetParameters()[0].ParameterType.Name -eq $operationTypeName -and
       $_.GetParameters()[1].ParameterType -eq [Threading.CancellationToken]
   } | Select-Object -First 1
   if (-not $method) { throw 'The Windows Runtime task bridge is unavailable.' }
+  if ($ResultType) { $method = $method.MakeGenericMethod($ResultType) }
   $cancel = [Threading.CancellationTokenSource]::new()
   try {
-    $task = $method.MakeGenericMethod($ResultType).Invoke($null, @($Operation, $cancel.Token))
+    $task = $method.Invoke($null, @($Operation, $cancel.Token))
     if (-not $task.Wait([TimeSpan]::FromSeconds($TimeoutSeconds))) {
       $cancel.Cancel()
       throw 'The Windows Hello operation timed out.'
     }
-    $task.GetAwaiter().GetResult()
+    if ($ResultType) { $task.GetAwaiter().GetResult() }
   } finally { $cancel.Dispose() }
+}
+
+# Keep WinRT buffers opaque to the PowerShell 5.1 binder. Reflection marshals the IBuffer arguments.
+function ConvertFrom-R3HelloBuffer([object]$Buffer, [type]$CryptographicBufferType) {
+  $encode = $CryptographicBufferType.GetMethod('EncodeToBase64String')
+  return ,([Convert]::FromBase64String($encode.Invoke($null, [object[]]@(,$Buffer))))
+}
+
+function Start-R3HelloSignOperation([object]$Credential, [byte[]]$Challenge, [type]$CryptographicBufferType, [type]$CredentialType) {
+  $decode = $CryptographicBufferType.GetMethod('DecodeFromBase64String')
+  $buffer = $decode.Invoke($null, [object[]]@([Convert]::ToBase64String($Challenge)))
+  $sign = $CredentialType.GetMethod('RequestSignAsync', [type[]]@($decode.ReturnType))
+  return ,($sign.Invoke($Credential, [object[]]@(,$buffer)))
+}
+
+function Invoke-R3HelloKeyDeletion {
+  Initialize-R3HelloWinRt
+  $manager = [Windows.Security.Credentials.KeyCredentialManager,Windows.Security.Credentials,ContentType=WindowsRuntime]
+  Wait-R3HelloOperation ($manager::DeleteAsync($script:CredentialName)) $null 10
+}
+
+function Remove-R3HelloOrphanedKey([string]$HarnessRoot) {
+  $path = Resolve-R3HelloEnrollmentPath $HarnessRoot
+  try { $null = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
+  catch [Management.Automation.ItemNotFoundException] {
+    Invoke-R3HelloKeyDeletion
+    return
+  }
+  throw 'The Hello public-key blob path exists; the credential will not be deleted.'
 }
 
 function New-R3HelloEnrollment([string]$HarnessRoot) {
@@ -116,8 +147,7 @@ function New-R3HelloEnrollment([string]$HarnessRoot) {
   $result = Wait-R3HelloOperation $operation ([Windows.Security.Credentials.KeyCredentialRetrievalResult,Windows.Security.Credentials,ContentType=WindowsRuntime]) 120
   if ($result.Status -ne 'Success') { throw "Windows Hello enrollment did not succeed: $($result.Status)." }
   $buffer = $result.Credential.RetrievePublicKey([Windows.Security.Cryptography.Core.CryptographicPublicKeyBlobType,Windows.Security.Cryptography.Core,ContentType=WindowsRuntime]::BCryptPublicKey)
-  $bytes = $null
-  [Windows.Security.Cryptography.CryptographicBuffer,Windows.Security.Cryptography,ContentType=WindowsRuntime]::CopyToByteArray($buffer, [ref]$bytes)
+  $bytes = ConvertFrom-R3HelloBuffer $buffer ([Windows.Security.Cryptography.CryptographicBuffer,Windows.Security.Cryptography,ContentType=WindowsRuntime])
   $fingerprint = Get-R3HelloPublicKeyFingerprint $bytes
   if (-not $bytes -or $bytes.Length -gt 16KB) { throw 'Windows Hello returned an invalid public key.' }
   $path = Resolve-R3HelloEnrollmentPath $HarnessRoot
@@ -133,13 +163,12 @@ function Invoke-R3HelloSignature([byte[]]$Challenge, [long]$ExpiresUnixSeconds) 
   if ($opened.Status -ne 'Success') { throw 'The enrolled Windows Hello key could not be opened.' }
   $remaining = $ExpiresUnixSeconds - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   if ($remaining -le 0) { throw 'The Windows Hello challenge expired.' }
-  $buffer = [Windows.Security.Cryptography.CryptographicBuffer,Windows.Security.Cryptography,ContentType=WindowsRuntime]::CreateFromByteArray($Challenge)
-  $operation = $opened.Credential.RequestSignAsync($buffer)
+  $bufferType = [Windows.Security.Cryptography.CryptographicBuffer,Windows.Security.Cryptography,ContentType=WindowsRuntime]
+  $credentialType = [Windows.Security.Credentials.KeyCredential,Windows.Security.Credentials,ContentType=WindowsRuntime]
+  $operation = Start-R3HelloSignOperation $opened.Credential $Challenge $bufferType $credentialType
   $result = Wait-R3HelloOperation $operation ([Windows.Security.Credentials.KeyCredentialOperationResult,Windows.Security.Credentials,ContentType=WindowsRuntime]) $remaining
   if ($result.Status -ne 'Success') { return $null }
-  $bytes = $null
-  [Windows.Security.Cryptography.CryptographicBuffer,Windows.Security.Cryptography,ContentType=WindowsRuntime]::CopyToByteArray($result.Result, [ref]$bytes)
-  return ,$bytes
+  ConvertFrom-R3HelloBuffer $result.Result $bufferType
 }
 
-Export-ModuleMember -Function Read-R3HelloEnrollment, New-R3HelloEnrollment, New-R3HelloChallenge, Invoke-R3HelloSignature, Test-R3HelloSignature
+Export-ModuleMember -Function Read-R3HelloEnrollment, New-R3HelloEnrollment, New-R3HelloChallenge, Invoke-R3HelloSignature, Test-R3HelloSignature, Remove-R3HelloOrphanedKey

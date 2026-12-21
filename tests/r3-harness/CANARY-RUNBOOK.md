@@ -34,8 +34,20 @@ Windows retains the private signing key. The command writes a bounded public
 key blob, `r3-hello-public-key.blob`, outside the repository in Code Conductor
 home and prints its SHA-256. Record that fingerprint separately in the owner's
 own notes. Do not copy the blob into the checkout. The command does not
-overwrite an existing enrollment; if key creation succeeds but the public file
-cannot be saved, stop and have the owner review recovery before trying again.
+overwrite an existing enrollment. If key creation succeeds but the public blob
+was never saved, confirm you are on the same Windows account and using the
+original `CODE_CONDUCTOR_HOME`, and confirm no enrollment is running. The owner
+can then explicitly delete the orphaned standard credential:
+
+```powershell
+& .\tests\r3-harness\Enroll-R3WindowsHello.ps1 -RemoveOrphanedKey
+```
+
+This only targets `ArchitectCodeConductor.R3.Hello.Standard.v1` and refuses if
+anything exists at the public blob path. Do not move a current standard blob
+or change the home directory to bypass this check. After successful recovery,
+run normal enrollment separately and record the new fingerprint.
+
 An earlier no-cache key or public blob is not a standard enrollment. If a
 prior enrollment exists, stop and have the owner review it before moving the
 old blob aside and enrolling a new standard key. Record the new fingerprint.

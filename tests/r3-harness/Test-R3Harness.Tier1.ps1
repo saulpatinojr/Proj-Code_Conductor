@@ -493,7 +493,7 @@ try {
     } finally { $key.Dispose() }
   } -WindowsOnly
 
-  Test-Case 'Hello uses only the standard WinRT creation and signing overloads' {
+  Test-Case 'Hello uses only the standard WinRT creation overload' {
     $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'R3HelloApproval.psm1'), [ref]$null, [ref]$parseErrors)
     Assert ($parseErrors.Count -eq 0) 'the Hello module parses without invoking WinRT'
@@ -503,11 +503,33 @@ try {
     }, $true))
     Assert ($create.Count -eq 1 -and $create[0].Arguments.Count -eq 2 -and
       $create[0].Arguments[1].Member.Value -ceq 'FailIfExists') 'enrollment calls only the two-argument overload without overwriting a key'
-    $sign = @($ast.FindAll({
-      param($node)
-      $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -ceq 'RequestSignAsync'
-    }, $true))
-    Assert ($sign.Count -eq 1 -and $sign[0].Arguments.Count -eq 1) 'approval signs only through the one-argument overload'
+  }
+
+  Test-Case 'Hello buffer reflection preserves bytes and calls the typed one-argument signer' {
+    Add-Type -TypeDefinition @'
+namespace R3HelloFixture {
+  public interface IBuffer { byte[] Bytes { get; } }
+  public sealed class Buffer : IBuffer {
+    public Buffer(byte[] bytes) { Bytes = bytes; }
+    public byte[] Bytes { get; private set; }
+  }
+  public static class Codec {
+    public static IBuffer DecodeFromBase64String(string input) { return new Buffer(System.Convert.FromBase64String(input)); }
+    public static string EncodeToBase64String(IBuffer input) { return System.Convert.ToBase64String(input.Bytes); }
+  }
+  public sealed class Credential {
+    public IBuffer RequestSignAsync(IBuffer input) { return input; }
+    public IBuffer RequestSignAsync(IBuffer input, bool other) { throw new System.InvalidOperationException(); }
+  }
+}
+'@
+    $module = Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local -PassThru
+    $actual = & $module {
+      $challenge = [byte[]]@(0, 255, 128, 37)
+      $operation = Start-R3HelloSignOperation ([R3HelloFixture.Credential]::new()) $challenge ([R3HelloFixture.Codec]) ([R3HelloFixture.Credential])
+      ConvertFrom-R3HelloBuffer $operation ([R3HelloFixture.Codec])
+    }
+    Assert ($actual -is [byte[]] -and [Convert]::ToBase64String($actual) -ceq 'AP+AJQ==') 'opaque buffer arguments round-trip as one byte array'
   }
 
   Test-Case 'Hello enrollment surfaces the exception type, HRESULT, and message' {
@@ -522,6 +544,35 @@ Export-ModuleMember -Function New-R3HelloEnrollment
     $failure = $null
     try { $null = & (Join-Path $root 'Enroll-R3WindowsHello.ps1') } catch { $failure = $_.Exception.Message }
     Assert ($failure -like '*System.InvalidCastException (HRESULT 0x80004002): Mock WinRT interface failure.*') 'the entry point reports the underlying failure without calling Hello'
+  }
+
+  Test-Case 'Explicit Hello orphan recovery deletes only when the blob path is absent' {
+    $root = New-Harness -NoConfig
+    Copy-Item -LiteralPath (Join-Path $Source 'Enroll-R3WindowsHello.ps1'), (Join-Path $Source 'R3HelloApproval.psm1') -Destination $root
+    Add-Content -LiteralPath (Join-Path $root 'R3HelloApproval.psm1') -Value @'
+
+function Invoke-R3HelloKeyDeletion {
+  [IO.File]::AppendAllText((Join-Path $env:CODE_CONDUCTOR_HOME 'mock-delete'), 'delete')
+}
+function New-R3HelloEnrollment { throw 'Mock enrollment must not be called during recovery.' }
+'@
+    $previousHome = $env:CODE_CONDUCTOR_HOME
+    $homeDir = Join-Path ([IO.Path]::GetTempPath()) ('r3-hello-recovery-' + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $homeDir
+    $script:Temps.Add($homeDir)
+    $env:CODE_CONDUCTOR_HOME = $homeDir
+    try {
+      $entryPoint = Join-Path $root 'Enroll-R3WindowsHello.ps1'
+      $blob = Join-Path $homeDir 'r3-hello-public-key.blob'
+      $marker = Join-Path $homeDir 'mock-delete'
+      [IO.File]::WriteAllText($blob, 'synthetic public-key placeholder')
+      $failure = $null
+      try { $null = & $entryPoint -RemoveOrphanedKey } catch { $failure = $_.Exception.Message }
+      Assert ($failure -like '*blob path exists*will not be deleted*' -and -not (Test-Path -LiteralPath $marker)) 'an existing blob blocks deletion'
+      Remove-Item -LiteralPath $blob
+      $null = & $entryPoint -RemoveOrphanedKey
+      Assert ((Get-Content -LiteralPath $marker -Raw) -ceq 'delete' -and -not (Test-Path -LiteralPath $blob)) 'absence allows one deletion without reenrollment'
+    } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
   }
 
   Test-Case 'Hello enrollment loads only a bounded public key matching the reviewed fingerprint' {
