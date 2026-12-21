@@ -26,6 +26,21 @@ present, the retained `.wsb`. Verify each listed file before review. The
 manifest is not signed and cannot protect against someone who replaces it
 alongside the files. It does not include itself or the owner-local allowlist.
 
+To narrow that gap without a signing key, `Start-R3Canary.ps1` prints
+`Manifest SHA-256` as soon as the evidence exists. The owner records that
+value, with the run ID and reviewed commit, in a separately controlled review
+record (for example a private issue, ticket or reviewer's notes outside the
+evidence folder and outside this repository) before handing the bundle over.
+The reviewer recomputes the manifest digest and compares it with that record,
+then checks each file against the manifest. A match shows the bundle is
+byte-identical to what the owner recorded at that time, so later replacement
+of the bundle without also changing the separate record is detectable. It does
+not prove who produced the files, that the harness ran unmodified, or that the
+recorded digest was itself captured honestly: anyone who controls both the
+bundle and the record, including an agent running as the owner, can still
+produce a matching set. It is custody evidence, not a signature or attestation.
+A missing or mismatched record leaves the manifest unverified.
+
 The host gate records `localAllowlistHmacSha256`, keyed with the owner's
 random 32-byte `r3-allowed-hosts.hmac-key` beside the private allowlist. Keep
 the key out of Git and out of evidence bundles. Only a reviewer with the key
@@ -55,6 +70,16 @@ Both modes check for proxy variables without recording their values,
 and record codes rather than endpoints. A completed connection, TCP refusal
 or UDP reset indicates reachability; a timeout or unexpected error is
 inconclusive and voids the run. Proxy absence passes only the proxy check.
+
+`guest.probes.hostShare.detail` records one code per attempt
+(`input-write`, `admin-share` when the host name is valid, `tsclient`,
+`mapped-drives`), never paths or contents. The write to the read-only input
+folder is `blocked` only on access denied or write-protected. The UNC
+listings are `blocked` only on access denied, bad network path, bad network
+name, no network, or network unreachable. Any other exception, including
+path-not-found, security and other I/O errors, is `inconclusive:<reason>`,
+and success is `reached:*`; either sets `hostShare.blocked` to false and
+voids the run. Earlier runner revisions treated any exception as blocked.
 
 Host-side polling records `host-observed` only when it obtained a TCP
 sample of the sandbox process tree; `not-run` means no successful samples.
