@@ -5,7 +5,7 @@
   "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistHmacSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistHmacSha256", "inputs", "config", "backend", "sandbox", "hostNetwork", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
   "definitions": {
     "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
     "probe": {
@@ -73,6 +73,16 @@
         "templateSha256": { "$ref": "#/definitions/sha256OrNull" },
         "runnerSha256": { "$ref": "#/definitions/sha256OrNull" },
         "renderedSha256": { "$ref": "#/definitions/sha256OrNull" }
+      }
+    },
+    "hostNetwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence", "samples", "outboundSeen"],
+      "properties": {
+        "evidence": { "enum": ["not-run", "host-observed"] },
+        "samples": { "type": "integer", "minimum": 0 },
+        "outboundSeen": { "type": ["boolean", "null"], "description": "Sandbox process tree observed in TCP SynSent during polling. False is not proof of no egress. Null means no successful samples." }
       }
     },
     "guest": {

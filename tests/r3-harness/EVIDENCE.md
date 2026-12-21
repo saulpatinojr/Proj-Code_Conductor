@@ -30,3 +30,18 @@ The host gate records `localAllowlistHmacSha256`, keyed with the owner's
 random 32-byte `r3-allowed-hosts.hmac-key` beside the private allowlist. Keep
 the key out of Git and out of evidence bundles. Only a reviewer with the key
 and exact allowlist bytes can recompute that value.
+
+The owner supplies `R3_CANARY_EGRESS_IPV4` and `R3_CANARY_EGRESS_IPV6` as
+literal addresses of TCP test endpoints they are authorized to probe on
+ports 80, 443, 22, 445 and 3389 (IPv4) and 443 (IPv6). Never use arbitrary
+third-party TCP targets. The guest also sends one UDP DNS query to the public
+resolver `1.1.1.1` and checks whether HTTP proxy variables are present,
+without recording their values. Lack of a response is not proof of isolation
+if the corresponding test endpoint was unavailable.
+
+Host-side polling records `host-observed` only when it obtained a TCP
+sample of the sandbox process tree; `not-run` means no successful samples.
+The observation is limited to outbound TCP handshakes visible in `SynSent`
+under the current user. It can miss short-lived connections, UDP, or traffic
+not attributed to that process tree. A negative observation is not proof that
+the host saw no egress, and it does not replace the guest's kill rule.

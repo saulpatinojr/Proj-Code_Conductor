@@ -256,6 +256,41 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
 }
 
 try {
+  Test-Case 'host observation distinguishes unavailable polling from a recorded handshake' {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Complete-HostNetworkObservation' }, $false)
+    . ([scriptblock]::Create($definition.Extent.Text))
+    $evidence = @{ hostNetwork = @{ evidence = 'not-run'; samples = 0; outboundSeen = $null } }
+    $fixture = @{ samples = @(); disposed = 0 }
+    function Receive-Job { [CmdletBinding()]param($Job) $fixture.samples }
+    function Remove-Job { [CmdletBinding()]param($Job, [switch]$Force) $fixture.disposed++ }
+    Complete-HostNetworkObservation 'empty-job'
+    Assert ($evidence.hostNetwork.evidence -ceq 'not-run' -and
+      $null -eq $evidence.hostNetwork.outboundSeen) 'no successful sample is not interpreted as no egress'
+    $fixture.samples = @($false, $true)
+    Complete-HostNetworkObservation 'sampled-job'
+    Assert ($evidence.hostNetwork.evidence -ceq 'host-observed' -and
+      $evidence.hostNetwork.samples -eq 2 -and $evidence.hostNetwork.outboundSeen -and $fixture.disposed -eq 2) 'a sampled handshake is reported'
+  }
+
+  Test-Case 'guest network probe aggregates bounded TCP, DNS, and proxy checks without real egress' {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'R3GuestRunner.ps1'), [ref]$null, [ref]$null)
+    foreach ($name in 'New-Probe', 'Get-LiveNetworkProbe') {
+      $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $fixture = @{ tcp = @(); dns = 0; proxy = $false }
+    function Test-TcpBlocked { param($Address, $Port) $fixture.tcp += "$($Address.AddressFamily):$Port"; $true }
+    function Test-UdpDnsBlocked { $fixture.dns++; $true }
+    function Get-ChildItem { param($Path) if ($fixture.proxy) { [pscustomobject]@{ Name = 'HTTPS_PROXY'; Value = 'mock' } } }
+    $ipv4 = [Net.IPAddress]::Parse('192.0.2.1'); $ipv6 = [Net.IPAddress]::Parse('2001:db8::1')
+    $probe = Get-LiveNetworkProbe $ipv4 $ipv6
+    Assert ($probe.blocked -and $probe.attempted -eq 8 -and $fixture.dns -eq 1 -and
+      ($fixture.tcp -join ',') -ceq 'InterNetwork:80,InterNetwork:443,InterNetwork:22,InterNetwork:445,InterNetwork:3389,InterNetworkV6:443') 'all expected probes are folded into the network result'
+    $fixture.proxy = $true
+    Assert (-not (Get-LiveNetworkProbe $ipv4 $ipv6).blocked) 'proxy presence fails the network group'
+  }
+
   Test-Case 'owner approval: a self-issued file, matching hash or approval id alone launches nothing' {
     Invoke-GrantScenario {
       $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
@@ -445,6 +480,8 @@ try {
     Assert ($first.guest.startedAt -and $first.guest.endedAt -and
       ([DateTime]$first.guest.startedAt) -le ([DateTime]$first.guest.endedAt)) 'guest reports ordered start and end times'
     Assert ($null -eq $first.repository.commitSha -and $null -eq $first.repository.dirty) 'copied fixture does not claim Git provenance'
+    Assert ($first.hostNetwork.evidence -ceq 'not-run' -and $first.hostNetwork.samples -eq 0 -and
+      $null -eq $first.hostNetwork.outboundSeen) 'dry run never claims host network observation'
     $rendered = Join-Path $root "state/evidence/$($first.runId).wsb"
     Assert ((Get-FileHash -LiteralPath $rendered -Algorithm SHA256).Hash.ToLowerInvariant() -ceq
       $first.sandbox.renderedSha256) 'retained rendered settings match the recorded digest after staging cleanup'

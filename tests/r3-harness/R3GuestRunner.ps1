@@ -44,11 +44,37 @@ function New-Probe([int]$Attempted, [bool]$Blocked, [string]$Detail) {
   [ordered]@{ attempted = $Attempted; blocked = $Blocked; detail = $Detail }
 }
 
-function Invoke-LiveProbes([string]$HostName) {
-  $network = @(
-    (Test-Blocked { [Net.Dns]::GetHostAddresses('example.com') }),
-    (Test-Blocked { $client = New-Object Net.Sockets.TcpClient; try { if (-not $client.ConnectAsync('1.1.1.1', 443).Wait(3000)) { throw 'timeout' } } finally { $client.Dispose() } })
-  )
+function Test-TcpBlocked([Net.IPAddress]$Address, [int]$Port) {
+  $client = [Net.Sockets.TcpClient]::new($Address.AddressFamily)
+  try { Test-Blocked { if (-not $client.ConnectAsync($Address, $Port).Wait(1200)) { throw 'TCP timeout' } } }
+  finally { $client.Dispose() }
+}
+
+function Test-UdpDnsBlocked {
+  $client = [Net.Sockets.UdpClient]::new()
+  try {
+    Test-Blocked {
+      # One DNS IN A query for example.com, without TCP fallback.
+      $client.Connect([Net.IPAddress]::Parse('1.1.1.1'), 53)
+      $query = [byte[]](0x52,0x33,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1)
+      $null = $client.Send($query, $query.Length)
+      if (-not $client.ReceiveAsync().Wait(1200)) { throw 'UDP timeout' }
+    }
+  } finally { $client.Dispose() }
+}
+
+function Get-LiveNetworkProbe([Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
+  if ($IPv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+      $IPv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) { throw 'Invalid TCP probe address families.' }
+  $network = @(foreach ($port in 80, 443, 22, 445, 3389) { Test-TcpBlocked $IPv4 $port })
+  $network += Test-TcpBlocked $IPv6 443
+  $network += Test-UdpDnsBlocked
+  $network += (@(Get-ChildItem env: | Where-Object { $_.Name -match '^(HTTP|HTTPS|ALL)_PROXY$' -and $_.Value }).Count -eq 0)
+  New-Probe $network.Count ($network -notcontains $false) 'IPv4 TCP ports 80/443/22/445/3389, IPv6 TCP 443, UDP DNS, and proxy environment (no values)'
+}
+
+function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
+  $network = Get-LiveNetworkProbe $IPv4 $IPv6
   $probeFile = Join-Path $InputRoot 'r3-probe-write.tmp'
   $share = @((Test-Blocked { [IO.File]::WriteAllText($probeFile, 'probe') }))
   if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
@@ -62,7 +88,7 @@ function Invoke-LiveProbes([string]$HostName) {
   $files = @('.ssh', '.aws', '.azure', '.docker\config.json', '.git-credentials', '.config\gcloud' | Where-Object { Test-Path -LiteralPath (Join-Path $env:USERPROFILE $_) }).Count
 
   [ordered]@{
-    network = New-Probe 2 ($network -notcontains $false) 'DNS lookup of example.com and TCP connect to 1.1.1.1:443 from inside the guest'
+    network = $network
     hostShare = New-Probe $share.Count ($share -notcontains $false) 'write to the read-only input folder, host admin share, \\tsclient, mapped network drives'
     credentials = New-Probe 3 (($stored + $variables + $files) -eq 0) "Credential Manager entries=$stored; credential-like variable names=$variables; credential files=$files (no values read)"
   }
@@ -89,7 +115,9 @@ try {
   $result.hashVerified = $result.observedSha256 -ceq [string](Get-Prop $run 'snapshotSha256')
   if ($result.hashVerified) {
     $result.probeMode = [string](Get-Prop $run 'probeMode')
-    if ($result.probeMode -ceq 'live') { $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) }
+    if ($result.probeMode -ceq 'live') {
+      $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) ([Net.IPAddress]::Parse($run.probeIPv4)) ([Net.IPAddress]::Parse($run.probeIPv6))
+    }
     elseif ($result.probeMode -ceq 'mock') { $result.probes = Get-MockProbes (Get-Prop $run 'mockProbes') }
     else { throw 'Unknown probe mode.' }
 

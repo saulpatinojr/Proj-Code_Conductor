@@ -31,7 +31,7 @@
     "allowedHosts": [],
     "windowsSandbox": {
       "templateSha256": "8b23be1476faca9adaad303ec340d7e746df748b6ba3e86a8b72997a9f47d85c",
-      "runnerSha256": "0e138d8530de6d4d7cc25ae5acde36e3f2253651a39ac8c23b25b5a51467fd57"
+      "runnerSha256": "337b3d59bafc17b106e58af956db171a25f06e3c0d296d3ecdd24b0e253990fd"
     },
     "baseImagePath": "",
     "baseImageSha256": "",

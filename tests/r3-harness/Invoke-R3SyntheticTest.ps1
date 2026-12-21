@@ -197,6 +197,7 @@ $evidence = [ordered]@{
   config = [ordered]@{ loaded = $false; sha256 = $null }
   backend = $null
   sandbox = [ordered]@{ templateSha256 = $null; runnerSha256 = $null; renderedSha256 = $null }
+  hostNetwork = [ordered]@{ evidence = 'not-run'; samples = 0; outboundSeen = $null }
   guest = [ordered]@{
     resultImported = $false; hashVerified = $null; observedSha256 = $null
     startedAt = $null; endedAt = $null
@@ -421,6 +422,47 @@ function Invoke-RealGuest([object]$Config, [string]$StagedSnapshot) {
   if ($exitCode -ne 0) { Stop-Run 'stopped' 'workload-failed' "Synthetic workload exit code was $exitCode." }
 }
 
+function Start-HostNetworkObservation([int]$SandboxPid, [DateTime]$Deadline) {
+  try {
+    Start-Job -ArgumentList $SandboxPid, $Deadline -ScriptBlock {
+      param($rootPid, $deadline)
+      $ErrorActionPreference = 'Stop'
+      while ([DateTime]::UtcNow -lt $deadline) {
+        $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name)
+        $pids = [Collections.Generic.HashSet[int]]::new()
+        foreach ($process in $processes) {
+          if ($process.ProcessId -eq $rootPid -or $process.Name -like 'WindowsSandbox*') { $null = $pids.Add([int]$process.ProcessId) }
+        }
+        if ($pids.Count -gt 0) {
+          do {
+            $count = $pids.Count
+            foreach ($process in $processes) {
+              if ($pids.Contains([int]$process.ParentProcessId)) { $null = $pids.Add([int]$process.ProcessId) }
+            }
+          } while ($pids.Count -gt $count)
+          # SynSent indicates an outbound TCP handshake; sockets in other states do not establish direction.
+          [bool](@(Get-NetTCPConnection | Where-Object { $_.State -eq 'SynSent' -and $pids.Contains([int]$_.OwningProcess) }).Count)
+        }
+        Start-Sleep -Milliseconds 500
+      }
+    } -ErrorAction Stop
+  } catch { $null }
+}
+
+function Complete-HostNetworkObservation([object]$Job) {
+  if ($null -eq $Job) { return }
+  try {
+    $samples = @(Receive-Job -Job $Job -ErrorAction SilentlyContinue | Where-Object { $_ -is [bool] })
+    if ($samples.Count -gt 0) {
+      $evidence.hostNetwork.evidence = 'host-observed'
+      $evidence.hostNetwork.samples = $samples.Count
+      $evidence.hostNetwork.outboundSeen = $samples -contains $true
+    }
+  } finally {
+    Remove-Job -Job $Job -Force -ErrorAction SilentlyContinue
+  }
+}
+
 function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
   $inDir = Join-Path $staging 'in'
   $outDir = Join-Path $staging 'out'
@@ -438,6 +480,17 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
     probeMode = $(if ($DryRun) { 'mock' } else { 'live' })
     mockProbes = $(if ($DryRun) { Get-Prop (Get-Prop $Config 'dryRun') 'mockProbes' } else { $null })
   }
+  if (-not $DryRun) {
+    $ipv4 = $null; $ipv6 = $null
+    if (-not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV4, [ref]$ipv4) -or
+        $ipv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+        -not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV6, [ref]$ipv6) -or
+        $ipv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) {
+      Stop-Run 'refused' 'config' 'Real Sandbox probes require owner-authorized IPv4 and IPv6 TCP test addresses.'
+    }
+    $run.probeIPv4 = $ipv4.ToString()
+    $run.probeIPv6 = $ipv6.ToString()
+  }
   [IO.File]::WriteAllText((Join-Path $inDir 'r3-run.json'), ($run | ConvertTo-Json -Depth 4))
   $outputPath = Join-Path $outDir 'output.bin'
   $resultPath = Join-Path $outDir 'result.json'
@@ -453,6 +506,7 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
 
   $stream = New-Object IO.FileStream($outputPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::Asynchronous)
   $guest.outputStream = $stream
+  $observation = $null
   $evidence.cleanup.guestDisposed = $false
   $evidence.cleanup.descendantsStopped = $false
   if ($DryRun) {
@@ -474,13 +528,16 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
     # The timeout starts after the owner answers, so prompt time is never taken from it.
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $guest.sandbox = $true
-    $null = Start-Process -FilePath $exe -ArgumentList ('"' + $wsbPath + '"')
+    $sandboxProcess = Start-Process -FilePath $exe -ArgumentList ('"' + $wsbPath + '"') -PassThru
+    $observation = Start-HostNetworkObservation $sandboxProcess.Id $deadline
     $graceUntil = [DateTime]::UtcNow.AddSeconds(60)
     # Script functions are not visible inside a closure, so the process query is inlined.
     $exitedCheck = { (Test-Path -LiteralPath $resultPath) -or ([DateTime]::UtcNow -ge $graceUntil -and -not @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'WindowsSandbox*' }).Count) }.GetNewClosure()
   }
-  Wait-GuestOutput $stream $exitedCheck $deadline 250 -Tail
-  Stop-Guest
+  try { Wait-GuestOutput $stream $exitedCheck $deadline 250 -Tail }
+  finally {
+    try { Stop-Guest } finally { Complete-HostNetworkObservation $observation }
+  }
   Import-GuestResult $resultPath
 }
 
