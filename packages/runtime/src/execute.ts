@@ -286,7 +286,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         continue;
       }
       if (task.risk === 'R3') {
-        manifest.results.push(blockedResult(assignment, 'R3 execution is blocked because no verified native execution boundary is available. A review-only source intake or workstation smoke result does not establish local-only process, filesystem, network and credential isolation. No provider or gate command was started; use the recorded manual handoff instead.'));
+        manifest.results.push(blockedResult(assignment, 'R3 provider and gate execution on the host is blocked because no verified native execution boundary is available for agents. A review-only source intake or workstation smoke result does not establish local-only process, filesystem, network and credential isolation. No provider or gate command was started; use the recorded manual handoff instead. The only R3 execution route is `ccon r3-run`: one fixed offline operation on a reviewed assignment\'s exact committed snapshot in a network-disabled Windows Sandbox guest, after an owner grant and a fresh owner Windows Hello signature.'));
         save();
         continue;
       }
