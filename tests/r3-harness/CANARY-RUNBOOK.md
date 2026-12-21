@@ -1,6 +1,6 @@
 # R3 Windows Sandbox canary runbook
 
-**Version 3 (evidence schema v5).** This is the canonical procedure for one authorized synthetic
+**Version 4 (evidence schema v6).** This is the canonical procedure for one authorized synthetic
 canary, not a standing authorization or a production readiness check. The
 owner runs it personally on the approved host in an interactive Windows
 PowerShell 5.1 console with no agent driving it. Use a fresh clone or clean
@@ -19,9 +19,12 @@ of Git and public discussion.
 From the clean, independently reviewed checkout, the owner runs the following
 in a normal interactive **Windows PowerShell 5.1** console at repository root.
 Use the same `CODE_CONDUCTOR_HOME` (or its default outside the checkout) for
-enrollment and the canary. Windows must already have Hello configured and must
-support WinRT's explicit `NoCache` key provisioning. There is no legacy or
-password fallback. This command enrolls a local credential; it launches no guest.
+enrollment and the canary. Windows must already have Hello configured. The
+harness deliberately uses WinRT's two-argument `RequestCreateAsync` in standard
+mode; it does not try the extended overload, which can fail with `E_NOINTERFACE`
+in Windows PowerShell 5.1. The harness does not enforce Windows' no-cache
+behavior or request a VBS-enclave key. Those features need a future native
+helper. This command enrolls a local credential; it launches no guest.
 
 ```powershell
 & .\tests\r3-harness\Enroll-R3WindowsHello.ps1
@@ -33,6 +36,9 @@ home and prints its SHA-256. Record that fingerprint separately in the owner's
 own notes. Do not copy the blob into the checkout. The command does not
 overwrite an existing enrollment; if key creation succeeds but the public file
 cannot be saved, stop and have the owner review recovery before trying again.
+An earlier no-cache key or public blob is not a standard enrollment. If a
+prior enrollment exists, stop and have the owner review it before moving the
+old blob aside and enrolling a new standard key. Record the new fingerprint.
 Do not use the digest of an unreviewed public-key file as the expected pin.
 
 ## 1. Verify Windows Sandbox is enabled
@@ -241,12 +247,14 @@ and `launch.runnerProfileSha256` match step 3 and that
 The last line is `Type <six hex characters> to approve these 1 action(s); anything else denies:`.
 Only if the binding matches, type the six characters printed in your terminal
 and press Enter. Press Enter without a code to deny. After a successful typed
-confirmation, complete the Windows Hello prompt yourself using a configured
-face, fingerprint or PIN. The Hello signature is bound to this run's nonce,
-approval binding and a deadline of at most 120 seconds after typed approval.
-Cancel the prompt if you did not initiate the attempt. A cancelled, expired or
-unverified signature refuses. Neither the allowlist nor a typed code alone
-approves the action.
+confirmation, you must see a fresh Windows Hello prompt for this approval and
+complete it yourself using a configured face, fingerprint or PIN. If no fresh
+prompt appears, abort: press Enter without typing `YES` at the subsequent
+prompt confirmation, or press Ctrl+C. Only type `YES` if you saw and completed
+the fresh prompt. The guest does not launch until that confirmation and
+signature verification succeed, within at most 120 seconds of typed approval.
+Cancel a prompt you did not initiate. A cancelled, expired or unverified
+signature refuses. Neither the allowlist nor a typed code alone approves the action.
 
 ## 5. Classify the evidence and close
 
@@ -285,7 +293,7 @@ function Test-JsonTrue($value) { $value -is [bool] -and $value }
 $checks = [ordered]@{
   completed = ($canaryExitCode -eq 0 -and $record.outcome.status -ceq 'completed' -and
     $record.outcome.stopReason -ceq 'none')
-  scope = ($record.schemaVersion -eq 5 -and $record.mode -ceq 'real' -and
+  scope = ($record.schemaVersion -eq 6 -and $record.mode -ceq 'real' -and
     $record.backend -ceq 'windows-sandbox' -and $record.label -ceq 'SYNTHETIC' -and
     $record.r3ExecutionEnabled -is [bool] -and -not $record.r3ExecutionEnabled)
   provenance = ($record.repository.commitSha -ceq $reviewedCommit -and
@@ -301,6 +309,7 @@ $checks = [ordered]@{
     $record.approval.approver -ceq 'interactive-terminal' -and (Test-JsonTrue $record.approval.matched) -and
     (Test-JsonTrue $record.approval.consumed) -and (Test-JsonTrue $record.approval.authenticated) -and
     $record.approval.userPresence -ceq 'windows-hello' -and
+    $record.approval.helloKeyMode -ceq 'standard' -and
     $record.approval.helloPublicKeySha256 -ceq $env:R3_CANARY_HELLO_SHA256 -and
     $record.approval.bindingSha256 -ceq $bindingSha256 -and
     $record.approval.nodeSha256 -ceq $env:R3_CANARY_NODE_SHA256 -and
@@ -354,11 +363,11 @@ if (Test-Path -LiteralPath $allowlist -PathType Leaf) { Remove-Item -LiteralPath
 
 A passing record covers only this one synthetic run. Configured controls and
 guest-reported probes do not prove dedicated-host isolation or authorize
-production R3 or R4 execution. With the reviewed harness, enrollment and
-expected fingerprint intact, driving the terminal is no longer sufficient:
-Windows must sign with the enrolled no-cache key after a Hello gesture.
-A process running as the same OS user could still edit the harness, public-key
-file, artifacts or environment, or trick the owner into confirming a prompt.
+production R3 or R4 execution. Windows must sign with the reviewed standard key,
+and the owner must confirm a fresh prompt. The harness cannot detect cached
+authorization on its own. Same-user tampering is out of scope: a process
+running as the same OS user could edit the harness, public-key file, artifacts or
+environment, drive the terminal, or trick the owner into confirming a prompt.
 Review the clean checkout and compare the fingerprint with separate owner
 notes before each run. Evidence does not independently attest TPM backing or
 which gesture Windows accepted. Native enrollment and signing must be

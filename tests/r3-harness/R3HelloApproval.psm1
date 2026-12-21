@@ -2,7 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:CredentialName = 'ArchitectCodeConductor.R3.Hello.NoCache.v1'
+$script:CredentialName = 'ArchitectCodeConductor.R3.Hello.Standard.v1'
 $script:PublicKeyFormat = [Security.Cryptography.CngKeyBlobFormat]::new('RSAPUBLICBLOB')
 
 function Resolve-R3HelloEnrollmentPath([string]$HarnessRoot) {
@@ -110,14 +110,9 @@ function New-R3HelloEnrollment([string]$HarnessRoot) {
   Initialize-R3HelloWinRt
   $manager = [Windows.Security.Credentials.KeyCredentialManager,Windows.Security.Credentials,ContentType=WindowsRuntime]
   if (-not (Wait-R3HelloOperation ($manager::IsSupportedAsync()) ([bool]) 10)) { throw 'Windows Hello is unavailable.' }
-  # Never fall back to an overload without an explicit no-cache policy.
-  $cache = [Windows.Security.Credentials.KeyCredentialCacheConfiguration,Windows.Security.Credentials,ContentType=WindowsRuntime]::new(
-    [Windows.Security.Credentials.KeyCredentialCacheOption,Windows.Security.Credentials,ContentType=WindowsRuntime]::NoCache, [TimeSpan]::Zero, 0)
-  $window = [Windows.UI.WindowId,Windows.UI,ContentType=WindowsRuntime]::new()
+  # The extended overload can fail with E_NOINTERFACE in Windows PowerShell 5.1.
   $operation = $manager::RequestCreateAsync($script:CredentialName,
-    [Windows.Security.Credentials.KeyCredentialCreationOption,Windows.Security.Credentials,ContentType=WindowsRuntime]::FailIfExists,
-    'RSA', 'Enroll the Architect Code Conductor R3 synthetic approval key', $cache, $window,
-    [Windows.Security.Credentials.ChallengeResponseKind,Windows.Security.Credentials,ContentType=WindowsRuntime]::VirtualizationBasedSecurityEnclave, $null)
+    [Windows.Security.Credentials.KeyCredentialCreationOption,Windows.Security.Credentials,ContentType=WindowsRuntime]::FailIfExists)
   $result = Wait-R3HelloOperation $operation ([Windows.Security.Credentials.KeyCredentialRetrievalResult,Windows.Security.Credentials,ContentType=WindowsRuntime]) 120
   if ($result.Status -ne 'Success') { throw "Windows Hello enrollment did not succeed: $($result.Status)." }
   $buffer = $result.Credential.RetrievePublicKey([Windows.Security.Cryptography.Core.CryptographicPublicKeyBlobType,Windows.Security.Cryptography.Core,ContentType=WindowsRuntime]::BCryptPublicKey)

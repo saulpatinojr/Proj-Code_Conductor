@@ -315,10 +315,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   canary supports a synthetic isolation result only; the extended probes and
   authenticated broker channel still need an owner-run canary. The synthetic
   harness now requires Windows Hello with typed confirmation and an
-  owner-reviewed enrollment fingerprint; native Hello enrollment and signing
-  remain unverified. With the reviewed inputs intact, terminal control alone
-  is insufficient. A same-user agent could still edit the harness or replace
-  the enrollment and expected fingerprint. R3 and R4 execution remain disabled.
+  owner-reviewed fingerprint for a standard key. Native enrollment and signing
+  remain unverified. The harness does not enforce Windows' no-cache behavior:
+  the owner must see and complete a fresh Hello prompt for every approval or
+  abort before launch. No-cache and VBS-enclave provisioning need a future native
+  helper. Same-user tampering remains out of scope. R3 and R4 execution remain disabled.
 
 ## Incremental knowledge parsing follow-up
 

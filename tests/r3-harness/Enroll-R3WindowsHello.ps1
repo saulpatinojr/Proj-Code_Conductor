@@ -8,5 +8,7 @@ try {
   $fingerprint = New-R3HelloEnrollment $PSScriptRoot
   "Windows Hello public-key SHA-256: $fingerprint"
 } catch {
-  throw 'Windows Hello enrollment failed. Confirm the OS supports no-cache Hello enrollment and that no prior R3 enrollment exists. No fallback is allowed.'
+  $cause = $_.Exception.GetBaseException()
+  $detail = 'Windows Hello enrollment failed: {0} (HRESULT 0x{1:X8}): {2}' -f $cause.GetType().FullName, $cause.HResult, $cause.Message
+  throw [InvalidOperationException]::new($detail, $_.Exception)
 }

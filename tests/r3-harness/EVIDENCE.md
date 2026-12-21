@@ -69,30 +69,33 @@ and accepting that value as the pin does not establish provenance.
 The broker authenticates the exact response JSON (including the binding
 digest and grant claims) with HMAC-SHA-256 and a fresh per-attempt key and
 nonce. The harness verifies the MAC before trusting the response, and sets
-`approval.authenticated: true` only after both pins, the broker approval checks
-and Windows Hello verification pass. The HMAC key is passed in the process
+`approval.authenticated: true` only after both pins, the broker approval checks,
+Windows Hello verification and owner confirmation of a fresh prompt. The HMAC key is passed in the process
 environment and is not recorded.
 This rejects unsigned, modified and replayed responses; it is not a
 third-party signature or attestation of human presence.
 
 After typed confirmation, Windows PowerShell 5.1 uses built-in WinRT
-`KeyCredentialManager` and `RequestSignAsync`. No external signer is needed.
-Enrollment requires explicit `NoCache` provisioning, without fallback to
-the legacy overload. The verifier checks the RSA PKCS#1 v1.5/SHA-256 signature
+`KeyCredentialManager` and the one-argument `RequestSignAsync`. No external
+signer is needed. Enrollment deliberately uses the standard two-argument
+`RequestCreateAsync(name, FailIfExists)`, not a fallback from the extended
+overload. It does not enforce no-cache behavior or request a VBS-enclave key;
+those features need a future native helper. The verifier checks the RSA PKCS#1 v1.5/SHA-256 signature
 over the ASCII string
 `r3-windows-hello-approval-v1|<nonce>|<bindingSha256>|<expiryUnixSeconds>`.
 The deadline is the earlier of grant expiry and 120 seconds after typed
-approval. Evidence records `approval.userPresence: windows-hello` and
-`approval.helloPublicKeySha256` only after verification, not the public key,
-signature, challenge, or type of gesture. Windows manages the private key
+approval. Evidence records `approval.helloKeyMode: standard`,
+`approval.userPresence: windows-hello`, and `approval.helloPublicKeySha256`
+only after signature verification and the owner's prompt confirmation, not the
+public key, signature, challenge, or type of gesture. Windows manages the private key
 and can protect it with hardware when available; the harness does not attest
 the key's backing or prove which gesture Windows accepted.
 
-With the reviewed harness, enrollment and expected fingerprint intact, a
-same-user agent cannot approve by driving the terminal alone: a Hello gesture
-is also required. A same-user agent can still edit the harness or replace the
-public-key file and expected fingerprint, or mislead the owner into approving
-a prompt. Use a clean, reviewed checkout and an independently recorded owner
+The signature alone does not prove Windows showed a fresh prompt. The owner must
+see and complete one for each approval, or abort. Same-user tampering is out of
+scope: an agent running as the owner can drive the terminal, edit the harness,
+replace the public-key file and expected fingerprint, or mislead the owner into
+approving a prompt. Use a clean, reviewed checkout and an independently recorded owner
 fingerprint. The verified software fixtures do not establish native Hello
 support or prompt behavior on any specific Windows build. The synthetic
 harness does not enable R3 or R4 execution.

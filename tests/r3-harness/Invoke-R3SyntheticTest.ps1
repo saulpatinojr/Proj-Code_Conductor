@@ -186,7 +186,7 @@ function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 5; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  schemaVersion = 6; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
   repository = @{ commitSha = $null; dirty = $null }
   mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
@@ -208,7 +208,7 @@ $evidence = [ordered]@{
       credentials = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
     }
   }
-  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
+  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloKeyMode = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
   snapshot = [ordered]@{ observedSha256 = $null; verifiedBeforeImport = $false; stagedCopySha256 = $null }
   isolation = [ordered]@{
     evidence = 'not-checked'
@@ -755,6 +755,10 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
         $signature = Invoke-R3HelloSignature $challenge $deadline
         if (-not (Test-R3HelloSignature $preflight.hello.publicKey $signature $nonce $record.bindingSha256 $deadline)) {
           $reason = 'Windows Hello approval was cancelled, expired, or failed signature verification.'
+        } elseif ((Read-Host 'Type YES only if you saw and completed a fresh Windows Hello prompt for this approval; otherwise press Enter to abort') -cne 'YES') {
+          $reason = 'The owner did not confirm a fresh Windows Hello prompt.'
+        } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $deadline) {
+          $reason = 'Windows Hello approval expired before the owner confirmed the prompt.'
         }
       } catch {
         $reason = 'Windows Hello approval was unavailable or failed; no fallback is allowed.'
@@ -774,6 +778,7 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
   $evidence.approval.consumed = $true
   $evidence.approval.authenticated = $true
   $evidence.approval.userPresence = 'windows-hello'
+  $evidence.approval.helloKeyMode = 'standard'
   $evidence.approval.helloPublicKeySha256 = $preflight.hello.fingerprint
   $evidence.approval.bindingSha256 = $record.bindingSha256
   $evidence.approval.approver = 'interactive-terminal'

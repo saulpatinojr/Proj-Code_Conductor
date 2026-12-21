@@ -17,7 +17,7 @@ reference, not an operator procedure.
 |---|---|
 | `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
 | `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |
-| `Enroll-R3WindowsHello.ps1`, `R3HelloApproval.psm1` | Owner-only no-cache enrollment and per-run Hello signature verification. |
+| `Enroll-R3WindowsHello.ps1`, `R3HelloApproval.psm1` | Owner-only standard key enrollment and per-run Hello signature verification. |
 | `r3-sandbox.wsb.template` | Pinned Windows Sandbox configuration. Networking, clipboard, printer, audio, video and vGPU off. Two per-run folders only. |
 | `Test-R3GuestIsolation.ps1` | Checks network, shared mounts, credentials and host-control interfaces from the rendered `.wsb` file (or Hyper-V settings). Read-only. |
 | `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
@@ -90,6 +90,8 @@ approval step immediately before `WindowsSandbox.exe` or `Start-VM`:
    approved at `interactive-terminal`, the grant was claimed, the request id and
    every binding field and digest match this run, and it has not expired.
 4. Asks Windows Hello to sign a fresh, expiring challenge bound to the run.
+   The owner must see and complete the fresh prompt, then confirm it before
+   launch. If no prompt appears, abort.
    The guest starts only after the harness verifies that signature against
    the enrolled key. The decision (accepted or refused, with the reason) is written into the
    reservation file and the evidence (`approval.approver`, `approval.grantId`).
@@ -110,9 +112,11 @@ process, can be claimed.
 Limits of this design:
 
 - Processes without a TTY (CI, piped automation) cannot pass typed confirmation.
-  Driving the terminal alone cannot supply the no-cache Hello signature.
-  A same-user agent can still edit the harness or replace the enrollment and
-  expected fingerprint. The owner must run the canary personally.
+  Standard enrollment does not enforce Windows' no-cache behavior or request a
+  VBS-enclave key; those features need a future native helper. Same-user
+  tampering is out of scope: a same-user agent could drive the terminal, edit
+  the harness, or replace the enrollment and expected fingerprint. The owner
+  must run the canary personally.
 - The guest timeout starts after both approvals, immediately before the guest
   starts, so prompt time is not taken from the approved timeout.
 - Tier 1 simulates the owner's answer and uses software-only signature fixtures

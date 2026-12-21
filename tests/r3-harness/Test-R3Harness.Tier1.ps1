@@ -69,7 +69,10 @@ function Assert-Evidence([string]$Path) {
   if ($testJson -and $testJson.Parameters.ContainsKey('Schema')) { Assert (Test-Json -Json $text -Schema ([IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json'))) -ErrorAction SilentlyContinue) 'Test-Json accepts the evidence' }
   Assert ($record.label -ceq 'SYNTHETIC') 'evidence is labelled SYNTHETIC'
   Assert ($record.r3ExecutionEnabled -eq $false) 'evidence never claims R3 execution is enabled'
-  if ($record.mode -eq 'dry-run') { Assert ($record.isolation.evidence -ne 'observed' -and $record.isolation.evidence -ne 'configured' -and $record.guest.probes.evidence -ne 'observed') 'dry-run never reports observed or configured isolation' }
+  if ($record.mode -eq 'dry-run') {
+    Assert ($record.isolation.evidence -ne 'observed' -and $record.isolation.evidence -ne 'configured' -and $record.guest.probes.evidence -ne 'observed') 'dry-run never reports observed or configured isolation'
+    Assert ($null -eq $record.approval.helloKeyMode) 'dry-run never reports a Hello key mode'
+  }
   return $record
 }
 
@@ -217,8 +220,9 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
   }
   $HarnessRoot = $Source
   $config = Get-Content -Raw (Join-Path $Source 'r3-harness.config.json') | ConvertFrom-Json
-  $evidence = @{ approval = @{ matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null } }
-  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true; unsigned = $false; forge = $false; replay = $false; previousEnvelope = $null; helloMode = 'valid'; helloCalls = 0; previousSignature = $null }
+  $evidence = @{ approval = @{ matched = $false; consumed = $false; authenticated = $false; userPresence = $null; helloKeyMode = $null; helloPublicKeySha256 = $null; bindingSha256 = $null; approver = $null; grantId = $null } }
+  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true; unsigned = $false; forge = $false; replay = $false; previousEnvelope = $null; helloMode = 'valid'; helloCalls = 0; previousSignature = $null; helloPromptAnswer = 'YES' }
+  function Read-Host { return $fixture.helloPromptAnswer }
   $softwareKey = $null
   if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
     $softwareKey = [Security.Cryptography.RSACng]::new(2048)
@@ -461,9 +465,15 @@ try {
         if ($mode -eq 'missing') { Assert ($fixture.brokerCalls -eq $before) 'missing enrollment stops before the broker' }
       }
       $fixture.helloMode = 'valid'
+      $fixture.helloPromptAnswer = ''
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like 'refused/approval*fresh Windows Hello prompt*' -and
+        -not $evidence.approval.authenticated -and $null -eq $evidence.approval.helloKeyMode) 'a valid signature cannot launch if the owner did not see the prompt'
+      $fixture.helloPromptAnswer = 'YES'
       Invoke-Launch ([guid]::NewGuid().ToString()) $binding
       Assert ($fixture.launches -eq 1 -and $evidence.approval.authenticated -and $evidence.approval.userPresence -ceq 'windows-hello' -and
-        $evidence.approval.helloPublicKeySha256 -ceq (Get-Sha256Bytes $publicBlob)) 'software-backed fixture proves positive verification'
+        $evidence.approval.helloKeyMode -ceq 'standard' -and
+        $evidence.approval.helloPublicKeySha256 -ceq (Get-Sha256Bytes $publicBlob)) 'verified approval records the standard key mode'
       $fixture.helloMode = 'replay'
       Invoke-Launch ([guid]::NewGuid().ToString()) $binding
       Assert ($fixture.launches -eq 1 -and $fixture.refusal -like 'refused/approval*signature verification*') 'a signed answer is not reusable with a new run nonce'
@@ -482,6 +492,37 @@ try {
       Assert (-not (Test-R3HelloSignature $publicKey $signature $nonce $binding $expiry)) 'a correctly signed but expired challenge fails'
     } finally { $key.Dispose() }
   } -WindowsOnly
+
+  Test-Case 'Hello uses only the standard WinRT creation and signing overloads' {
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'R3HelloApproval.psm1'), [ref]$null, [ref]$parseErrors)
+    Assert ($parseErrors.Count -eq 0) 'the Hello module parses without invoking WinRT'
+    $create = @($ast.FindAll({
+      param($node)
+      $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -ceq 'RequestCreateAsync'
+    }, $true))
+    Assert ($create.Count -eq 1 -and $create[0].Arguments.Count -eq 2 -and
+      $create[0].Arguments[1].Member.Value -ceq 'FailIfExists') 'enrollment calls only the two-argument overload without overwriting a key'
+    $sign = @($ast.FindAll({
+      param($node)
+      $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -ceq 'RequestSignAsync'
+    }, $true))
+    Assert ($sign.Count -eq 1 -and $sign[0].Arguments.Count -eq 1) 'approval signs only through the one-argument overload'
+  }
+
+  Test-Case 'Hello enrollment surfaces the exception type, HRESULT, and message' {
+    $root = New-Harness -NoConfig
+    Copy-Item -LiteralPath (Join-Path $Source 'Enroll-R3WindowsHello.ps1') -Destination $root
+    [IO.File]::WriteAllText((Join-Path $root 'R3HelloApproval.psm1'), @'
+function New-R3HelloEnrollment {
+  throw [InvalidOperationException]::new('Mock call wrapper.', [InvalidCastException]::new('Mock WinRT interface failure.'))
+}
+Export-ModuleMember -Function New-R3HelloEnrollment
+'@)
+    $failure = $null
+    try { $null = & (Join-Path $root 'Enroll-R3WindowsHello.ps1') } catch { $failure = $_.Exception.Message }
+    Assert ($failure -like '*System.InvalidCastException (HRESULT 0x80004002): Mock WinRT interface failure.*') 'the entry point reports the underlying failure without calling Hello'
+  }
 
   Test-Case 'Hello enrollment loads only a bounded public key matching the reviewed fingerprint' {
     Import-Module (Join-Path $Source 'R3HelloApproval.psm1') -Scope Local
