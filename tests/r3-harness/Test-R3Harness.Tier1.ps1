@@ -128,7 +128,7 @@ $OkCanary = @{ kind = 'synthetic-canary'; emitBytes = 64; sleepMilliseconds = 0;
 
 function Test-Case([string]$Name, [scriptblock]$Body, [switch]$WindowsOnly) {
   if ($WindowsOnly -and $PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) {
-    Write-Host "SKIP  $Name (requires Windows)"
+    Write-Host "SKIP  $Name (requires Windows CNG)"
     return
   }
 
@@ -1323,7 +1323,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ($bundleScript -match 'constants\.O_CREAT \| constants\.O_EXCL') 'the output is created exclusively, not followed through an existing link'
   }
 
-  Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' -WindowsOnly {
+  Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
     $startPath = Join-Path $Source 'Start-R3Run.ps1'
     $tokens = $null; $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($startPath, [ref]$tokens, [ref]$parseErrors)
@@ -1334,16 +1334,16 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
       Invoke-Expression $definition.Extent.Text
     }
 
-    $repoRoot = [IO.Path]::GetFullPath((Join-Path $Source '..\..'))
+    $repoRoot = [IO.Path]::GetFullPath((Join-Path (Join-Path $Source '..') '..'))
     $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $tsc = Join-Path $repoRoot 'node_modules\typescript\bin\tsc'
+    $tsc = [IO.Path]::Combine($repoRoot, 'node_modules', 'typescript', 'bin', 'tsc')
     Assert (Test-Path -LiteralPath $tsc -PathType Leaf) 'the pinned TypeScript CLI is present for boundary tests'
     $root = Join-Path ([IO.Path]::GetTempPath()) ('r3-ts-' + [guid]::NewGuid().ToString('N'))
-    $project = Join-Path $root 'packages\core'
+    $project = [IO.Path]::Combine($root, 'packages', 'core')
     New-Item -ItemType Directory -Path (Join-Path $project 'src') -Force | Out-Null
     [IO.File]::WriteAllText((Join-Path $root 'tsconfig.json'), '{"files":[],"references":[{"path":"./packages/core"}]}')
     [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src"},"files":["src/index.ts"]}')
-    [IO.File]::WriteAllText((Join-Path $project 'src\index.ts'), 'export const value = 1;')
+    [IO.File]::WriteAllText([IO.Path]::Combine($project, 'src', 'index.ts'), 'export const value = 1;')
     try {
       Assert-R3CompilerOutputDirectories $root $node $tsc
       [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src","tsBuildInfoFile":"tsconfig.tsbuildinfo"},"files":["src/index.ts"]}')

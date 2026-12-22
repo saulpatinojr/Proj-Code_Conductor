@@ -98,8 +98,11 @@ function Resolve-R3TsConfigPath([string]$Root, [string]$BaseDirectory, [string]$
   } else {
     throw 'The fixed CLI bootstrap refuses package-based TypeScript project paths.'
   }
-  $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
-  if (-not $candidate.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+  $separator = [IO.Path]::DirectorySeparatorChar
+  # Windows paths compare case-insensitively; case-sensitive file systems compare exactly.
+  $comparison = if ($separator -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd($separator) + $separator
+  if (-not $candidate.StartsWith($rootFull, $comparison)) {
     throw 'The TypeScript project graph or config inheritance escapes the reviewed repository.'
   }
   if (Test-Path -LiteralPath $candidate -PathType Container) {
@@ -110,7 +113,7 @@ function Resolve-R3TsConfigPath([string]$Root, [string]$BaseDirectory, [string]$
   }
   if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'A referenced TypeScript config is missing.' }
   $relative = $candidate.Substring($rootFull.Length)
-  $cursor = $rootFull.TrimEnd('\')
+  $cursor = $rootFull.TrimEnd($separator)
   foreach ($part in ($relative -split '[\\/]')) {
     $cursor = Join-Path $cursor $part
     $entry = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
@@ -136,12 +139,16 @@ function Assert-R3TsConfigExtends([string]$Root, [string]$ConfigPath, [Collectio
 
 function Assert-R3CompilerOutputDirectories([string]$Root, [string]$Node, [string]$Tsc) {
   $rootPath = [IO.Path]::GetFullPath($Root)
+  $separator = [IO.Path]::DirectorySeparatorChar
+  $isWindowsPath = $separator -eq '\'
+  $comparison = if ($isWindowsPath) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $comparer = if ($isWindowsPath) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
   $rootConfig = Join-Path $rootPath 'tsconfig.json'
   $queue = New-Object 'System.Collections.Generic.Queue[string]'
   $queue.Enqueue($rootConfig)
   $projects = New-Object 'System.Collections.Generic.List[string]'
-  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-  $extendsSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]' ($comparer)
+  $extendsSeen = New-Object 'System.Collections.Generic.HashSet[string]' ($comparer)
   while ($queue.Count) {
     $configPath = Resolve-R3TsConfigPath $rootPath $rootPath $queue.Dequeue()
     if (-not $seen.Add($configPath)) { continue }
@@ -171,7 +178,7 @@ function Assert-R3CompilerOutputDirectories([string]$Root, [string]$Node, [strin
       if ($filesProperty) { $sourceFiles = @($filesProperty.Value | Where-Object { $_ -is [string] -and $_ }) }
       if (-not $sourceFiles.Count) { continue }
       $directory = Split-Path -Parent $configPath
-      $expectedDist = [IO.Path]::GetFullPath((Join-Path $directory 'dist')).TrimEnd('\')
+      $expectedDist = [IO.Path]::GetFullPath((Join-Path $directory 'dist')).TrimEnd($separator)
       $optionsProperty = $effective.PSObject.Properties['compilerOptions']
       if (-not $optionsProperty -or $null -eq $optionsProperty.Value) {
         throw "The effective TypeScript compiler options are missing: $configPath"
@@ -181,7 +188,7 @@ function Assert-R3CompilerOutputDirectories([string]$Root, [string]$Node, [strin
       $outDir = if ($outDirProperty) { [string]$outDirProperty.Value } else { '' }
       if (-not $outDir) { throw "A TypeScript project has source files but no pinned dist output directory: $configPath" }
       $resolvedOut = if ([IO.Path]::IsPathRooted($outDir)) { [IO.Path]::GetFullPath($outDir) } else { [IO.Path]::GetFullPath((Join-Path $directory $outDir)) }
-      if (-not $resolvedOut.TrimEnd('\').Equals($expectedDist, [StringComparison]::OrdinalIgnoreCase)) {
+      if (-not $resolvedOut.TrimEnd($separator).Equals($expectedDist, $comparison)) {
         throw "A TypeScript project output escapes its reviewed dist directory: $configPath"
       }
       foreach ($property in @('declarationDir', 'outFile', 'tsBuildInfoFile')) {
@@ -189,12 +196,12 @@ function Assert-R3CompilerOutputDirectories([string]$Root, [string]$Node, [strin
         $value = if ($optionProperty) { [string]$optionProperty.Value } else { '' }
         if (-not $value) { continue }
         $resolved = if ([IO.Path]::IsPathRooted($value)) { [IO.Path]::GetFullPath($value) } else { [IO.Path]::GetFullPath((Join-Path $directory $value)) }
-        $allowed = $expectedDist + '\'
-        $insideDist = $resolved.StartsWith($allowed, [StringComparison]::OrdinalIgnoreCase)
-        if ($property -ceq 'declarationDir') { $insideDist = $insideDist -or $resolved.Equals($expectedDist, [StringComparison]::OrdinalIgnoreCase) }
+        $allowed = $expectedDist + $separator
+        $insideDist = $resolved.StartsWith($allowed, $comparison)
+        if ($property -ceq 'declarationDir') { $insideDist = $insideDist -or $resolved.Equals($expectedDist, $comparison) }
         if ($property -ceq 'tsBuildInfoFile') {
           $defaultBuildInfo = Join-Path $directory 'tsconfig.tsbuildinfo'
-          $insideDist = $insideDist -or $resolved.Equals($defaultBuildInfo, [StringComparison]::OrdinalIgnoreCase)
+          $insideDist = $insideDist -or $resolved.Equals($defaultBuildInfo, $comparison)
         }
         if (-not $insideDist) {
           throw "A TypeScript project $property escapes its reviewed dist directory: $configPath"
