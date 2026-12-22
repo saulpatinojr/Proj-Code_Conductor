@@ -421,7 +421,7 @@ describe('Windows Sandbox backend launch refusals (mocked host)', () => {
   });
 
   it.each([
-    ['an operation other than synthetic-canary', { argv: ['gate-run', 'npm', 'test'] }, /Only the synthetic-canary operation/],
+    ['an operation other than the fixed synthetic-canary, build and test', { argv: ['gate-run', 'npm', 'test'] }, /Only the fixed synthetic-canary, build and test operations can run/],
     ['a snapshot without canary.json', { snapshot: { sha256: 'e'.repeat(64), files: [] } }, /no bounded canary\.json/],
   ] as const)('refuses %s without starting a guest', async (_name, overrides, detail) => {
     const fake = fakeHost();

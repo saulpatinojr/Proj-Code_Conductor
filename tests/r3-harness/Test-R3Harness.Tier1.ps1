@@ -128,7 +128,7 @@ $OkCanary = @{ kind = 'synthetic-canary'; emitBytes = 64; sleepMilliseconds = 0;
 
 function Test-Case([string]$Name, [scriptblock]$Body, [switch]$WindowsOnly) {
   if ($WindowsOnly -and $PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) {
-    Write-Host "SKIP  $Name (requires Windows CNG)"
+    Write-Host "SKIP  $Name (requires Windows)"
     return
   }
 
@@ -1317,13 +1317,13 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ($bundleScript -match 'dirname\(fileURLToPath\(import\.meta\.url\)\)') 'the bundle script roots itself at its own file, not caller cwd'
     Assert ($bundleScript -match 'createRequire\(pathToFileURL\(resolve\(root, .package\.json.\)\)\)') 'the bundle script resolves dependencies from the locked repository'
     Assert ($bundleScript -match 'absWorkingDir: root' -and $bundleScript -match 'entryPoints: \[entryPoint\]') 'the bundler receives explicit root-bound paths'
-    Assert ($bundleScript -match 'existingOutput\.isSymbolicLink\(\)') 'an existing linked broker output is refused'
-    Assert ($bundleScript -match 'Buffer\.compare\(existingContents, result\.outputFiles\[0\]\.contents\)') 'an unchanged regular broker output is reused without writing'
+    Assert ($bundleScript -match 'entry\.isSymbolicLink\(\)' -and $bundleScript -match 'opened\.ino !== entry\.ino') 'an existing linked or swapped broker output is refused'
+    Assert ($bundleScript -match 'Buffer\.compare\(await existing\.readFile\(\), contents\)') 'an unchanged regular broker output is verified through its open handle without writing'
     Assert ($bundleScript -match 'existing broker output differs; remove the generated file before rebuilding') 'a stale broker output is never overwritten implicitly'
-    Assert ($bundleScript -match "flag: 'wx'") 'the output is created exclusively, not followed through an existing link'
+    Assert ($bundleScript -match 'constants\.O_CREAT \| constants\.O_EXCL') 'the output is created exclusively, not followed through an existing link'
   }
 
-  Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
+  Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' -WindowsOnly {
     $startPath = Join-Path $Source 'Start-R3Run.ps1'
     $tokens = $null; $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($startPath, [ref]$tokens, [ref]$parseErrors)

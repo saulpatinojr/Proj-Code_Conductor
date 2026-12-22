@@ -1,6 +1,7 @@
 import { isBuiltin } from 'node:module';
 import { createRequire } from 'node:module';
-import { lstat, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -42,20 +43,34 @@ for (const path of [resolve(root, 'packages'), resolve(root, 'packages/cli'), re
   const stat = await lstat(path);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('The broker output path contains a reparse point.');
 }
-let existingOutput = null;
+const contents = result.outputFiles[0].contents;
+let created = null;
 try {
-  existingOutput = await lstat(outfile);
+  // Exclusive create never follows or replaces an existing entry, including a link.
+  created = await open(outfile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
 } catch (error) {
-  if (error.code !== 'ENOENT') throw error;
+  if (error.code !== 'EEXIST') throw error;
 }
-if (existingOutput) {
-  if (!existingOutput.isFile() || existingOutput.isSymbolicLink()) {
-    throw new Error('The existing broker output is not a plain file.');
-  }
-  const existingContents = await readFile(outfile);
-  if (Buffer.compare(existingContents, result.outputFiles[0].contents) !== 0) {
-    throw new Error('The existing broker output differs; remove the generated file before rebuilding.');
+if (created) {
+  try {
+    await created.writeFile(contents);
+  } finally {
+    await created.close();
   }
 } else {
-  await writeFile(outfile, result.outputFiles[0].contents, { flag: 'wx' });
+  // Reuse only an identical regular file; read and verify through one handle, never by path.
+  const existing = await open(outfile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await existing.stat();
+    const entry = await lstat(outfile);
+    if (!opened.isFile() || entry.isSymbolicLink() || !entry.isFile() ||
+        opened.dev !== entry.dev || opened.ino !== entry.ino) {
+      throw new Error('The existing broker output is not a plain file.');
+    }
+    if (Buffer.compare(await existing.readFile(), contents) !== 0) {
+      throw new Error('The existing broker output differs; remove the generated file before rebuilding.');
+    }
+  } finally {
+    await existing.close();
+  }
 }
