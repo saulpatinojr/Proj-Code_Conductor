@@ -117,8 +117,8 @@ R4 never reaches this launcher; it has its own path (`ccon r4-run`, below).
 - **One binding.** `ProtectedLaunchBinding` names the run, task and assignment,
   repository, base and source commits and trees, reviewed-assignment SHA-256,
   staged-snapshot SHA-256, a fixed operation and its fixed arguments
-  (`PROTECTED_OPERATIONS`; only `synthetic-canary` exists), policy, guest image
-  and toolchain digests, runtime and output limits, and the effective runner
+  (`PROTECTED_OPERATIONS`: `synthetic-canary`, `build`, or `test`), policy,
+  guest image and toolchain digests, runtime and output limits, and the effective runner
   profile. Its SHA-256 is carried in the `ProtectedApprovalGate` request as
   `launchBinding`, so the human decision and one-use grant cover all of it.
 - **Effective runner profile.** The profile digest is the SHA-256 of the
@@ -243,23 +243,40 @@ agent session. Same-user tampering remains out of scope.
 ### R3 protected path (`ccon r3-run`)
 
 `runProtectedR3Assignment` in `packages/runtime/src/protected-r3.ts`, exposed as
-`ccon r3-run`, is the only way R3 work executes. It runs one fixed offline
-operation on a reviewed assignment's exact committed snapshot in Windows
+`ccon r3-run`, is the only way R3 work executes. It runs one of three fixed
+operations on a reviewed assignment's exact committed snapshot in Windows
 Sandbox; the orchestrator and every agent stay on the host, outside the guest.
 Windows Sandbox is the only backend it can dispatch to.
 
-- **What it can run.** Only `synthetic-canary` (the pinned guest runner's
-  inert workload, which needs a committed `canary.json`). Any other operation,
-  including gate commands, builds, tests, cloud or R4 actions, is refused
-  before qualification, approval or staging. Build and test workloads need a
-  separately reviewed guest workload and runner pin before they can be added.
+- **What it can run.** `synthetic-canary` runs the pinned runner's inert
+  workload, which needs a committed `canary.json`. The fixed `build` and `test`
+  operations each map to one repository script (`npm run build` and `npm test`)
+  and run only after the guest verifies the committed lockfile and staged
+  offline toolchain. Any other operation, including gate commands, arbitrary
+  command strings, cloud or R4 actions, is refused before qualification,
+  approval or staging.
+- **Offline toolchain.** For `build` and `test`, the owner wrapper obtains
+  official Node and MinGit archives and verifies their official SHA-256
+  records, then creates the npm content cache from the exact committed
+  `package-lock.json` with `npm ci --ignore-scripts`. Only those archives, the
+  cache, the lockfile digest and the source snapshot enter the guest through
+  the read-only input mapping. The guest verifies the manifest, archive and
+  lockfile hashes, runs `npm ci --offline --ignore-scripts`, and invokes only
+  the selected fixed script. Guest networking remains disabled. The launch
+  approval and Hello signature bind the toolchain and cache digests. The guest
+  bounds its log file to 8 MiB, enforces the approved deadline and returns
+  only capped output; logs and results are untrusted data.
+- **Runner profile pin.** The offline guest runner and `.wsb` template are
+  separately SHA-256 pinned in `r3-harness.config.json`; these pin changes
+  alter the computed runner profile digest. The owner must independently
+  re-record the digest from `ccon r3-run --qualify` before approving a run.
 - **Owner setup (read-only).** `ccon r3-run --qualify --owner-hello-sha256
   <sha256>` observes the host and prints the qualification and runner profile
   digest without starting a guest or asking for approval. The owner records
   that `runnerProfile.sha256` and their enrolled Hello key fingerprint
   independently; those recorded values are the trust authority.
 - **Run.** `ccon r3-run <assignment.json> --verify <review-sha256> --operation
-  synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>
+  <synthetic-canary|build|test> --timeout <s> --max-output <bytes> --runner-profile <sha256>
   --owner-hello-sha256 <sha256>`, in order: refuse an unknown operation or
   invalid limits; re-verify the assignment against its review digest
   (`prepare-assignment`); qualify Windows Sandbox and refuse anything but
@@ -292,22 +309,38 @@ Windows Sandbox is the only backend it can dispatch to.
   It refuses a dirty checkout, a checkout that is not origin/main, a missing
   Windows Sandbox or one already running. It then asks for the Hello enrollment
   fingerprint you recorded (masked `Read-Host`, checked against the
-  enrollment); runs `npm ci --ignore-scripts` and `npm run build`; runs
-  `ccon r3-run --qualify` and prints the runner profile digest for you to
+  enrollment); asks you to type the full reviewed commit SHA to explicitly
+  trust that commit as the host-side R3 control plane; bootstraps the local
+  `ccon` CLI; runs `ccon r3-run --qualify`
+  and prints the runner profile digest for you to
   record; and asks you to type the profile digest you recorded (a different
   value refuses). In a temporary clone (never your checkout), it commits a
-  `canary.json`-only snapshot whose parent is the reviewed main commit and
-  writes the synthetic assignment beside it. It computes the review digest
-  with `ccon prepare-assignment` and runs `ccon r3-run --operation
-  synthetic-canary --timeout 300 --max-output 65536`. You answer the grant
+  exact reviewed commit snapshot for `build` or `test` (or a `canary.json`-only
+  snapshot for the default canary) and writes the assignment beside it. Offline
+  modes stage official runtimes and the lockfile cache before the fixed local
+  CLI bootstrap. The bootstrap uses the verified Node executable, copies
+  configuration inputs as data, invokes the pinned TypeScript compiler and
+  creates the fixed R3 broker bundle from the temporary clone root, verifying
+  it against the configured SHA-256 pin before invoking the CLI. It does not
+  run repository build, test or defaults-generation scripts on the host. It
+  then computes the review digest with
+  `ccon prepare-assignment` and runs
+  `ccon r3-run --operation <selected operation> --timeout 300 --max-output
+  65536`. You answer the grant
   prompt and Windows Hello yourself; the wrapper never answers either. It
   prints only the private evidence path (under `tests/r3-harness/state/r3-run`)
-  and the result. Anything other than an attributed `completed` result is
+  and the result. The selected offline operation executes in the
+  network-disabled guest. The wrapper still reads trusted host configuration
+  and runs fixed compiler/bundler tooling from the locked dependency tree on
+  the host; repository-defined `build`, `test`, defaults-generation or other
+  npm scripts are not executed there. The owner must independently review and
+  trust the exact commit before any of its JavaScript runs on the host.
+  Anything other than an attributed `completed` result is
   VOID; a retry needs a new approval and Hello signature. The temporary clone is
-  removed. The snapshot holds only `canary.json`: a full-tree snapshot of main
-  fails intake's credential scan on a test fixture, and the guest needs nothing
-  else. Tier 1 (`Test-R3Harness.Tier1.ps1`) tests this flow with a mocked
-  build, prompts, clone and `ccon`.
+  removed. The canary snapshot holds only `canary.json`; offline snapshots are
+  the full reviewed commit and include no host profile or credentials. Tier 1
+  (`Test-R3Harness.Tier1.ps1`) tests the owner flow with mocked build, prompts,
+  clone, staging and `ccon`; the runtime/CLI tests mock host, guest and Hello.
 
 ### R4 protected path (`ccon r4-run`)
 
@@ -378,7 +411,8 @@ R3 and R4 are therefore owner-verified and enabled for exactly these scopes:
 | Scenario | Command | Approval for each run | Status and evidence |
 |---|---|---|---|
 | R3 `synthetic-canary` in Windows Sandbox | `ccon r3-run` (owner wrapper: `& .\tests\r3-harness\Start-R3Run.ps1`) | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact launch | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
-| R3 offline build or test workloads | None. `ccon r3-run` refuses any other operation; `ccon run` blocks R3 provider assignments | n/a | **Not implemented.** Needs a separately reviewed guest workload and runner pin |
+| R3 offline `build` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key |
+| R3 offline `test` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key |
 | R4 `local-marker` action (owner-local, reversible) | `ccon r4-run` (owner wrapper: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`) | Owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the binding | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
 | R4 cloud or other external adapters | `ccon r4-run` refuses the `azure`, `aws` and `google-cloud` placeholders before any call | Before any adapter is added: separate owner authorization of a specific target, identity, operation and recovery for each action, plus its own review. After that, every run still needs the owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, and a fresh owner Windows Hello signature over the binding | **Refused.** No credential, network call or live cloud change is reachable |
 

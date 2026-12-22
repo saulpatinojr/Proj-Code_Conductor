@@ -73,7 +73,8 @@ run. Agents can verify approvals but never give them.
 | Scenario | Command | Approval for each run | Status and evidence |
 |---|---|---|---|
 | R3 `synthetic-canary` in Windows Sandbox | `ccon r3-run` (owner wrapper: `& .\tests\r3-harness\Start-R3Run.ps1`) | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact launch | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c`; tests use mocked host, guest and Hello key |
-| R3 offline build or test workloads | None. `ccon r3-run` refuses any operation other than `synthetic-canary`; `ccon run` blocks R3 provider assignments | n/a | **Not implemented.** Needs a separately reviewed guest workload and runner pin |
+| R3 offline `build` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact snapshot, operation, limits and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key; the offline runner and template have new pins |
+| R3 offline `test` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test` | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact snapshot, operation, limits and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key; the offline runner and template have new pins |
 | R4 `local-marker` action (owner-local, reversible) | `ccon r4-run` (owner wrapper: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`) | Owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the binding | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c`; tests use a mocked adapter, approver and Hello key, plus the real marker adapter |
 | R4 cloud or other external adapters | `ccon r4-run` refuses the `azure`, `aws` and `google-cloud` placeholders before any call; no other adapter exists | Before an adapter can be added: separate owner authorization of a specific target, identity, operation and recovery for each action, plus its own review. After that, every run still needs the owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, and a fresh owner Windows Hello signature over the binding | **Refused.** Not implemented or verified; no credential, network call or live cloud change is reachable |
 
@@ -351,23 +352,27 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   change was performed during these implementation slices.
 - PR creation and merge are owner-authorized after required checks; runtime
   provider/disclosure/commit/deployment approvals remain action-specific.
-- R3 is available only as one protected route, `ccon r3-run`: a reviewed R3
-  assignment's fixed offline `synthetic-canary` operation runs on its exact
-  committed snapshot in a disposable, network-disabled Windows Sandbox guest
-  with only a per-run read-only input folder and writable output folder. It
+- R3 is available only through the protected route `ccon r3-run`: its fixed
+  `synthetic-canary`, `build`, and `test` operations run on the exact reviewed
+  snapshot in a disposable, network-disabled Windows Sandbox guest with only a
+  per-run read-only input folder and writable output folder. The `build` and
+  `test` operations stage official checksum-verified Node and MinGit archives
+  plus an npm cache produced from the committed lockfile with scripts disabled;
+  the guest verifies those bindings and runs only the fixed operation. Each run
   needs the owner's recorded runner profile and Hello key fingerprint, an
   interactive owner approval of a one-use grant bound to the full launch, and a
-  fresh owner Windows Hello signature over that exact launch; agents verify but
-  never approve. Providers, gate commands, build/test workloads, credentials,
-  networking and cloud targets are not available inside it, and `ccon run`
-  still blocks every R3 provider assignment. Tests use a mocked host, guest and
-  Hello key. The owner ran this route on a host on 2026-12-22 at `12ddc9c`; it
-  completed with every probe blocked and the guest disposed (see
+  fresh owner Windows Hello signature; agents verify but never approve.
+  Providers, gate commands, credentials, networking and cloud targets remain
+  unavailable inside the guest, and `ccon run` still blocks every R3 provider
+  assignment. Tests use a mocked host, guest and Hello key. The owner verified
+  only `synthetic-canary` on 2026-12-22 at `12ddc9c`; `build` and `test` are
+  implemented but await separate owner runs and evidence (see
   [owner verification](#r3-and-r4-protected-paths-owner-verified-2026-12-22) and
-  [details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). The owner runs it
-  with one command from a clean local main equal to origin/main, in an
-  interactive Windows PowerShell 5.1 console:
-  `& .\tests\r3-harness\Start-R3Run.ps1`.
+  [details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). From a clean local main
+  equal to origin/main, the owner runs either operation in an interactive
+  Windows PowerShell 5.1 console using
+  `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` or
+  `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test`.
 - R4 is available only as one protected route, `ccon r4-run`: one pre-declared
   action (target, acting identity, operation and parameters, blast radius,
   recovery) is planned with no side effect, then executed only after the plan

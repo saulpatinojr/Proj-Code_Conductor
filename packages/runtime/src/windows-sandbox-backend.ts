@@ -5,7 +5,10 @@ import { arch, hostname, release } from 'node:os';
 import { join, resolve } from 'node:path';
 import { conductorHome } from '@code-conductor/core/home';
 import { redactSecrets } from '@code-conductor/git';
-import { PROTECTED_OPERATIONS, type BackendQualification, type GuestLaunchOutcome, type GuestLaunchRequest, type IsolatedBackend, type SealedSnapshot } from './protected-launch.js';
+import {
+  isOfflineToolchainOperation, PROTECTED_OPERATIONS, sealedOfflineToolchainProblems,
+  type BackendQualification, type GuestLaunchOutcome, type GuestLaunchRequest, type IsolatedBackend, type OfflineToolchainBinding, type SealedSnapshot,
+} from './protected-launch.js';
 
 /**
  * Windows Sandbox isolated backend for `launchProtectedRun` (D-SBX).
@@ -15,6 +18,10 @@ import { PROTECTED_OPERATIONS, type BackendQualification, type GuestLaunchOutcom
  * a per-run read-only input folder and a per-run writable output folder only), the pinned
  * `R3GuestRunner.ps1` with its in-guest hash check, negative probes and void-on-probe kill
  * rule, a host-side timeout and output cap, and disposal of every `WindowsSandbox*` process.
+ * The offline build and test operations use the pinned `r3-sandbox-offline.wsb.template`,
+ * which has the same isolation settings and more guest memory, and stage a sealed offline
+ * toolchain (official Node and MinGit zips and an npm cache) that the guest hashes again
+ * before it extracts anything.
  *
  * Qualification comes from what this host shows: the platform, the Windows Sandbox
  * executable bytes, the pinned template and runner bytes, the rendered configuration checked
@@ -36,6 +43,8 @@ export const GUEST_LOGON_COMMAND = 'powershell.exe -NoProfile -NonInteractive -E
 const GUEST_INPUT = 'C:\\r3\\in';
 const GUEST_OUTPUT = 'C:\\r3\\out';
 const TEMPLATE_FILE = 'r3-sandbox.wsb.template';
+/** Same isolation as TEMPLATE_FILE with more guest memory for the offline build and test operations. */
+const OFFLINE_TEMPLATE_FILE = 'r3-sandbox-offline.wsb.template';
 const RUNNER_FILE = 'R3GuestRunner.ps1';
 const CONFIG_FILE = 'r3-harness.config.json';
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -57,6 +66,15 @@ const HELLO_ENROLLMENT_FILE = 'r3-hello-public-key.blob';
 const HELLO_MODULE_FILE = 'R3HelloApproval.psm1';
 const LAUNCH_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 export const OWNER_PRESENCE_SCHEME = 'windows-hello-rsa-pkcs1-sha256-v1';
+/** The offline toolchain contract recorded in qualification; part of the runner profile digest. */
+export const OFFLINE_TOOLCHAIN_SCHEME = 'official-node-win-zip+official-mingit-zip+npm-cacache-from-committed-lockfile-ignore-scripts-v1';
+/** Guest staging names of the offline toolchain inputs; must match R3GuestRunner.ps1. */
+const NODE_INPUT = 'node.zip';
+const GIT_INPUT = 'git.zip';
+const NPM_CACHE_INPUT = 'npm-cache.zip';
+/** Time the guest budget leaves for the guest to boot before its own step deadline starts. */
+const GUEST_BOOT_ALLOWANCE_MS = 120_000;
+const NODE_ZIP_ARCH = /-win-(x64|arm64)\.zip$/;
 
 /** Stable statements recorded in every qualification; they are part of the runner profile digest. */
 export const WINDOWS_SANDBOX_FINDINGS: readonly string[] = Object.freeze([
@@ -65,7 +83,7 @@ export const WINDOWS_SANDBOX_FINDINGS: readonly string[] = Object.freeze([
   'Network, host-share and credential absence are proven per launch by the pinned in-guest probes; a launch whose probes are not all blocked is never attributed (kill rule).',
   'Probe results are self-reported by the pinned guest runner; the host cannot re-run them.',
   'Runtime, output and disposal limits are enforced by this host monitor; disposal is confirmed only when no WindowsSandbox process remains.',
-  'Only the synthetic-canary operation exists; no live, gate-run or R4 operation is available.',
+  'Only the fixed synthetic-canary, build and test operations exist; build and test run fixed npm steps offline (npm ci --offline --ignore-scripts, then npm run build or npm test) on the approved snapshot with a hash-bound Node, MinGit and npm cache. No live, gate-run or R4 operation is available.',
   'Every launch needs a fresh owner Windows Hello signature over its exact binding, verified against the enrolled key whose fingerprint is in this profile; the backend only verifies and cannot sign.',
 ]);
 
@@ -96,7 +114,7 @@ export interface WindowsSandboxHostOps {
   now(): number;
 }
 
-export interface WindowsSandboxPins { templateSha256: string; runnerSha256: string }
+export interface WindowsSandboxPins { templateSha256: string; runnerSha256: string; offlineTemplateSha256: string }
 
 /** What the owner confirms with Windows Hello for exactly one launch. */
 export interface OwnerPresenceRequest {
@@ -106,6 +124,8 @@ export interface OwnerPresenceRequest {
   operation: string;
   timeoutMs: number;
   maxOutputBytes: number;
+  /** For build and test launches: the exact offline toolchain this launch stages. */
+  offlineToolchain?: OfflineToolchainBinding;
   bindingSha256: string;
   expiresUnixSeconds: number;
   /** Exact bytes to sign; the harness challenge format `r3-windows-hello-approval-v1|nonce|binding|expiry`. */
@@ -167,6 +187,15 @@ export interface WindowsSandboxLaunchReport {
     workloadRan: boolean;
     exitCode: number | null;
     probes: Record<'network' | 'hostShare' | 'credentials', { attempted: number; blocked: boolean; detail: string }>;
+    /** Build and test launches only: what the guest reports about its offline steps. */
+    offline?: {
+      operation: string;
+      toolchainVerified: boolean;
+      packageLockVerified: boolean;
+      steps: Array<{ name: string; exitCode: number | null; timedOut: boolean; outputCapped: boolean; milliseconds: number | null }>;
+      logBytes: number | null;
+      logTruncated: boolean;
+    };
   };
   problems: string[];
 }
@@ -190,18 +219,19 @@ function errorText(error: unknown): string { return redactSecrets(error instance
 /** Reads the Windows Sandbox pins and workload bounds from the tracked harness config. */
 export function windowsSandboxPinsFromHarness(harnessRoot: string): { pins: WindowsSandboxPins; workload: { maxEmitBytes: number; maxSleepMilliseconds: number } } {
   const config = JSON.parse(readFileSync(join(resolve(harnessRoot), CONFIG_FILE), 'utf8')) as {
-    label?: unknown; realMode?: { backend?: unknown; windowsSandbox?: { templateSha256?: unknown; runnerSha256?: unknown } };
+    label?: unknown; realMode?: { backend?: unknown; windowsSandbox?: { templateSha256?: unknown; runnerSha256?: unknown; offlineTemplateSha256?: unknown } };
     workload?: { id?: unknown; maxEmitBytes?: unknown; maxSleepMilliseconds?: unknown };
   };
   if (config.label !== 'SYNTHETIC') throw new Error('Harness config is not labelled SYNTHETIC.');
   if (config.realMode?.backend !== 'windows-sandbox') throw new Error('Harness config does not select the windows-sandbox backend.');
   const template = config.realMode?.windowsSandbox?.templateSha256;
   const runner = config.realMode?.windowsSandbox?.runnerSha256;
-  if (typeof template !== 'string' || !SHA256.test(template) || typeof runner !== 'string' || !SHA256.test(runner)) throw new Error('Windows Sandbox pins are missing.');
+  const offline = config.realMode?.windowsSandbox?.offlineTemplateSha256;
+  if (typeof template !== 'string' || !SHA256.test(template) || typeof runner !== 'string' || !SHA256.test(runner) || typeof offline !== 'string' || !SHA256.test(offline)) throw new Error('Windows Sandbox pins are missing.');
   const emit = config.workload?.maxEmitBytes;
   const sleep = config.workload?.maxSleepMilliseconds;
   if (config.workload?.id !== 'synthetic-canary' || !Number.isSafeInteger(emit) || !Number.isSafeInteger(sleep)) throw new Error('Synthetic workload bounds are missing.');
-  return { pins: { templateSha256: template, runnerSha256: runner }, workload: { maxEmitBytes: emit as number, maxSleepMilliseconds: sleep as number } };
+  return { pins: { templateSha256: template, runnerSha256: runner, offlineTemplateSha256: offline }, workload: { maxEmitBytes: emit as number, maxSleepMilliseconds: sleep as number } };
 }
 
 // ---- Rendered configuration check ----------------------------------------------------------
@@ -350,9 +380,12 @@ export function crc32(bytes: Buffer): number {
  * the same sealed bytes always give the same archive digest. The guest runner hashes this
  * archive before it reads anything from it.
  */
-export function sealedSnapshotArchive(snapshot: SealedSnapshot): Buffer {
-  const files = [...snapshot.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  if (files.length > 0xfffe) throw new Error('Snapshot has too many files for the guest archive.');
+export function sealedSnapshotArchive(snapshot: SealedSnapshot): Buffer { return storedZip(snapshot.files); }
+
+/** A deterministic stored ZIP of `files` (sorted by path, fixed timestamps, UTF-8 names, no ZIP64). */
+export function storedZip(entries: ReadonlyArray<Readonly<{ path: string; bytes: Buffer }>>): Buffer {
+  const files = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (files.length > 0xfffe) throw new Error('Too many files for the guest archive.');
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -371,7 +404,7 @@ export function sealedSnapshotArchive(snapshot: SealedSnapshot): Buffer {
     locals.push(local, name, file.bytes);
     centrals.push(central, name);
     offset += local.length + name.length + file.bytes.length;
-    if (offset > 0xffffffff) throw new Error('Snapshot is too large for the guest archive.');
+    if (offset > 0xffffffff) throw new Error('Too much data for the guest archive.');
   }
   const directory = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
@@ -388,11 +421,18 @@ export function helloChallenge(nonce: string, bindingSha256: string, expiresUnix
   return Buffer.from(`r3-windows-hello-approval-v1|${nonce}|${bindingSha256}|${expiresUnixSeconds}`, 'ascii');
 }
 
-/** The exact launch the owner's Hello signature covers. */
-export function ownerPresenceBindingSha256(fields: Omit<OwnerPresenceRequest, 'bindingSha256' | 'expiresUnixSeconds' | 'challenge'> & { templateSha256: string; runnerSha256: string; helloPublicKeySha256: string }): string {
+/**
+ * The exact launch the owner's Hello signature covers. `offlineToolchainSha256` is included only
+ * for build and test launches, so a synthetic-canary binding keeps its existing form.
+ */
+export function ownerPresenceBindingSha256(fields: Omit<OwnerPresenceRequest, 'bindingSha256' | 'expiresUnixSeconds' | 'challenge' | 'offlineToolchain'> & { templateSha256: string; runnerSha256: string; helloPublicKeySha256: string; offlineToolchainSha256?: string }): string {
   const names = ['launchId', 'snapshotSha256', 'archiveSha256', 'operation', 'timeoutMs', 'maxOutputBytes', 'templateSha256', 'runnerSha256', 'helloPublicKeySha256'] as const;
-  return sha256(`r3-windows-sandbox-launch-v1|${names.map((name) => `${name}=${fields[name]}`).join('|')}`);
+  const toolchain = fields.offlineToolchainSha256 === undefined ? '' : `|offlineToolchainSha256=${fields.offlineToolchainSha256}`;
+  return sha256(`r3-windows-sandbox-launch-v1|${names.map((name) => `${name}=${fields[name]}`).join('|')}${toolchain}`);
 }
+
+/** SHA-256 of an offline toolchain binding, as bound into the owner's Hello signature. */
+export function offlineToolchainSha256(toolchain: OfflineToolchainBinding): string { return sha256(canonical(toolchain)); }
 
 /** Parses a BCRYPT RSAPUBLICBLOB (what the harness enrolls) into an RSA public key of at least 2048 bits. */
 export function rsaPublicKeyFromBcryptBlob(blob: Buffer): KeyObject {
@@ -467,6 +507,11 @@ export function windowsHelloOwnerPresence(options: { harnessRoot: string; env?: 
         `  launch: ${request.launchId}`,
         `  approved snapshot: ${request.snapshotSha256}`,
         `  operation: ${request.operation}  timeout: ${request.timeoutMs} ms  max output: ${request.maxOutputBytes} bytes`,
+        ...(request.offlineToolchain ? [
+          `  offline Node: ${request.offlineToolchain.node.file} ${request.offlineToolchain.node.sha256}`,
+          `  offline Git: ${request.offlineToolchain.git.file} ${request.offlineToolchain.git.sha256}`,
+          `  offline npm cache: ${request.offlineToolchain.npmCacheSha256}  package-lock.json: ${request.offlineToolchain.packageLockSha256}`,
+        ] : []),
         `  launch binding: ${request.bindingSha256}`,
         'Complete the Windows Hello prompt only if you started this launch. Cancel it otherwise.\n',
       ].join('\n'));
@@ -586,7 +631,37 @@ const NETWORK_KEYS = ['tcp4/80', 'tcp4/443', 'tcp4/22', 'tcp4/445', 'tcp4/3389',
 
 interface ImportedGuest { report: NonNullable<WindowsSandboxLaunchReport['guest']>; problems: string[] }
 
-function importGuestResult(bytes: Buffer | undefined, launchId: string, archiveSha256: string): ImportedGuest | { report?: undefined; problems: string[] } {
+interface GuestExpectation {
+  label: 'SYNTHETIC' | 'R3-OFFLINE';
+  /** Build and test launches only. */
+  offline?: { operation: string; toolchain: OfflineToolchainBinding };
+}
+
+const STEP_NAMES = new Set(['npm-ci-offline', 'npm-run-build', 'npm-test']);
+
+function importOffline(result: Record<string, unknown>, expected: NonNullable<GuestExpectation['offline']>, problems: string[]): NonNullable<NonNullable<WindowsSandboxLaunchReport['guest']>['offline']> {
+  const observed = result.observedToolchain && typeof result.observedToolchain === 'object' ? result.observedToolchain as Record<string, unknown> : {};
+  const toolchainVerified = result.toolchainVerified === true && observed.node === expected.toolchain.node.sha256
+    && observed.git === expected.toolchain.git.sha256 && observed.npmCache === expected.toolchain.npmCacheSha256;
+  if (!toolchainVerified) problems.push('the in-guest toolchain hash checks did not match the toolchain the host staged');
+  const packageLockVerified = result.packageLockVerified === true && observed.packageLock === expected.toolchain.packageLockSha256;
+  if (!packageLockVerified) problems.push('the in-guest package-lock.json check did not match the approved lockfile');
+  if (result.operation !== expected.operation) problems.push('the guest ran a different operation than the one approved');
+  const rawSteps = Array.isArray(result.steps) ? result.steps.slice(0, 4) : [];
+  const steps = rawSteps.map((raw): { name: string; exitCode: number | null; timedOut: boolean; outputCapped: boolean; milliseconds: number | null } => {
+    const step = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    const name = typeof step.name === 'string' && STEP_NAMES.has(step.name) ? step.name : 'unknown';
+    const exitCode = Number.isSafeInteger(step.exitCode) && Math.abs(step.exitCode as number) <= 0x7fffffff ? step.exitCode as number : null;
+    const milliseconds = Number.isSafeInteger(step.milliseconds) && (step.milliseconds as number) >= 0 ? step.milliseconds as number : null;
+    return { name, exitCode, timedOut: step.timedOut === true, outputCapped: step.outputCapped === true, milliseconds };
+  });
+  const expectedSteps = ['npm-ci-offline', expected.operation === 'build' ? 'npm-run-build' : 'npm-test'];
+  if (!steps.length || steps.some((step, index) => step.name !== expectedSteps[index]) || steps.length > expectedSteps.length) problems.push('the guest step record does not match the fixed offline steps');
+  const logBytes = Number.isSafeInteger(result.logBytes) && (result.logBytes as number) >= 0 ? result.logBytes as number : null;
+  return { operation: expected.operation, toolchainVerified, packageLockVerified, steps, logBytes, logTruncated: result.logTruncated === true };
+}
+
+function importGuestResult(bytes: Buffer | undefined, launchId: string, archiveSha256: string, expected: GuestExpectation): ImportedGuest | { report?: undefined; problems: string[] } {
   if (!bytes) return { problems: ['the guest left no result with in-guest probe evidence'] };
   let result: Record<string, unknown>;
   try {
@@ -595,7 +670,7 @@ function importGuestResult(bytes: Buffer | undefined, launchId: string, archiveS
     result = parsed as Record<string, unknown>;
   } catch { return { problems: ['the guest result could not be read'] }; }
   const problems: string[] = [];
-  if (result.label !== 'SYNTHETIC' || result.runId !== launchId) problems.push('the guest result does not belong to this SYNTHETIC launch');
+  if (result.label !== expected.label || result.runId !== launchId) problems.push(`the guest result does not belong to this ${expected.label} launch`);
   const hashVerified = result.hashVerified === true && result.observedSha256 === archiveSha256;
   if (!hashVerified) problems.push('the in-guest hash check did not match the archive the host staged');
   if (result.probeMode !== 'live' || result.networkClaim !== NETWORK_CLAIM) problems.push('the guest did not run live no-peer probes');
@@ -617,20 +692,22 @@ function importGuestResult(bytes: Buffer | undefined, launchId: string, archiveS
   if (socketOpen.length) problems.push(`network probe codes are not unreachable: ${socketOpen.join(',')}`);
   if (codes.get('proxy') !== 'blocked:not-configured') problems.push('a proxy is configured in the guest');
   const workloadRan = result.workloadRan === true;
-  if (!workloadRan) problems.push('the guest did not run the synthetic workload');
+  if (!workloadRan) problems.push(expected.offline ? 'the guest did not run the offline steps' : 'the guest did not run the synthetic workload');
   const exitCode = Number.isSafeInteger(result.exitCode) && Math.abs(result.exitCode as number) <= 0x7fffffff ? result.exitCode as number : null;
   if (exitCode === null) problems.push('the guest exit code is missing');
-  return { report: { untrusted: true, hashVerified, workloadRan, exitCode, probes }, problems };
+  const offline = expected.offline ? importOffline(result, expected.offline, problems) : undefined;
+  return { report: { untrusted: true, hashVerified, workloadRan, exitCode, probes, ...(offline ? { offline } : {}) }, problems };
 }
 
 // ---- Backend -------------------------------------------------------------------------------
 
-interface PinnedFiles { template: Buffer; runner: Buffer }
+interface PinnedFiles { template: Buffer; offlineTemplate: Buffer; runner: Buffer }
 
 /**
  * Builds the Windows Sandbox backend. `qualify()` observes the host and the pinned files and
- * never starts a guest. `launch()` starts exactly one guest only for the fixed
- * `synthetic-canary` operation, after the caller has consumed its grant.
+ * never starts a guest. `launch()` starts exactly one guest only for a fixed protected
+ * operation (synthetic-canary, or build or test with a sealed offline toolchain), after the
+ * caller has consumed its grant.
  */
 export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): WindowsSandboxBackend {
   const host = options.host ?? nodeWindowsSandboxHost();
@@ -659,10 +736,12 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
 
   const pinnedFiles = (): PinnedFiles => {
     const template = host.readFile(join(harnessRoot, TEMPLATE_FILE), MAX_TEMPLATE_BYTES);
+    const offlineTemplate = host.readFile(join(harnessRoot, OFFLINE_TEMPLATE_FILE), MAX_TEMPLATE_BYTES);
     const runner = host.readFile(join(harnessRoot, RUNNER_FILE), MAX_RUNNER_BYTES);
     if (!template || sha256(template) !== options.pins.templateSha256) throw new Error(`${TEMPLATE_FILE} differs from its pin.`);
+    if (!offlineTemplate || sha256(offlineTemplate) !== options.pins.offlineTemplateSha256) throw new Error(`${OFFLINE_TEMPLATE_FILE} differs from its pin.`);
     if (!runner || sha256(runner) !== options.pins.runnerSha256) throw new Error(`${RUNNER_FILE} differs from its pin.`);
-    return { template, runner };
+    return { template, offlineTemplate, runner };
   };
 
   const hostReady = (): { executable: string; executableBytes: Buffer } => {
@@ -684,13 +763,24 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       ownerKey();
       // Rendered with representative per-run folders; each launch renders and checks its own again.
       const sample = { input: join(workRoot, 'wsb-qualify', 'in'), output: join(workRoot, 'wsb-qualify', 'out') };
-      const check = checkSandboxConfig(renderSandboxConfig(pinned.template.toString('utf8'), sample), sample);
+      const canaryCheck = checkSandboxConfig(renderSandboxConfig(pinned.template.toString('utf8'), sample), sample);
+      const offlineCheck = checkSandboxConfig(renderSandboxConfig(pinned.offlineTemplate.toString('utf8'), sample), sample);
+      const check = {
+        noNetwork: canaryCheck.noNetwork && offlineCheck.noNetwork,
+        onlyApprovedFolders: canaryCheck.onlyApprovedFolders && offlineCheck.onlyApprovedFolders,
+        noHostControl: canaryCheck.noHostControl && offlineCheck.noHostControl,
+        problems: [...canaryCheck.problems, ...offlineCheck.problems.map((problem) => `offline template: ${problem}`)],
+      };
       return {
         backendId: id,
         evidence: 'observed',
         identitySha256: sha256(`windows-sid:${sid}`),
         imageSha256: sha256(canonical({ kind: 'windows-sandbox-host-image-v1', windowsSandboxExeSha256: sha256(executableBytes), osRelease: host.osRelease(), architecture: host.architecture() })),
-        toolchainSha256: sha256(canonical({ kind: 'r3-guest-toolchain-v1', templateSha256: options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, logonCommand: GUEST_LOGON_COMMAND, ownerPresence: OWNER_PRESENCE_SCHEME, ownerHelloPublicKeySha256: helloPublicKeySha256 })),
+        toolchainSha256: sha256(canonical({
+          kind: 'r3-guest-toolchain-v2', templateSha256: options.pins.templateSha256, offlineTemplateSha256: options.pins.offlineTemplateSha256,
+          runnerSha256: options.pins.runnerSha256, logonCommand: GUEST_LOGON_COMMAND, ownerPresence: OWNER_PRESENCE_SCHEME, ownerHelloPublicKeySha256: helloPublicKeySha256,
+          operations: Object.keys(PROTECTED_OPERATIONS).sort(), offlineToolchain: OFFLINE_TOOLCHAIN_SCHEME,
+        })),
         controls: {
           noGuestNetwork: check.noNetwork,
           noSharedMounts: check.onlyApprovedFolders,
@@ -723,11 +813,28 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       return { exitCode: null, output: Buffer.alloc(0), descendantsStopped: report.guestDisposed, guestDisposed: report.guestDisposed, importedSnapshotSha256: '' };
     };
 
-    const fixed = PROTECTED_OPERATIONS['synthetic-canary']!;
-    if (canonical([...request.argv]) !== canonical(fixed)) return notImported('refused', 'Only the synthetic-canary operation can run in Windows Sandbox.');
+    const operation = Object.keys(PROTECTED_OPERATIONS).find((name) => canonical([...request.argv]) === canonical(PROTECTED_OPERATIONS[name]));
+    if (!operation) return notImported('refused', 'Only the fixed synthetic-canary, build and test operations can run in Windows Sandbox.');
+    const offline = isOfflineToolchainOperation(operation);
     if (!LAUNCH_ID.test(request.launchId)) return notImported('refused', 'The launch id is not a bounded printable identifier.');
-    const canary = request.snapshot.files.find((file) => file.path === 'canary.json');
-    if (!canary || canary.bytes.length > MAX_CANARY_BYTES) return notImported('refused', 'The approved snapshot has no bounded canary.json.');
+    let toolchain: OfflineToolchainBinding | undefined;
+    if (offline) {
+      const sealed = request.offlineToolchain;
+      const problems = sealed ? sealedOfflineToolchainProblems(sealed, sealed.binding) : ['offline toolchain bytes are missing'];
+      if (problems.length) return notImported('refused', `The ${operation} operation needs its sealed offline toolchain: ${problems.join('; ')}.`);
+      toolchain = sealed!.binding;
+      const arch = host.architecture();
+      const nodeArch = NODE_ZIP_ARCH.exec(toolchain.node.file)?.[1];
+      if ((arch === 'x64' && nodeArch !== 'x64') || (arch === 'arm64' && nodeArch !== 'arm64') || (arch !== 'x64' && arch !== 'arm64')) return notImported('refused', `The offline toolchain architecture does not match this ${arch} host.`);
+      const lock = request.snapshot.files.find((file) => file.path === 'package-lock.json');
+      if (!request.snapshot.files.some((file) => file.path === 'package.json') || !lock || sha256(lock.bytes) !== toolchain.packageLockSha256) {
+        return notImported('refused', 'The approved snapshot has no package.json or its package-lock.json differs from the bound toolchain.');
+      }
+    } else {
+      if (request.offlineToolchain) return notImported('refused', 'The synthetic-canary operation takes no offline toolchain.');
+      const canary = request.snapshot.files.find((file) => file.path === 'canary.json');
+      if (!canary || canary.bytes.length > MAX_CANARY_BYTES) return notImported('refused', 'The approved snapshot has no bounded canary.json.');
+    }
     if (request.signal.aborted) return notImported('aborted', 'The launch was cancelled before the guest started.');
     if (deadline <= host.now()) return notImported('refused', `The runtime limit leaves no time to stop and dispose the guest; it must exceed ${disposalTimeoutMs + STOP_MARGIN_MS} ms.`);
 
@@ -747,10 +854,13 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       let owner: { key: KeyObject; modulusBytes: number };
       try { owner = ownerKey(); } catch (error) { return errorText(error); }
       const fields = {
-        launchId: request.launchId, snapshotSha256: request.snapshot.sha256, archiveSha256, operation: 'synthetic-canary',
+        launchId: request.launchId, snapshotSha256: request.snapshot.sha256, archiveSha256, operation,
         timeoutMs: request.timeoutMs, maxOutputBytes: request.maxOutputBytes,
       };
-      const bindingSha256 = ownerPresenceBindingSha256({ ...fields, templateSha256: options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, helloPublicKeySha256 });
+      const bindingSha256 = ownerPresenceBindingSha256({
+        ...fields, templateSha256: offline ? options.pins.offlineTemplateSha256 : options.pins.templateSha256, runnerSha256: options.pins.runnerSha256, helloPublicKeySha256,
+        ...(toolchain ? { offlineToolchainSha256: offlineToolchainSha256(toolchain) } : {}),
+      });
       const record = { bindingSha256, helloPublicKeySha256, verified: false };
       report.ownerPresence = record;
       const started = host.now();
@@ -767,7 +877,7 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       let signature: Buffer | undefined;
       try {
         signature = await Promise.race([
-          presence.sign({ ...fields, bindingSha256, expiresUnixSeconds, challenge }, stop.signal),
+          presence.sign({ ...fields, ...(toolchain ? { offlineToolchain: toolchain } : {}), bindingSha256, expiresUnixSeconds, challenge }, stop.signal),
           new Promise<undefined>((done) => { timer = setTimeout(() => { stop.abort(); done(undefined); }, windowMs); }),
         ]);
       } catch { signature = undefined; } finally {
@@ -801,17 +911,46 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
       host.makeDirectory(output);
       host.writeNewFile(join(input, 'snapshot.zip'), archive);
       host.writeNewFile(join(input, RUNNER_FILE), pinned.runner);
-      const runFile = {
-        runId: request.launchId, label: 'SYNTHETIC', snapshotSha256: archiveSha256, maxOutputBytes: request.maxOutputBytes,
-        maxEmitBytes: workload.maxEmitBytes, maxSleepMilliseconds: Math.max(0, Math.min(workload.maxSleepMilliseconds, deadline - host.now())),
+      const sealedToolchain = offline ? request.offlineToolchain! : undefined;
+      if (sealedToolchain) {
+        host.writeNewFile(join(input, NODE_INPUT), sealedToolchain.nodeZip);
+        host.writeNewFile(join(input, GIT_INPUT), sealedToolchain.gitZip);
+        host.writeNewFile(join(input, NPM_CACHE_INPUT), sealedToolchain.npmCacheArchive);
+      }
+      const probeFields = {
         hostName: host.hostName(), probeMode: 'live', mockProbes: null,
         networkClaim: NETWORK_CLAIM, probeIPv4: NO_PEER_IPV4, probeIPv6: NO_PEER_IPV6,
       };
+      const runFile = toolchain ? {
+        runId: request.launchId, label: 'R3-OFFLINE', operation, snapshotSha256: archiveSha256, maxOutputBytes: request.maxOutputBytes,
+        // The guest's own step deadline, measured from when it starts; booting comes out of the host budget first.
+        maxRunMilliseconds: Math.max(0, deadline - host.now() - GUEST_BOOT_ALLOWANCE_MS),
+        toolchain: {
+          nodeFile: toolchain.node.file, nodeZipSha256: toolchain.node.sha256, gitZipSha256: toolchain.git.sha256,
+          npmCacheSha256: toolchain.npmCacheSha256, packageLockSha256: toolchain.packageLockSha256,
+        },
+        ...probeFields,
+      } : {
+        runId: request.launchId, label: 'SYNTHETIC', snapshotSha256: archiveSha256, maxOutputBytes: request.maxOutputBytes,
+        maxEmitBytes: workload.maxEmitBytes, maxSleepMilliseconds: Math.max(0, Math.min(workload.maxSleepMilliseconds, deadline - host.now())),
+        ...probeFields,
+      };
+      if ('maxRunMilliseconds' in runFile && runFile.maxRunMilliseconds === 0) throw new Error(`The runtime limit leaves no time for the offline steps after the ${GUEST_BOOT_ALLOWANCE_MS} ms guest boot allowance.`);
       host.writeNewFile(join(input, 'r3-run.json'), Buffer.from(JSON.stringify(runFile, null, 2), 'utf8'));
       host.writeNewFile(join(output, 'output.bin'), Buffer.alloc(0));
       if (sha256(host.readFile(join(input, 'snapshot.zip'), archive.length) ?? '') !== archiveSha256) throw new Error('Staged archive differs from the sealed snapshot archive.');
       if (sha256(host.readFile(join(input, RUNNER_FILE), MAX_RUNNER_BYTES) ?? '') !== options.pins.runnerSha256) throw new Error('Staged guest runner differs from its pin.');
-      const rendered = renderSandboxConfig(pinned.template.toString('utf8'), { input, output });
+      if (sealedToolchain && toolchain) {
+        const staged: Array<[string, number, string]> = [
+          [NODE_INPUT, sealedToolchain.nodeZip.length, toolchain.node.sha256],
+          [GIT_INPUT, sealedToolchain.gitZip.length, toolchain.git.sha256],
+          [NPM_CACHE_INPUT, sealedToolchain.npmCacheArchive.length, toolchain.npmCacheSha256],
+        ];
+        for (const [name, length, digest] of staged) {
+          if (sha256(host.readFile(join(input, name), length) ?? '') !== digest) throw new Error(`Staged ${name} differs from the approved toolchain digest.`);
+        }
+      }
+      const rendered = renderSandboxConfig((offline ? pinned.offlineTemplate : pinned.template).toString('utf8'), { input, output });
       const check = checkSandboxConfig(rendered, { input, output });
       if (!check.noNetwork || !check.onlyApprovedFolders || !check.noHostControl) throw new Error(`Rendered configuration failed its isolation check: ${check.problems.join('; ')}`);
       configPath = join(runRoot, 'r3-sandbox.wsb');
@@ -886,12 +1025,14 @@ export function windowsSandboxBackend(options: WindowsSandboxBackendOptions): Wi
     }
     cleanup();
 
-    const imported = importGuestResult(resultBytes, request.launchId, archiveSha256);
+    const imported = importGuestResult(resultBytes, request.launchId, archiveSha256, toolchain ? { label: 'R3-OFFLINE', offline: { operation, toolchain } } : { label: 'SYNTHETIC' });
     if (imported.report) report.guest = imported.report;
     report.problems.push(...imported.problems);
     report.stopReason = stopReason;
     report.attributed = stopReason === 'completed' && report.guestDisposed && !report.problems.length && imported.report?.hashVerified === true;
-    report.detail = report.attributed ? 'The guest imported the approved archive, every probe was blocked and the guest was disposed.' : `The launch is not attributable: ${report.problems.join('; ') || stopReason}.`;
+    report.detail = report.attributed
+      ? (toolchain ? `The guest imported the approved archive and toolchain, every probe was blocked, it ran ${operation} offline and was disposed.` : 'The guest imported the approved archive, every probe was blocked and the guest was disposed.')
+      : `The launch is not attributable: ${report.problems.join('; ') || stopReason}.`;
     report.detail = redactSecrets(report.detail).text.slice(0, 1024);
     return {
       exitCode: report.attributed ? imported.report?.exitCode ?? null : null,
