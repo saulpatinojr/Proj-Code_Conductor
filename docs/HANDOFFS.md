@@ -97,8 +97,9 @@ effective profile and identity, filesystem, network and credential isolation,
 and immediate pre-action revalidation. Remote model access requires network
 egress and is incompatible with a fully offline network boundary; it needs a
 separately designed and verified egress policy. Until those controls are
-verified together, production trust remains unavailable and R3 execution stays
-blocked.
+verified together, production trust remains unavailable and R3 provider
+execution (`executeTask`, `ccon run`) stays blocked. The only enabled R3 scope
+is the fixed `synthetic-canary` operation through `ccon r3-run`, below.
 
 ## Protected launch boundary (fail closed)
 
@@ -152,9 +153,11 @@ R4 never reaches this launcher; it has its own path (`ccon r4-run`, below).
 `windowsSandboxBackend` in `packages/runtime/src/windows-sandbox-backend.ts` is
 the first real `IsolatedBackend`. It is reached only through the R3 protected
 path below, not through `executeTask` or `ccon run`, adds no operation beyond
-`synthetic-canary`, and no R4 action reaches it. No real launch has been run through
-it; its tests use a mocked host and guest, plus one Windows-only read-only
-qualification test that never starts a sandbox and is skipped elsewhere.
+`synthetic-canary`, and no R4 action reaches it. Its tests use a mocked host
+and guest, plus one Windows-only read-only qualification test that never starts
+a sandbox and is skipped elsewhere. The owner's run through `ccon r3-run` on
+2026-12-22 is its first real launch (see
+[owner verification](#owner-verification-and-scenarios-2026-12-22)).
 
 It reuses the reviewed harness mechanics unchanged: the pinned
 `r3-sandbox.wsb.template` and `R3GuestRunner.ps1` (pins read from
@@ -228,15 +231,14 @@ kill rule, a host-side timeout and output cap, and disposal of every
   matching unspent grant and a vouched runner profile.
 
 Limits: the guest's probe results are self-reported by the pinned runner; the
-output folder is a writable host share by design; disposal relies on process
-names that have not been observed on a host with Windows Sandbox enabled; the
-SID digest identifies the launching account, not a separate protected
-principal. The Hello signer path has not been run on a host: whether the
-Windows Hello prompt appears for a Windows PowerShell child of Node is
-unverified, and unlike the canary there is no typed confirmation after the
-prompt. Anyone who knows the owner's Windows Hello PIN can still answer the
-prompt, so the PIN must never be shared with an agent session. Same-user
-tampering remains out of scope.
+output folder is a writable host share by design; the SID digest identifies
+the launching account, not a separate protected principal. In the owner's
+2026-12-22 run, the Windows Hello prompt appeared for the Windows PowerShell
+child of Node, the signature verified and disposal was confirmed. That is one
+owner-run launch on one host, not broad host coverage. Unlike the canary there
+is no typed confirmation after the prompt. Anyone who knows the owner's Windows
+Hello PIN can still answer the prompt, so the PIN must never be shared with an
+agent session. Same-user tampering remains out of scope.
 
 ### R3 protected path (`ccon r3-run`)
 
@@ -277,8 +279,9 @@ Windows Sandbox is the only backend it can dispatch to.
   retry needs a new approval and a new Hello signature. The staged snapshot,
   ledger and per-run folders are removed and the removal is reported.
 - **Evidence.** The tests (`tests/runtime/protected-r3.test.ts`) use a mocked
-  host, guest and Hello key. No real guest has run through this route; it is
-  unverified on a host until the owner runs it.
+  host, guest and Hello key. The owner ran this route on a host on 2026-12-22
+  from main at `12ddc9c`, and it completed (see
+  [owner verification](#owner-verification-and-scenarios-2026-12-22)).
 - **Owner one-command run.** From a clean local main that equals the fetched
   origin/main, in an interactive Windows PowerShell 5.1 console:
 
@@ -345,8 +348,45 @@ for one pre-declared action against one explicit target, through a narrow
   it never answers them.
 - **Evidence.** `tests/runtime/protected-r4.test.ts` and `tests/cli/r4-run.test.ts`
   use a mocked adapter, approver and Hello key, plus the real marker adapter in a
-  temporary directory. The owner canary has not been run; the Windows Hello step
-  and the marker adapter on the owner's host are unverified until it is.
+  temporary directory. The owner ran the canary on a host on 2026-12-22 from main
+  at `12ddc9c`, and it completed, including the Windows Hello step (see
+  [owner verification](#owner-verification-and-scenarios-2026-12-22)).
+
+### Owner verification and scenarios (2026-12-22)
+
+The owner ran both owner canaries on the owner's host from main at `12ddc9c`
+(after #305). These are sanitized facts from the owner's private records; the
+private paths, account names, scratch directory, Hello key fingerprint and
+manifest hashes are not in this repository.
+
+- **R3** (`Start-R3Run.ps1` → `ccon r3-run`, 2026-12-22 01:02 UTC): `completed`,
+  `ccon` exit 0. The operation was `synthetic-canary` and the backend
+  `windows-sandbox-dsbx`. A fresh owner Windows Hello signature verified. The
+  guest verified the archive hash, the workload exited 0, every probe was
+  blocked and the guest was disposed. The snapshot, ledger and work root were
+  removed.
+- **R4** (`Start-R4Canary.ps1` → `ccon r4-run`, 2026-12-22 01:09 UTC):
+  `completed`. The adapter was `local-marker`, and the acting identity verified
+  as the current OS account, with no credential. The plan digest was bound into
+  the one-use approval, the owner approved interactively, and a fresh owner
+  Windows Hello signature verified. Execution succeeded and verification
+  confirmed the planned content. Recovery removed the marker and confirmed it
+  was gone.
+
+R3 and R4 are therefore owner-verified and enabled for exactly these scopes:
+
+| Scenario | Command | Approval for each run | Status and evidence |
+|---|---|---|---|
+| R3 `synthetic-canary` in Windows Sandbox | `ccon r3-run` (owner wrapper: `& .\tests\r3-harness\Start-R3Run.ps1`) | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact launch | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
+| R3 offline build or test workloads | None. `ccon r3-run` refuses any other operation; `ccon run` blocks R3 provider assignments | n/a | **Not implemented.** Needs a separately reviewed guest workload and runner pin |
+| R4 `local-marker` action (owner-local, reversible) | `ccon r4-run` (owner wrapper: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`) | Owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the binding | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
+| R4 cloud or other external adapters | `ccon r4-run` refuses the `azure`, `aws` and `google-cloud` placeholders before any call | Separate owner authorization of a specific target, identity, operation and recovery for each action, plus its own review, before any adapter is added | **Refused.** No credential, network call or live cloud change is reachable |
+
+Residual limits: same-user tampering is out of scope. Run manifests are not
+signed, so the owner records each manifest's hash in a separately controlled
+review record, and that record is the reference. Windows Sandbox is a disposable
+guest on the owner's workstation, not dedicated-host isolation. These runs do
+not establish production or cloud readiness.
 
 ### Backend evaluation (2026-12-19)
 
@@ -380,6 +420,8 @@ folder and a per-run writable output folder. The standalone harness in
 with a pinned `.wsb` template, in-guest negative probes and a void-on-probe
 kill rule. It is dry-run tested only. Windows Sandbox is not enabled on the
 evaluated host, so no D-SBX run has happened, and R3 execution stays blocked.
+(Superseded 2026-12-22: the owner ran D-SBX through `ccon r3-run` on the
+owner's host; see [owner verification](#owner-verification-and-scenarios-2026-12-22).)
 This is not dedicated-host isolation, and it covers no live work and no R4.
 The harness's real mode takes approval only from the owner at an interactive
 terminal, through `ccon r3-approve`, immediately before launch. Processes

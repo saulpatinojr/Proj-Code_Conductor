@@ -237,3 +237,10 @@ home, verifies it, and removes it only if it still has the planned content. The 
 `aws` and `google-cloud` adapters are placeholders that are refused before any call; no
 R4 path uses a cloud credential or the network. A live cloud R4 adapter needs a separate,
 explicit owner authorization of a named target, identity, operation and recovery.
+
+**Owner verification.** On 2026-12-22 the owner ran the `local-marker` canary
+(`tests/r4-harness/Start-R4Canary.ps1`) on the owner's host from main at `12ddc9c`, and it
+completed. The identity check, plan-digest binding, interactive approval, fresh Windows Hello
+signature, execution, verification and recovery all succeeded. R4 is enabled only for that
+owner-local action. Cloud and other external adapters stay refused. See the
+[scenario table](HANDOFFS.md#owner-verification-and-scenarios-2026-12-22).

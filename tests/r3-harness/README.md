@@ -1,11 +1,15 @@
 # R3 synthetic test harness
 
-**Status: R3 execution stays blocked.** This harness tests the launch steps on
-synthetic workloads only. It is not connected to `executeTask` or `ccon run`.
-It touches no live cloud resources, credentials or R4 work, and it doesn't
-enable an isolated backend. Under the owner-endorsed D-SBX decision, the
-configured backend is a disposable **Windows Sandbox** guest. No real run has
-happened on any host, so nothing here is evidence of guest isolation yet.
+**Status: this standalone harness does not enable R3 execution.** It tests the
+launch steps on synthetic workloads only. It is not connected to `executeTask` or
+`ccon run`. It touches no live cloud resources, credentials or R4 work, and it
+doesn't enable an isolated backend. Under the owner-endorsed D-SBX decision, the
+configured backend is a disposable **Windows Sandbox** guest. R3 execution is
+enabled only through `ccon r3-run`, which reuses this harness's pinned template
+and guest runner. The owner verified that route on a host on 2026-12-22 for the
+`synthetic-canary` operation only (see
+[owner verification](../../docs/HANDOFFS.md#owner-verification-and-scenarios-2026-12-22)).
+Nothing here is evidence of dedicated-host isolation.
 
 For the owner's single real-mode Windows Sandbox canary, use the
 [canonical canary runbook](CANARY-RUNBOOK.md). This README is the harness

@@ -42,3 +42,7 @@ live action may be inferred from broad approval.
 - The grant is in-process only; it cannot be reused by another process or after restart.
 - The Windows Hello step reuses the R3 harness module and is unverified on a host until the
   owner runs the canary. Same-user tampering remains out of scope, as for R3.
+- Verification update (2026-12-22): the owner ran the canary on the owner's host from main at
+  `12ddc9c`, and it completed, including the Windows Hello step and recovery. See
+  [owner verification](../HANDOFFS.md#owner-verification-and-scenarios-2026-12-22).
+  The decision is unchanged.
