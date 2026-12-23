@@ -1348,7 +1348,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ((Invoke-StagingOperation $ops) -ceq 'staged-toolchain') 'the production callback returns the staging helper result'
   }
 
-  # Runs the real staging function up to MinGit verification with every external call mocked.
+  # Mocks are scoped to each helper invocation, leaving real Git available to later fixtures.
   function Invoke-MinGitSelection([string]$GitVersionText, [string]$NodeArch, [object[]]$Assets) {
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('r3-mingit-' + [guid]::NewGuid().ToString('N'))
     $repoDir = Join-Path $scratch 'repo'
@@ -1373,7 +1373,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     $message = ''
     try { $null = New-R3OfflineToolchain -Repository $repoDir -ScratchRoot $scratch -NodeExecutable 'host-node.exe' }
     catch { $message = $_.Exception.Message }
-    [pscustomobject]@{ message = $message; requests = @($calls.requests); downloads = @($calls.downloads); gitDigest = $gitDigest }
+    [pscustomobject]@{ message = $message; requests = @($calls.requests); downloads = @($calls.downloads); gitDigest = $gitDigest; scratch = $scratch }
   }
 
   function New-MinGitAsset([string]$Tag, [string]$Name, [object]$Digest) {
@@ -1414,6 +1414,103 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
       (New-MinGitAsset $tag 'MinGit-2.56.1.2-arm64.zip' ('sha256:' + 'b' * 64)))
     Assert ($duplicate.message -like $refusal) "duplicate exact assets are refused; got '$($duplicate.message)'"
   }
+
+  # Runs the real staging function through npm ci with archives, hashing and the npm process mocked.
+  function Invoke-NpmStaging([int]$ExitCode, [string]$StderrText) {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) ('r3-npm-' + [guid]::NewGuid().ToString('N'))
+    $repoDir = Join-Path $scratch 'repo'
+    $null = New-Item -ItemType Directory -Path $repoDir
+    $script:Temps.Add($scratch)
+    [IO.File]::WriteAllText((Join-Path $repoDir 'package-lock.json'), '{"lockfileVersion":3}')
+    $nodeFile = 'node-v22.0.0-win-x64.zip'
+    $seen = @{}
+
+    function git { $global:LASTEXITCODE = 0; 'git version 2.56.1.windows.1' }
+    function Get-R3NodeRelease($Path) { [pscustomobject]@{ version = '22.0.0'; archiveEntry = 'win-x64/node.exe' } }
+    function Invoke-R3OfflineTextRequest($Uri, $Headers) {
+      if ($Uri -clike 'https://nodejs.org/*') { return [pscustomobject]@{ Content = ('a' * 64) + "  $nodeFile" } }
+      [pscustomobject]@{ Content = (@{ assets = @(@{ name = 'MinGit-2.56.1-64-bit.zip'; digest = 'sha256:' + ('b' * 64); browser_download_url = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip' }) } | ConvertTo-Json -Depth 4) }
+    }
+    function Invoke-R3OfflineDownload($Uri, $Destination) { }
+    function Get-R3Sha256($Path) {
+      $name = [IO.Path]::GetFileName($Path)
+      if ($name -ceq $nodeFile) { 'a' * 64 } elseif ($name -clike 'MinGit-*') { 'b' * 64 } else { 'c' * 64 }
+    }
+    function Expand-Archive($LiteralPath, $DestinationPath) {
+      if ($LiteralPath -clike "*$nodeFile") {
+        $dir = Join-Path $DestinationPath 'node-v22.0.0-win-x64'
+        $null = New-Item -ItemType Directory -Path (Join-Path $dir 'node_modules\npm\bin') -Force
+        [IO.File]::WriteAllText((Join-Path $dir 'node.exe'), ''); [IO.File]::WriteAllText((Join-Path $dir 'node_modules\npm\bin\npm-cli.js'), '')
+      } else {
+        $null = New-Item -ItemType Directory -Path (Join-Path $DestinationPath 'cmd') -Force
+        [IO.File]::WriteAllText((Join-Path $DestinationPath 'cmd\git.exe'), '')
+      }
+    }
+    function Start-Process($FilePath, $ArgumentList, $WorkingDirectory, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError) {
+      Assert ($ArgumentList -cmatch '--cache "([^"]+)" --userconfig "([^"]+)" --globalconfig "([^"]+)"') 'npm ci receives explicit cache, user and global config paths'
+      $seen.cache = $Matches[1]; $seen.user = $Matches[2]; $seen.global = $Matches[3]
+      foreach ($key in 'user', 'global') {
+        $seen["$key-empty"] = (Test-Path -LiteralPath $seen[$key] -PathType Leaf) -and (Get-Item -LiteralPath $seen[$key]).Length -eq 0
+      }
+      $seen.userconfigEnv = [Environment]::GetEnvironmentVariable('npm_config_userconfig')
+      [IO.File]::WriteAllText($RedirectStandardError, $StderrText)
+      if ($ExitCode -eq 0) { $null = New-Item -ItemType Directory -Path (Join-Path $seen.cache '_cacache\index-v5') -Force }
+      [pscustomobject]@{ ExitCode = $ExitCode }
+    }
+
+    $message = ''; $result = $null
+    $previousMarker = $env:R3_TIER1_ENV_MARKER
+    $previousNpmUserConfig = $env:npm_config_userconfig
+    # This Tier 1 runner is a disposable process; avoid restoring an inherited empty GIT_CONFIG_VALUE_n
+    # through PowerShell's environment provider, which removes empty values and leaves Git config incomplete.
+    Get-ChildItem Env: | Where-Object { $_.Name -match '^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$' } | ForEach-Object {
+      Remove-Item ("Env:\" + $_.Name) -ErrorAction SilentlyContinue
+    }
+    $env:GIT_CONFIG_COUNT = '0'
+    $env:R3_TIER1_ENV_MARKER = 'host-value'
+    $env:npm_config_userconfig = 'host-userconfig.npmrc'
+    try {
+      try { $result = New-R3OfflineToolchain -Repository $repoDir -ScratchRoot $scratch -NodeExecutable 'host-node.exe' }
+      catch { $message = $_.Exception.Message }
+      $restored = $env:R3_TIER1_ENV_MARKER -ceq 'host-value' -and $env:npm_config_userconfig -ceq 'host-userconfig.npmrc'
+    } finally {
+      if ($null -eq $previousMarker) { Remove-Item Env:\R3_TIER1_ENV_MARKER -ErrorAction SilentlyContinue } else { $env:R3_TIER1_ENV_MARKER = $previousMarker }
+      if ($null -eq $previousNpmUserConfig) { Remove-Item Env:\npm_config_userconfig -ErrorAction SilentlyContinue } else { $env:npm_config_userconfig = $previousNpmUserConfig }
+    }
+    $result = [pscustomobject]@{ message = $message; result = $result; seen = $seen; scratch = $scratch; restored = $restored }
+    $script:Temps.Add($result.scratch)
+    $result
+  }
+
+  Test-Case 'owner offline staging gives npm distinct empty user and global configs inside scratch' {
+    $run = Invoke-NpmStaging 0 ''
+    Assert ($run.message -ceq '') "staging completes with the mocked npm ci; got '$($run.message)'"
+    Assert ($run.seen.user -cne $run.seen.global) 'npm user and global configs are different files, so npm does not refuse a double-loaded config'
+    $scratchPrefix = $run.scratch.TrimEnd('\') + '\'
+    foreach ($key in 'user', 'global') {
+      Assert ($run.seen[$key].StartsWith($scratchPrefix, [StringComparison]::OrdinalIgnoreCase)) "the npm $key config is inside the owner run scratch root"
+      Assert $run.seen["$key-empty"] "the npm $key config is an empty file when npm ci starts"
+    }
+    Assert ($null -eq $run.seen.userconfigEnv) 'a host npm_config_userconfig value is not inherited by npm ci'
+    Assert $run.restored 'the host environment is restored after staging'
+    Assert (Test-Path -LiteralPath (Join-Path $run.result 'npm-cache\_cacache') -PathType Container) 'the staged content cache is copied into the toolchain'
+  } -WindowsOnly
+
+  Test-Case 'owner offline staging reports only an allowlisted npm failure code' {
+    $hostile = "npm error code EINTEGRITY`nnpm error sha512 mismatch for https://user:secret@registry.example/pkg.tgz`nnpm error C:\Users\owner\token.txt`n"
+    $integrity = Invoke-NpmStaging 1 $hostile
+    Assert ($integrity.message -like '*failed while staging the lockfile cache (exit 1, npm code EINTEGRITY); no guest was launched.') "an allowlisted npm code is surfaced; got '$($integrity.message)'"
+    Assert ($integrity.message -notmatch 'secret|registry\.example|token\.txt|https?:') 'npm log text, URLs and paths are not surfaced'
+    Assert $integrity.restored 'the host environment is restored after a failed npm ci'
+
+    $doubleLoad = Invoke-NpmStaging 1 "Exit prior to config file resolving`ncause`ndouble-loading config `"C:\scratch\empty.npmrc`" as `"global`", previously loaded as `"user`"`n"
+    Assert ($doubleLoad.message -like '*npm code config-double-load*') "a double-loaded npm config is identified; got '$($doubleLoad.message)'"
+    Assert ($doubleLoad.message -notmatch 'scratch|empty\.npmrc') 'the double-loaded config path is not surfaced'
+
+    $unknown = Invoke-NpmStaging 1 "npm error code EVIL_INJECTED_VALUE`nnpm error code A;rm -rf`n"
+    Assert ($unknown.message -like '*npm code unclassified*') "a code outside the allowlist is reported as unclassified; got '$($unknown.message)'"
+    Assert ($unknown.message -notmatch 'EVIL|rm -rf') 'an unlisted npm code is not echoed'
+  } -WindowsOnly
 
   Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
     $startPath = Join-Path $Source 'Start-R3Run.ps1'

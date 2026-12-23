@@ -32,6 +32,28 @@ function Invoke-R3OfflineTextRequest([string]$Uri, [hashtable]$Headers = @{}) {
   } finally { [Net.ServicePointManager]::SecurityProtocol = $protocols }
 }
 
+# Reduces npm's stderr to one allowlisted code so a staging failure is diagnosable after scratch is
+# deleted, without surfacing log text, URLs, paths, credentials or environment values.
+function Get-R3NpmFailureCode([string]$StderrPath) {
+  $allowed = @(
+    'EUSAGE', 'ECONFIG', 'EINTEGRITY', 'ENOTCACHED', 'ELOCKVERIFY', 'EJSONPARSE', 'EBADENGINE', 'EBADPLATFORM',
+    'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPROTO',
+    'E401', 'E403', 'E404', 'E407', 'E429', 'E500', 'E502', 'E503',
+    'EPERM', 'EACCES', 'EBUSY', 'ENOSPC', 'ENOENT', 'EEXIST',
+    'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED')
+  if (-not (Test-Path -LiteralPath $StderrPath -PathType Leaf)) { return 'no-stderr' }
+  $buffer = New-Object byte[] 65536
+  $stream = [IO.File]::OpenRead($StderrPath)
+  try { $read = $stream.Read($buffer, 0, $buffer.Length) } finally { $stream.Dispose() }
+  $text = [Text.Encoding]::UTF8.GetString($buffer, 0, $read)
+  if ($text -cmatch 'double-loading config') { return 'config-double-load' }
+  foreach ($match in [regex]::Matches($text, '(?m)^npm (?:error|ERR!) code ([A-Z0-9_]{2,40})\s*$')) {
+    if ($allowed -ccontains $match.Groups[1].Value) { return $match.Groups[1].Value }
+  }
+  return 'unclassified'
+}
+
 function New-R3OfflineToolchain {
   param(
     [Parameter(Mandatory)][string]$Repository,
@@ -103,13 +125,16 @@ function New-R3OfflineToolchain {
   $lockSha256 = Get-R3Sha256 $lockPath
   $npmCacheWork = Join-Path $ScratchRoot 'npm-cache-work'
   $npmCache = Join-Path $toolchainRoot 'npm-cache'
-  $emptyConfig = Join-Path $ScratchRoot 'empty.npmrc'
+  # npm refuses one file as both user and global config ("double-loading config"), so each gets its own empty file.
+  $emptyUserConfig = Join-Path $ScratchRoot 'empty-user.npmrc'
+  $emptyGlobalConfig = Join-Path $ScratchRoot 'empty-global.npmrc'
   $emptyGitConfig = Join-Path $ScratchRoot 'empty.gitconfig'
   $temp = Join-Path $ScratchRoot 'temp'
   $stdout = Join-Path $ScratchRoot 'npm-ci.stdout.log'
   $stderr = Join-Path $ScratchRoot 'npm-ci.stderr.log'
   $null = New-Item -ItemType Directory -Path $npmCacheWork, $npmCache, $temp, (Join-Path $ScratchRoot 'profile\AppData\Roaming'), (Join-Path $ScratchRoot 'profile\AppData\Local')
-  [IO.File]::WriteAllText($emptyConfig, '')
+  [IO.File]::WriteAllText($emptyUserConfig, '')
+  [IO.File]::WriteAllText($emptyGlobalConfig, '')
   [IO.File]::WriteAllText($emptyGitConfig, '')
 
   $oldEnvironment = @{}
@@ -128,9 +153,11 @@ function New-R3OfflineToolchain {
     $env:HOME = $env:USERPROFILE
     $env:PATH = @($nodeDir, $gitCmd, (Join-Path $gitExtract 'mingw64\bin'), (Join-Path $gitExtract 'usr\bin'), (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) -join ';'
     $env:GIT_CONFIG_NOSYSTEM = '1'; $env:GIT_CONFIG_GLOBAL = $emptyGitConfig; $env:GIT_TERMINAL_PROMPT = '0'
-    $arguments = '"{0}" ci --ignore-scripts --cache "{1}" --userconfig "{2}" --globalconfig "{2}" --no-audit --no-fund' -f $npmCli, $npmCacheWork, $emptyConfig
+    $arguments = '"{0}" ci --ignore-scripts --cache "{1}" --userconfig "{2}" --globalconfig "{3}" --no-audit --no-fund' -f $npmCli, $npmCacheWork, $emptyUserConfig, $emptyGlobalConfig
     $process = Start-Process -FilePath $pinnedNode -ArgumentList $arguments -WorkingDirectory $Repository -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-    if ($process.ExitCode -ne 0) { throw "npm ci --ignore-scripts failed while staging the lockfile cache (exit $($process.ExitCode)); no guest was launched." }
+    if ($process.ExitCode -ne 0) {
+      throw "npm ci --ignore-scripts failed while staging the lockfile cache (exit $($process.ExitCode), npm code $(Get-R3NpmFailureCode $stderr)); no guest was launched."
+    }
   } finally {
     Get-ChildItem Env: | ForEach-Object { Remove-Item ("Env:\" + $_.Name) -ErrorAction SilentlyContinue }
     foreach ($name in $oldEnvironment.Keys) { Set-Item ("Env:\" + $name) $oldEnvironment[$name] }
