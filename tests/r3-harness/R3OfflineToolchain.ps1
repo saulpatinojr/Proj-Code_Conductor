@@ -51,9 +51,12 @@ function New-R3OfflineToolchain {
     throw 'The installed Git version cannot be matched to an official Git for Windows MinGit release.'
   }
   $gitVersion = $Matches[1]
+  $gitRevision = [int]$Matches[2]
   $gitReleaseTag = "v$gitVersion.windows.$($Matches[2])"
+  # Git for Windows names assets with the base version for .windows.1 and appends .N for later revisions.
+  $gitAssetVersion = if ($gitRevision -gt 1) { "$gitVersion.$gitRevision" } else { $gitVersion }
   $gitArch = if ($nodeArch -ceq 'win-arm64') { 'arm64' } else { '64-bit' }
-  $gitFile = "MinGit-$gitVersion-$gitArch.zip"
+  $gitFile = "MinGit-$gitAssetVersion-$gitArch.zip"
   $toolchainRoot = Join-Path $ScratchRoot 'toolchain'
   $downloadRoot = Join-Path $ScratchRoot 'downloads'
   $null = New-Item -ItemType Directory -Path $toolchainRoot, $downloadRoot
