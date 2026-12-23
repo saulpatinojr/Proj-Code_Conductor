@@ -1,11 +1,15 @@
 # R3 synthetic test harness
 
-**Status: R3 execution stays blocked.** This harness tests the launch steps on
-synthetic workloads only. It is not connected to `executeTask` or `ccon run`.
-It touches no live cloud resources, credentials or R4 work, and it doesn't
-enable an isolated backend. Under the owner-endorsed D-SBX decision, the
-configured backend is a disposable **Windows Sandbox** guest. No real run has
-happened on any host, so nothing here is evidence of guest isolation yet.
+**Status: this standalone harness does not enable R3 execution.** It tests the
+launch steps on synthetic workloads only. It is not connected to `executeTask` or
+`ccon run`. It touches no live cloud resources, credentials or R4 work, and it
+doesn't enable an isolated backend. Under the owner-endorsed D-SBX decision, the
+configured backend is a disposable **Windows Sandbox** guest. R3 execution is
+enabled only through `ccon r3-run`, which reuses this harness's pinned template
+and guest runner. The owner verified that route on a host on 2026-12-22 for the
+`synthetic-canary` operation only (see
+[owner verification](../../docs/HANDOFFS.md#owner-verification-and-scenarios-2026-12-22)).
+Nothing here is evidence of dedicated-host isolation.
 
 For the owner's single real-mode Windows Sandbox canary, use the
 [canonical canary runbook](CANARY-RUNBOOK.md). This README is the harness
@@ -16,11 +20,15 @@ reference, not an operator procedure.
 | File | Purpose |
 |---|---|
 | `Start-R3Canary.ps1` | Owner's one-command Windows PowerShell 5.1 entry point for the real synthetic canary. |
+| `Start-R3Run.ps1` | Owner's one-command Windows PowerShell 5.1 entry point for `synthetic-canary`, `build` or `test` through `ccon r3-run` (see `docs/HANDOFFS.md`). |
+| `R3RunOwner.ps1` | The owner flow behind `Start-R3Run.ps1`, with injectable side effects for Tier 1 tests. |
+| `R3OfflineToolchain.ps1` | Stages official checksum-verified Node/MinGit archives and a lockfile-derived npm content cache for offline guest operations. |
 | `R3CanaryPreflight.ps1` | Shared owner-host preflight and evidence verification helpers. |
 | `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
-| `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |
+| `R3GuestRunner.ps1` | Runs inside the guest: verifies hashes, runs negative probes, then only the approved canary or fixed offline build/test step. Pinned by SHA-256. |
 | `Enroll-R3WindowsHello.ps1`, `R3HelloApproval.psm1` | Owner-only standard key enrollment and per-run Hello signature verification. |
 | `r3-sandbox.wsb.template` | Pinned Windows Sandbox configuration. Networking, clipboard, printer, audio, video and vGPU off. Two per-run folders only. |
+| `r3-sandbox-offline.wsb.template` | Separately pinned configuration with the same isolation settings and additional guest memory for offline build/test. |
 | `Test-R3GuestIsolation.ps1` | Checks network, shared mounts, credentials and host-control interfaces from the rendered `.wsb` file (or Hyper-V settings). Read-only. |
 | `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
 | `r3-harness.config.json` | Backend, pins, workload bounds and paths. The tracked `realMode.allowedHosts` stays empty and does not authorize any host. |
@@ -29,6 +37,44 @@ reference, not an operator procedure.
 | `.gitignore` | Keeps `state/` (snapshots, approvals, staging, evidence) out of Git. |
 
 The workflow is [`.github/workflows/r3-harness-tier1.yml`](../../.github/workflows/r3-harness-tier1.yml).
+
+## Protected R3 build and test
+
+The standalone harness described below remains the inert canary and does not
+enable R3. The protected `ccon r3-run` route additionally supports only these
+fixed operations:
+
+```powershell
+& .\tests\r3-harness\Start-R3Run.ps1 -Operation build
+& .\tests\r3-harness\Start-R3Run.ps1 -Operation test
+```
+
+Run from a clean local `main` equal to fetched `origin/main`, in an interactive
+Windows PowerShell 5.1 console. Before any repository JavaScript executes, the
+owner must type the exact reviewed commit SHA to explicitly trust that commit
+as the host-side R3 control plane. Before using host Node, the wrapper verifies
+its executable against the official Node.js SHA-256 record. Offline modes
+first download and verify the official Node and MinGit archives and build npm's
+content cache from the committed lockfile with `npm ci --ignore-scripts`, then
+use that pinned Node runtime for a fixed CLI bootstrap. The bootstrap copies
+the configuration inputs as data, invokes the pinned TypeScript compiler, and
+creates the fixed R3 broker bundle from the temporary clone root; it verifies
+the broker against the configured SHA-256 pin before invoking the CLI. It does
+not run repository build, test or defaults-generation scripts on the host.
+The guest receives only the committed source
+snapshot and hash-bound offline inputs, verifies their digests, runs
+`npm ci --offline --ignore-scripts`, then only `npm run build` or `npm test`.
+Networking stays disabled. The launch still requires the owner's one-use grant
+and fresh Windows Hello signature bound to the exact snapshot, operation,
+limits and toolchain. The guest log is limited to 8 MiB; returned output is
+limited to the approved byte cap. Any mismatch, probe failure, timeout or
+cleanup failure voids the result.
+
+The runner and offline template pins in `r3-harness.config.json` change the
+runner-profile digest. The owner must independently record the new digest from
+`ccon r3-run --qualify` before starting an approved run. Implementation and
+mock tests do not establish that build/test has run successfully in a real
+Windows Sandbox; no real launch is performed by Tier 1.
 
 ## Inputs
 

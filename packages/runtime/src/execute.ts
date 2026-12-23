@@ -281,7 +281,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       }
       // R4 production policy is a pre-execution boundary, not merely a merge decision.
       if (task.risk === 'R4') {
-        manifest.results.push(blockedResult(assignment, 'R4 production execution is blocked. A human must review the plan and use an explicit, separately authorized production workflow; no provider or gate command was started.'));
+        manifest.results.push(blockedResult(assignment, 'R4 production execution is blocked. A human must review the plan and use an explicit, separately authorized production workflow; no provider or gate command was started. The only R4 route is `ccon r4-run`: one pre-declared action against one target, planned with no side effect, then executed only after an owner terminal approval and a fresh owner Windows Hello signature over that exact plan.'));
         save();
         continue;
       }
