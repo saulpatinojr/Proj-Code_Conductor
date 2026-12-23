@@ -16,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 $Source = $PSScriptRoot
 . (Join-Path $Source 'R3CanaryPreflight.ps1')
 . (Join-Path $Source 'R3RunOwner.ps1')
+. (Join-Path $Source 'R3OfflineToolchain.ps1')
 $Schema = [IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json')) | ConvertFrom-Json
 $script:Failures = New-Object System.Collections.Generic.List[string]
 $script:Passed = 0
@@ -1321,6 +1322,97 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ($bundleScript -match 'Buffer\.compare\(await existing\.readFile\(\), contents\)') 'an unchanged regular broker output is verified through its open handle without writing'
     Assert ($bundleScript -match 'existing broker output differs; remove the generated file before rebuilding') 'a stale broker output is never overwritten implicitly'
     Assert ($bundleScript -match 'constants\.O_CREAT \| constants\.O_EXCL') 'the output is created exclusively, not followed through an existing link'
+  }
+
+  Test-Case 'owner offline staging resolves the wrapper helper and selected host Node' {
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Start-R3Run.ps1'), [ref]$null, [ref]$parseErrors)
+    Assert ($parseErrors.Count -eq 0) 'the owner wrapper parses'
+    $assignment = $ast.Find({
+      param($item)
+      $item -is [Management.Automation.Language.AssignmentStatementAst] -and $item.Left.Extent.Text -ceq '$ops'
+    }, $false)
+    Assert ($null -ne $assignment) 'the wrapper defines its production operations'
+
+    $node = @{ Source = 'selected-host-node.exe' }
+    function New-R3OfflineToolchain($Repository, $ScratchRoot, $NodeExecutable) {
+      Assert ($Repository -ceq 'reviewed-clone') 'staging receives the reviewed clone'
+      Assert ($ScratchRoot -ceq 'isolated-scratch') 'staging receives the owner run scratch root'
+      Assert ($NodeExecutable -ceq 'selected-host-node.exe') 'staging receives the selected host Node path'
+      'staged-toolchain'
+    }
+    function Invoke-StagingOperation($Ops) { & $Ops.StageOfflineToolchain 'reviewed-clone' 'isolated-scratch' }
+
+    # Load only the callback definitions, not the wrapper preflight or owner prompts.
+    . ([scriptblock]::Create($assignment.Extent.Text))
+    Assert ((Invoke-StagingOperation $ops) -ceq 'staged-toolchain') 'the production callback returns the staging helper result'
+  }
+
+  # Runs the real staging function up to MinGit verification with every external call mocked.
+  function Invoke-MinGitSelection([string]$GitVersionText, [string]$NodeArch, [object[]]$Assets) {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) ('r3-mingit-' + [guid]::NewGuid().ToString('N'))
+    $repoDir = Join-Path $scratch 'repo'
+    $null = New-Item -ItemType Directory -Path $repoDir
+    $script:Temps.Add($scratch)
+    $nodeFile = "node-v22.0.0-$NodeArch.zip"
+    $nodeDigest = 'a' * 64
+    $gitDigest = 'b' * 64
+    $calls = @{ requests = New-Object System.Collections.Generic.List[string]; downloads = New-Object System.Collections.Generic.List[string] }
+
+    function git { $global:LASTEXITCODE = 0; $GitVersionText }
+    function Get-R3NodeRelease($Path) { [pscustomobject]@{ version = '22.0.0'; archiveEntry = "$NodeArch/node.exe" } }
+    function Invoke-R3OfflineTextRequest($Uri, $Headers) {
+      $calls.requests.Add($Uri)
+      if ($Uri -clike 'https://nodejs.org/*') { return [pscustomobject]@{ Content = "$nodeDigest  $nodeFile" } }
+      [pscustomobject]@{ Content = (@{ assets = $Assets } | ConvertTo-Json -Depth 4) }
+    }
+    function Invoke-R3OfflineDownload($Uri, $Destination) { $calls.downloads.Add($Uri) }
+    function Get-R3Sha256($Path) { if ([IO.Path]::GetFileName($Path) -ceq $nodeFile) { $nodeDigest } else { $gitDigest } }
+    function Expand-Archive { throw 'mock-stop-after-mingit-verification' }
+
+    $message = ''
+    try { $null = New-R3OfflineToolchain -Repository $repoDir -ScratchRoot $scratch -NodeExecutable 'host-node.exe' }
+    catch { $message = $_.Exception.Message }
+    [pscustomobject]@{ message = $message; requests = @($calls.requests); downloads = @($calls.downloads); gitDigest = $gitDigest }
+  }
+
+  function New-MinGitAsset([string]$Tag, [string]$Name, [object]$Digest) {
+    @{ name = $Name; digest = $Digest; browser_download_url = "https://github.com/git-for-windows/git/releases/download/$Tag/$Name" }
+  }
+
+  Test-Case 'owner offline staging derives the exact MinGit asset name for each Git for Windows revision' {
+    $tag1 = 'v2.56.1.windows.1'
+    $first = Invoke-MinGitSelection 'git version 2.56.1.windows.1' 'win-x64' @(
+      (New-MinGitAsset $tag1 'MinGit-2.56.1-64-bit.zip' ('sha256:' + 'b' * 64)),
+      (New-MinGitAsset $tag1 'MinGit-2.56.1-arm64.zip' ('sha256:' + 'c' * 64)))
+    Assert ($first.message -ceq 'mock-stop-after-mingit-verification') "a .windows.1 release verifies its MinGit asset; got '$($first.message)'"
+    Assert ($first.requests -ccontains "https://api.github.com/repos/git-for-windows/git/releases/tags/$tag1") 'the .windows.1 release record is requested by its exact tag'
+    Assert ($first.downloads -ccontains "https://github.com/git-for-windows/git/releases/download/$tag1/MinGit-2.56.1-64-bit.zip") 'a .windows.1 release uses the base version in the asset name'
+
+    $tag2 = 'v2.56.1.windows.2'
+    $second = Invoke-MinGitSelection 'git version 2.56.1.windows.2' 'win-arm64' @(
+      (New-MinGitAsset $tag2 'MinGit-2.56.1.2-64-bit.zip' ('sha256:' + 'c' * 64)),
+      (New-MinGitAsset $tag2 'MinGit-2.56.1.2-arm64.zip' ('sha256:' + 'b' * 64)))
+    Assert ($second.message -ceq 'mock-stop-after-mingit-verification') "a .windows.2 release verifies its MinGit asset; got '$($second.message)'"
+    Assert ($second.downloads -ccontains "https://github.com/git-for-windows/git/releases/download/$tag2/MinGit-2.56.1.2-arm64.zip") 'a .windows.2 release appends the revision to the asset name'
+  }
+
+  Test-Case 'owner offline staging refuses a release without the exact MinGit asset or its digest' {
+    $tag = 'v2.56.1.windows.2'
+    $refusal = '*must publish exactly one MinGit asset with a SHA-256 digest*'
+    $baseNameOnly = Invoke-MinGitSelection 'git version 2.56.1.windows.2' 'win-arm64' @(
+      (New-MinGitAsset $tag 'MinGit-2.56.1-arm64.zip' ('sha256:' + 'b' * 64)))
+    Assert ($baseNameOnly.message -like $refusal) "a .windows.2 release does not fall back to the base-version name; got '$($baseNameOnly.message)'"
+    Assert ($baseNameOnly.downloads.Count -eq 1) 'only the Node archive is downloaded before the MinGit refusal'
+
+    $noDigest = Invoke-MinGitSelection 'git version 2.56.1.windows.2' 'win-arm64' @(
+      (New-MinGitAsset $tag 'MinGit-2.56.1.2-arm64.zip' $null))
+    Assert ($noDigest.message -like $refusal) "an exact asset without a SHA-256 digest is refused; got '$($noDigest.message)'"
+
+    $duplicate = Invoke-MinGitSelection 'git version 2.56.1.windows.2' 'win-arm64' @(
+      (New-MinGitAsset $tag 'MinGit-2.56.1.2-arm64.zip' ('sha256:' + 'b' * 64)),
+      (New-MinGitAsset $tag 'MinGit-2.56.1.2-arm64.zip' ('sha256:' + 'b' * 64)))
+    Assert ($duplicate.message -like $refusal) "duplicate exact assets are refused; got '$($duplicate.message)'"
   }
 
   Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
