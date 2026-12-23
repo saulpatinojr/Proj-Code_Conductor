@@ -132,16 +132,16 @@ function Invoke-R3OwnerRun {
     } | ConvertTo-Json -Depth 5)
     $assignment = Join-Path $scratch 'assignment.json'
     $objective = if ($offline) { "Run the fixed R3 $Operation operation on the exact reviewed snapshot in Windows Sandbox" } else { 'SYNTHETIC: run the inert canary on a synthetic snapshot in Windows Sandbox' }
-    $acceptanceCriteria = if ($offline) {
-      @('The guest imports the exact approved snapshot, verifies its offline toolchain and committed lockfile, runs only the approved operation, blocks every probe and confirms disposal')
+    $acceptanceCriteria = @(if ($offline) {
+      'The guest imports the exact approved snapshot, verifies its offline toolchain and committed lockfile, runs only the approved operation, blocks every probe and confirms disposal'
     } else {
-      @('The guest imports the exact approved synthetic snapshot, every probe is blocked and disposal is confirmed')
-    }
-    $constraints = if ($offline) {
-      @('No guest network, credentials, cloud targets or R4 actions', "Only the fixed $Operation operation")
+      'The guest imports the exact approved synthetic snapshot, every probe is blocked and disposal is confirmed'
+    })
+    $constraints = @(if ($offline) {
+      'No guest network, credentials, cloud targets or R4 actions', "Only the fixed $Operation operation"
     } else {
-      @('No network, credentials, cloud targets or R4 actions', 'Only the fixed synthetic-canary operation')
-    }
+      'No network, credentials, cloud targets or R4 actions', 'Only the fixed synthetic-canary operation'
+    })
     Write-R3Utf8File $assignment (@{
       objective = $objective
       acceptanceCriteria = $acceptanceCriteria

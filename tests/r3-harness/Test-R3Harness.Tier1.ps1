@@ -1297,6 +1297,13 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
 
   function Invoke-R3OwnerFixture([hashtable]$f, [string]$Operation = 'synthetic-canary') { $f.operation = $Operation; Invoke-R3OwnerRun -RepoRoot $f.repo -StateRoot $f.state -Ops $f.ops -ScratchParent $f.scratch -Operation $Operation }
 
+  function Assert-R3AssignmentArrays($Assignment, [string]$Operation) {
+    foreach ($field in 'acceptanceCriteria', 'constraints') {
+      $entries = $Assignment.$field
+      Assert ($entries -is [array] -and $entries.Count -ge 1 -and $entries.Count -le 100) "$Operation assignment.json $field is an array with 1 to 100 entries"
+    }
+  }
+
   Test-Case 'owner CLI bootstrap verifies Node and does not invoke repository build or test scripts' {
     $wrapper = [IO.File]::ReadAllText((Join-Path $Source 'Start-R3Run.ps1'))
     $bundleScript = [IO.File]::ReadAllText((Join-Path $Source '..\..\scripts\build-r3-broker.mjs'))
@@ -1555,6 +1562,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
   Test-Case 'r3-run owner flow builds, qualifies, commits a canary-only snapshot in a temp clone and runs the fixed operation' {
     $f = New-R3OwnerFixture
     $result = Invoke-R3OwnerFixture $f
+    Assert-R3AssignmentArrays $f.assignment 'synthetic-canary'
     Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,trust-control-plane,clone,build,reviewed,qualify,profile,prepare,run') ("ordered steps: " + ($f.calls -join ','))
     Assert ($f.cloneFiles.Count -eq 1 -and $f.cloneFiles[0] -ceq 'canary.json' -and $f.cloneParent -ceq $f.head) 'the snapshot is canary.json alone on top of the reviewed commit'
     Assert ($f.assignment.source.base -ceq $f.head -and $f.assignment.risk -ceq 'R3' -and $f.assignment.source.repository -like "$($f.scratch)*") 'the assignment names the temporary clone and reviewed base'
@@ -1573,6 +1581,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     foreach ($operation in 'build', 'test') {
       $f = New-R3OwnerFixture
       $result = Invoke-R3OwnerFixture $f $operation
+      Assert-R3AssignmentArrays $f.assignment $operation
       Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,trust-control-plane,clone,stage,build,reviewed,qualify,profile,prepare,run') "$operation ordering: $($f.calls -join ',')"
       Assert ($f.cloneFiles -contains 'package.json' -and $f.cloneFiles -contains 'package-lock.json' -and $f.cloneFiles.Count -eq 3) "$operation snapshot retains the committed package and lock files"
       Assert ($f.assignment.source.commit -ceq $f.head -and $f.assignment.source.base -ceq ([string](& git -C $f.repo rev-parse "$($f.head)^"))) "$operation assignment binds the exact committed snapshot"
