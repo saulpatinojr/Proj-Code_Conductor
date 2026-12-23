@@ -9,11 +9,21 @@ describe('ccon r3-run arguments', () => {
     expect(parseR3RunArgs(run)).toMatchObject({ assignmentFile: 'a.json', values: { '--operation': 'synthetic-canary', '--timeout': '120' } });
   });
 
+  it.each(['build', 'test'] as const)('accepts the fixed offline %s operation only with its staged toolchain', (operation) => {
+    const args = [...run];
+    args[4] = operation;
+    args.push('--toolchain', 'C:\\r3\\toolchain');
+    expect(parseR3RunArgs(args)).toMatchObject({ values: { '--operation': operation, '--toolchain': 'C:\\r3\\toolchain' } });
+  });
+
   it.each([
     ['no arguments', []],
     ['a missing option', run.slice(0, -2)],
     ['a repeated option', [...run.slice(0, -2), '--verify', 'a'.repeat(64)]],
     ['an unknown option', [...run.slice(0, -2), '--network', 'on']],
+    ['an unknown operation', [...run.slice(0, -2), '--operation', 'shell']],
+    ['an offline operation without a toolchain', run.map((value, index) => index === 4 ? 'build' : value)],
+    ['a synthetic operation with an offline toolchain', [...run, '--toolchain', 'C:\\r3\\toolchain']],
     ['qualify with extra input', ['--qualify', '--owner-hello-sha256', 'c'.repeat(64), 'extra']],
   ])('refuses %s', (_name, args) => {
     expect(typeof parseR3RunArgs(args)).toBe('string');

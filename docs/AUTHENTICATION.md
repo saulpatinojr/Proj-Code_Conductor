@@ -203,3 +203,44 @@ For R4 or otherwise destructive/external production tasks:
 4. request explicit human approval;
 5. execute only the approved action;
 6. record the result in the run manifest.
+
+### What R4 can do today (`ccon r4-run`)
+
+`runProtectedR4Action` (`packages/runtime/src/protected-r4.ts`), exposed as `ccon r4-run`,
+implements the steps above for one pre-declared action against one explicit target:
+
+- **Declaration.** A JSON file names the action, adapter, target (`kind`, `identifier`),
+  acting identity (`provider`, `principal`), exact operation and parameters, blast radius and
+  recovery plan (`plan`, `trigger`: `on-failure` or `always`). A missing, empty or unknown
+  field refuses before any adapter is called.
+- **Identity (step 1).** The adapter checks the acting identity read-only; a mismatch refuses.
+- **Plan (step 2).** `ccon r4-run <action.json> --plan` prepares the plan with no side effect
+  and records it with its SHA-256 under `<conductor home>/r4-runs/<run id>/`.
+- **Stop and approve (steps 3–4).** `ccon r4-run <action.json> --plan-sha256 <sha256>
+  --owner-hello-sha256 <sha256>` re-plans and refuses if the plan differs from the one the owner
+  reviewed. It binds the declaration, observed identity, operation, blast radius, recovery,
+  plan digest, owner key fingerprint and a short expiry into one digest; asks the owner in an
+  interactive terminal (a non-interactive process cannot approve); issues a one-use in-process
+  grant; and requires a fresh owner Windows Hello signature over that binding, verified
+  against the independently recorded fingerprint of the enrolled key. Agents can verify but
+  never approve.
+- **Execute (step 5).** The declaration, identity and plan are re-checked; any drift or
+  expiry refuses without spending the grant. Otherwise the grant is spent, the adapter
+  executes once, the result is verified, and recovery runs when execution failed, was
+  ambiguous or did not verify, or when the declaration asks for it. A spent grant cannot be
+  replayed; any retry needs a new plan and approval.
+- **Record (step 6).** Every run, including refusals, writes `r4-run.json` beside the plan.
+
+Only the owner-local `local-marker` adapter can execute: it creates one
+`ccon-r4-canary-*.txt` file in an existing directory outside the checkout and Code Conductor
+home, verifies it, and removes it only if it still has the planned content. The `azure`,
+`aws` and `google-cloud` adapters are placeholders that are refused before any call; no
+R4 path uses a cloud credential or the network. A live cloud R4 adapter needs a separate,
+explicit owner authorization of a named target, identity, operation and recovery.
+
+**Owner verification.** On 2026-12-22 the owner ran the `local-marker` canary
+(`tests/r4-harness/Start-R4Canary.ps1`) on the owner's host from main at `12ddc9c`, and it
+completed. The identity check, plan-digest binding, interactive approval, fresh Windows Hello
+signature, execution, verification and recovery all succeeded. R4 is enabled only for that
+owner-local action. Cloud and other external adapters stay refused. See the
+[scenario table](HANDOFFS.md#owner-verification-and-scenarios-2026-12-22).

@@ -20,14 +20,83 @@ import type { ProtectedApprovalGate, ProtectedRunApprovalContext, ProtectedRunne
 const SHA256 = /^[a-f0-9]{64}$/;
 const GIT_OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const MAX_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_OFFLINE_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 const MAX_SNAPSHOT_FILES = 20_000;
 
-/** The only operations a protected launch may run, each with fixed arguments. */
+/**
+ * The only operations a protected launch may run, each with fixed arguments. The argv is a
+ * bound label, never a command line: the pinned guest runner maps each operation to its own
+ * fixed steps (`build`: `npm ci --offline --ignore-scripts` then `npm run build`; `test`: the
+ * same install then `npm test`).
+ */
 export const PROTECTED_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'synthetic-canary': Object.freeze(['synthetic-canary', '--inert']),
+  build: Object.freeze(['r3-offline', 'npm-ci-offline-ignore-scripts', 'npm-run-build']),
+  test: Object.freeze(['r3-offline', 'npm-ci-offline-ignore-scripts', 'npm-test']),
 });
+
+/** Operations that build or test the snapshot offline and therefore need a sealed offline toolchain. */
+export const OFFLINE_TOOLCHAIN_OPERATIONS: readonly string[] = Object.freeze(['build', 'test']);
+
+export function isOfflineToolchainOperation(operation: string): boolean { return OFFLINE_TOOLCHAIN_OPERATIONS.includes(operation); }
+
+/** Longest runtime a protected launch of `operation` may request. */
+export function protectedOperationMaxTimeoutMs(operation: string): number {
+  return isOfflineToolchainOperation(operation) ? MAX_OFFLINE_TIMEOUT_MS : MAX_TIMEOUT_MS;
+}
+
+/**
+ * Digests of the offline toolchain staged for a build or test launch. Node and MinGit are the
+ * official release archives byte for byte; the npm cache is a deterministic archive of an npm
+ * `_cacache` the owner produced from the snapshot's committed lockfile with `--ignore-scripts`.
+ */
+export interface OfflineToolchainBinding {
+  version: 1;
+  node: { version: string; file: string; sha256: string };
+  git: { version: string; file: string; sha256: string };
+  npmCacheSha256: string;
+  /** SHA-256 of the snapshot's committed `package-lock.json`; the guest installs exactly this. */
+  packageLockSha256: string;
+}
+
+/** Toolchain bytes sealed in memory when the binding was made; the backend stages these, never a host path. */
+export interface SealedOfflineToolchain {
+  readonly binding: OfflineToolchainBinding;
+  readonly nodeZip: Buffer;
+  readonly gitZip: Buffer;
+  readonly npmCacheArchive: Buffer;
+}
+
+export const NODE_ZIP_FILE = /^node-v(\d+)\.(\d+)\.(\d+)-win-(x64|arm64)\.zip$/;
+export const MINGIT_ZIP_FILE = /^MinGit-(\d+\.\d+\.\d+(?:\.\d+)?)-(64-bit|arm64)\.zip$/;
+
+/** Problems with an offline toolchain binding's shape; empty when it is complete. */
+export function offlineToolchainBindingProblems(value: OfflineToolchainBinding | undefined): string[] {
+  if (!value || typeof value !== 'object') return ['offline toolchain is missing'];
+  const problems: string[] = [];
+  if (value.version !== 1 || canonical(Object.keys(value).sort()) !== canonical(['git', 'node', 'npmCacheSha256', 'packageLockSha256', 'version'])) problems.push('offline toolchain has an unsupported shape');
+  const node = NODE_ZIP_FILE.exec(value.node?.file ?? '');
+  if (!node || `${node[1]}.${node[2]}.${node[3]}` !== value.node?.version || Number(node[1]) < 22 || !SHA256.test(value.node?.sha256 ?? '') || Object.keys(value.node ?? {}).length !== 3) problems.push('offline Node runtime is not an official Node.js 22+ Windows zip with a SHA-256');
+  const git = MINGIT_ZIP_FILE.exec(value.git?.file ?? '');
+  if (!git || git[1] !== value.git?.version || !SHA256.test(value.git?.sha256 ?? '') || Object.keys(value.git ?? {}).length !== 3) problems.push('offline Git is not an official MinGit zip with a SHA-256');
+  if (node && git && (node[4] === 'x64') !== (git[2] === '64-bit')) problems.push('offline Node and Git architectures differ');
+  if (!SHA256.test(value.npmCacheSha256 ?? '')) problems.push('offline npm cache digest is not a full SHA-256');
+  if (!SHA256.test(value.packageLockSha256 ?? '')) problems.push('package lock digest is not a full SHA-256');
+  return problems;
+}
+
+/** Problems between sealed toolchain bytes and the binding they must match. */
+export function sealedOfflineToolchainProblems(sealed: SealedOfflineToolchain | undefined, expected: OfflineToolchainBinding | undefined): string[] {
+  if (!sealed || !expected) return ['offline toolchain bytes are missing'];
+  const problems: string[] = [];
+  if (canonical(sealed.binding) !== canonical(expected)) problems.push('offline toolchain differs from the approved binding');
+  if (!Buffer.isBuffer(sealed.nodeZip) || sha256(sealed.nodeZip) !== expected.node.sha256) problems.push('offline Node runtime bytes differ from the approved digest');
+  if (!Buffer.isBuffer(sealed.gitZip) || sha256(sealed.gitZip) !== expected.git.sha256) problems.push('offline Git bytes differ from the approved digest');
+  if (!Buffer.isBuffer(sealed.npmCacheArchive) || sha256(sealed.npmCacheArchive) !== expected.npmCacheSha256) problems.push('offline npm cache bytes differ from the approved digest');
+  return problems;
+}
 
 /** Every control a backend must have observed on the host before it can qualify. */
 export const REQUIRED_ISOLATION_CONTROLS = [
@@ -53,6 +122,8 @@ export interface GuestLaunchRequest {
   /** Sealed bytes read during the final recheck; the backend imports these, never a host path. */
   snapshot: SealedSnapshot;
   argv: readonly string[];
+  /** Present exactly for build and test launches: the sealed toolchain bytes bound by the approval. */
+  offlineToolchain?: SealedOfflineToolchain;
   timeoutMs: number;
   maxOutputBytes: number;
   signal: AbortSignal;
@@ -87,6 +158,8 @@ export interface ProtectedLaunchBinding {
   /** Digest of the exact committed bytes staged for the guest (see `stageCommittedSnapshot`). */
   snapshotSha256: string;
   operation: { id: string; argv: string[] };
+  /** Required for build and test launches, absent otherwise (so a synthetic-canary binding is unchanged). */
+  offlineToolchain?: OfflineToolchainBinding;
   policySha256: string;
   imageSha256: string;
   toolchainSha256: string;
@@ -115,6 +188,8 @@ export interface ProtectedLaunchOptions {
   approvalId: string;
   binding: ProtectedLaunchBinding;
   snapshotRoot: string;
+  /** The toolchain bytes sealed with the binding; required exactly when the binding has an offline toolchain. */
+  offlineToolchain?: SealedOfflineToolchain;
   recheck: () => ProtectedLaunchCurrentState | Promise<ProtectedLaunchCurrentState>;
   now?: () => Date;
 }
@@ -313,9 +388,12 @@ function bindingProblems(binding: ProtectedLaunchBinding): string[] {
   for (const key of ['base', 'baseTree', 'source', 'sourceTree'] as const) if (!GIT_OBJECT.test(binding[key] ?? '')) problems.push(`${key} is not a full Git object id`);
   for (const key of ['reviewedAssignmentSha256', 'snapshotSha256', 'policySha256', 'imageSha256', 'toolchainSha256'] as const) if (!SHA256.test(binding[key] ?? '')) problems.push(`${key} is not a full SHA-256`);
   const fixed = PROTECTED_OPERATIONS[binding.operation?.id ?? ''];
-  if (!fixed || !Array.isArray(binding.operation.argv) || canonical(binding.operation.argv) !== canonical(fixed)) problems.push('operation is not an allowed fixed operation with its fixed arguments');
+  if (!fixed || !Object.prototype.hasOwnProperty.call(PROTECTED_OPERATIONS, binding.operation.id) || !Array.isArray(binding.operation.argv) || canonical(binding.operation.argv) !== canonical(fixed)) problems.push('operation is not an allowed fixed operation with its fixed arguments');
+  else if (isOfflineToolchainOperation(binding.operation.id)) problems.push(...offlineToolchainBindingProblems(binding.offlineToolchain));
+  else if (binding.offlineToolchain !== undefined) problems.push('only build and test launches carry an offline toolchain');
   const { timeoutMs, maxOutputBytes } = binding.limits ?? {} as ProtectedLaunchBinding['limits'];
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) problems.push('runtime limit is invalid');
+  const maxTimeoutMs = protectedOperationMaxTimeoutMs(binding.operation?.id ?? '');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) problems.push('runtime limit is invalid');
   if (!Number.isInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > MAX_OUTPUT_BYTES) problems.push('output limit is invalid');
   return problems;
 }
@@ -337,6 +415,12 @@ export function launchApprovalContext(binding: ProtectedLaunchBinding): Protecte
     launchParameters: {
       operation: binding.operation.id, snapshotSha256: binding.snapshotSha256,
       timeoutMs: String(binding.limits?.timeoutMs), maxOutputBytes: String(binding.limits?.maxOutputBytes),
+      ...(binding.offlineToolchain ? {
+        nodeZip: `${binding.offlineToolchain.node.file} ${binding.offlineToolchain.node.sha256}`,
+        gitZip: `${binding.offlineToolchain.git.file} ${binding.offlineToolchain.git.sha256}`,
+        npmCacheSha256: binding.offlineToolchain.npmCacheSha256,
+        packageLockSha256: binding.offlineToolchain.packageLockSha256,
+      } : {}),
     },
   };
 }
@@ -394,7 +478,12 @@ export async function launchProtectedRun(options: ProtectedLaunchOptions): Promi
     if (current?.sourceTree !== binding.sourceTree) drift.push('source tree changed');
     const staged = inspectStagedSnapshot(binding.repository, binding.source, options.snapshotRoot, binding.snapshotSha256);
     sealed = staged.sealed;
-    return [...drift, ...staged.problems];
+    const toolchain = binding.offlineToolchain || options.offlineToolchain ? sealedOfflineToolchainProblems(options.offlineToolchain, binding.offlineToolchain) : [];
+    if (binding.offlineToolchain && staged.sealed) {
+      const lock = staged.sealed.files.find((file) => file.path === 'package-lock.json');
+      if (!lock || sha256(lock.bytes) !== binding.offlineToolchain.packageLockSha256) toolchain.push('the snapshot package-lock.json differs from the approved toolchain binding');
+    }
+    return [...drift, ...staged.problems, ...toolchain];
   };
 
   const unqualified = await qualify();
@@ -418,7 +507,10 @@ export async function launchProtectedRun(options: ProtectedLaunchOptions): Promi
   try {
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('runtime limit reached')); }, binding.limits.timeoutMs); });
     outcome = await Promise.race([
-      options.backend.launch({ launchId, snapshot, argv: [...binding.operation.argv], timeoutMs: binding.limits.timeoutMs, maxOutputBytes: binding.limits.maxOutputBytes, signal: controller.signal }),
+      options.backend.launch({
+        launchId, snapshot, argv: [...binding.operation.argv], timeoutMs: binding.limits.timeoutMs, maxOutputBytes: binding.limits.maxOutputBytes, signal: controller.signal,
+        ...(binding.offlineToolchain && options.offlineToolchain ? { offlineToolchain: options.offlineToolchain } : {}),
+      }),
       timeout,
     ]);
   } catch (error) {

@@ -5,9 +5,10 @@ import { conductorTempDirectory } from '@code-conductor/core/home';
 import { redactSecrets } from '@code-conductor/git';
 import { ProtectedApprovalGate, type Approver, type ProtectedLedgerIntegrity, type ProtectedRunnerProfile } from '@code-conductor/policy';
 import { verifyExecutionAssignment, type ReviewedExecutionAssignment } from './assignment-intake.js';
+import { sealOfflineToolchain } from './offline-toolchain.js';
 import {
-  launchApprovalContext, launchBindingSha256, launchProtectedRun, PROTECTED_OPERATIONS, qualificationProblems, runnerProfileFor, stageCommittedSnapshot,
-  type BackendQualification, type ProtectedLaunchBinding, type ProtectedLaunchResult,
+  isOfflineToolchainOperation, launchApprovalContext, launchBindingSha256, launchProtectedRun, PROTECTED_OPERATIONS, protectedOperationMaxTimeoutMs, qualificationProblems, runnerProfileFor, stageCommittedSnapshot,
+  type BackendQualification, type ProtectedLaunchBinding, type ProtectedLaunchResult, type SealedOfflineToolchain,
 } from './protected-launch.js';
 import { windowsSandboxBackend, windowsSandboxPinsFromHarness, type WindowsSandboxBackend, type WindowsSandboxBackendOptions, type WindowsSandboxLaunchReport } from './windows-sandbox-backend.js';
 
@@ -20,6 +21,11 @@ import { windowsSandboxBackend, windowsSandboxPinsFromHarness, type WindowsSandb
  * host and outside the guest; no provider, gate command, credential or cloud target is
  * involved. Windows Sandbox is the only backend this path can dispatch to.
  *
+ * The fixed operations are `synthetic-canary` (the inert canary) and `build` and `test`, which
+ * install the snapshot's committed lockfile from an owner-staged offline npm cache and run the
+ * repository's own `npm run build` or `npm test` with an official Node runtime and MinGit, all
+ * sealed by digest into the launch binding (see ./offline-toolchain.ts).
+ *
  * Before anything starts: the operation must be a fixed protected operation, the review digest
  * must still match, the backend must report observed qualification whose runner profile equals
  * the owner's independently recorded profile digest, and the owner must approve a one-use
@@ -31,7 +37,6 @@ import { windowsSandboxBackend, windowsSandboxPinsFromHarness, type WindowsSandb
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const DEFAULT_GRANT_TTL_MS = 5 * 60 * 1000;
-const MAX_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
 export interface ProtectedR3WindowsSandbox {
@@ -53,6 +58,11 @@ export interface ProtectedR3Options {
   reviewSha256: string;
   /** Must be one of `PROTECTED_OPERATIONS`; anything else is refused before qualification. */
   operation: string;
+  /**
+   * The owner-staged offline toolchain directory; required for `build` and `test` and refused for
+   * `synthetic-canary`. Its bytes are sealed in memory once and only those bytes are staged.
+   */
+  offlineToolchainDir?: string;
   limits: { timeoutMs: number; maxOutputBytes: number };
   /** The runner profile digest the owner recorded from a read-only qualification; the independent trust authority. */
   trustedRunnerProfileSha256: string;
@@ -78,6 +88,8 @@ export interface ProtectedR3Outcome {
   reviewSha256: string;
   runnerProfile?: ProtectedRunnerProfile;
   snapshotSha256?: string;
+  /** Build and test only: the sealed offline toolchain digests bound into the launch. */
+  offlineToolchain?: ProtectedLaunchBinding['offlineToolchain'];
   bindingSha256?: string;
   launch?: ProtectedLaunchResult;
   /** Host-side record of the Windows Sandbox launch; guest-reported fields are untrusted. */
@@ -160,11 +172,16 @@ export async function runProtectedR3Assignment(options: ProtectedR3Options): Pro
     if (!Object.prototype.hasOwnProperty.call(PROTECTED_OPERATIONS, operation) || !fixed) {
       return refuse(`Operation ${JSON.stringify(operation).slice(0, 80)} is not available on the R3 protected path; only ${Object.keys(PROTECTED_OPERATIONS).join(', ')} can run. Nothing was qualified, approved or started.`);
     }
+    const offline = isOfflineToolchainOperation(operation);
+    const toolchainDir = typeof options.offlineToolchainDir === 'string' ? options.offlineToolchainDir : undefined;
+    if (offline && !toolchainDir) return refuse(`The ${operation} operation needs an owner-staged offline toolchain directory. Nothing was started.`);
+    if (!offline && options.offlineToolchainDir !== undefined) return refuse('The synthetic-canary operation takes no offline toolchain. Nothing was started.');
     if (!SHA256.test(reviewSha256)) return refuse('The review digest must be a full lowercase SHA-256. Nothing was started.');
     if (!SHA256.test(options.trustedRunnerProfileSha256 ?? '')) return refuse('The owner-recorded runner profile digest must be a full lowercase SHA-256. Nothing was started.');
     const { timeoutMs, maxOutputBytes } = options.limits ?? {} as ProtectedR3Options['limits'];
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > MAX_OUTPUT_BYTES) {
-      return refuse(`Limits must be a whole runtime of 1 to ${MAX_TIMEOUT_MS} ms and an output cap of 1 to ${MAX_OUTPUT_BYTES} bytes. Nothing was started.`);
+    const maxTimeoutMs = protectedOperationMaxTimeoutMs(operation);
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > MAX_OUTPUT_BYTES) {
+      return refuse(`Limits must be a whole runtime of 1 to ${maxTimeoutMs} ms for ${operation} and an output cap of 1 to ${MAX_OUTPUT_BYTES} bytes. Nothing was started.`);
     }
 
     let reviewed: ReviewedExecutionAssignment;
@@ -189,12 +206,21 @@ export async function runProtectedR3Assignment(options: ProtectedR3Options): Pro
     stagingParent = options.stagingParent ?? conductorTempDirectory('cc-r3-stage-');
     let snapshotRoot: string;
     let snapshotSha256: string;
+    let packageLockSha256 = '';
     try {
       const staged = stageCommittedSnapshot(reviewed.source.repository, reviewed.source.commit, reviewed.source.tree, stagingParent);
       snapshotRoot = staged.root;
       snapshotSha256 = staged.sha256;
+      packageLockSha256 = staged.files.find((file) => file.path === 'package-lock.json')?.sha256 ?? '';
     } catch (error) { return refuse(`The reviewed snapshot could not be staged: ${errorText(error)} Nothing was started.`); }
     outcome.snapshotSha256 = snapshotSha256;
+
+    let sealedToolchain: SealedOfflineToolchain | undefined;
+    if (offline) {
+      try { sealedToolchain = sealOfflineToolchain(resolve(toolchainDir!), packageLockSha256); }
+      catch (error) { return refuse(`The offline toolchain could not be sealed: ${errorText(error)} Nothing was approved or started.`); }
+      outcome.offlineToolchain = sealedToolchain.binding;
+    }
 
     const binding: ProtectedLaunchBinding = {
       version: 1, runId: randomUUID(), taskId: `r3-reviewed-${reviewSha256.slice(0, 16)}`, assignmentId: reviewSha256,
@@ -202,6 +228,7 @@ export async function runProtectedR3Assignment(options: ProtectedR3Options): Pro
       source: reviewed.source.commit, sourceTree: reviewed.source.tree,
       reviewedAssignmentSha256: reviewSha256, snapshotSha256,
       operation: { id: operation, argv: [...fixed] },
+      ...(sealedToolchain ? { offlineToolchain: sealedToolchain.binding } : {}),
       policySha256: reviewedPolicySha256(reviewed),
       imageSha256: qualification.imageSha256!, toolchainSha256: qualification.toolchainSha256!,
       runnerProfile: profile,
@@ -228,6 +255,7 @@ export async function runProtectedR3Assignment(options: ProtectedR3Options): Pro
 
     const launch = await launchProtectedRun({
       gate, backend, approvalId, binding, snapshotRoot,
+      ...(sealedToolchain ? { offlineToolchain: sealedToolchain } : {}),
       recheck: () => {
         const current = verifyExecutionAssignment(resolve(options.assignmentFile), reviewSha256);
         return { reviewedAssignmentSha256: reviewSha256, policySha256: reviewedPolicySha256(current), baseTree: current.source.baseTree, sourceTree: current.source.tree };

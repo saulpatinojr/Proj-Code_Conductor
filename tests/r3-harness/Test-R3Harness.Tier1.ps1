@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 
 $Source = $PSScriptRoot
 . (Join-Path $Source 'R3CanaryPreflight.ps1')
+. (Join-Path $Source 'R3RunOwner.ps1')
 $Schema = [IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json')) | ConvertFrom-Json
 $script:Failures = New-Object System.Collections.Generic.List[string]
 $script:Passed = 0
@@ -1223,6 +1224,216 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     $result = [IO.File]::ReadAllText((Join-Path $out 'result.json')) | ConvertFrom-Json
     Assert ($result.hashVerified -eq $false -and $result.observedSha256 -eq $hash -and -not $result.workloadRan -and $null -eq $result.probes) 'nothing probed or run'
     Assert (-not (Test-Path (Join-Path $out 'output.bin'))) 'no output written'
+  }
+
+  # ---- Start-R3Run.ps1 owner flow (mocked build, prompts, clone and ccon; real Git) ----
+
+  function New-R3OwnerFixture([hashtable]$Overrides = @{}) {
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('r3o-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    $script:Temps.Add($base)
+    $f = @{ repo = (Join-Path $base 'repo'); state = (Join-Path $base 'state'); scratch = (Join-Path $base 'scratch')
+      calls = New-Object System.Collections.Generic.List[string]; cconArgs = New-Object System.Collections.Generic.List[object]
+      hello = ('a' * 64); profile = ('b' * 64); typedProfile = ('b' * 64); review = ('c' * 64); qualified = $true; runStatus = 'completed'; runExit = 0; operation = 'synthetic-canary'; output = New-Object System.Collections.Generic.List[string] }
+    foreach ($key in $Overrides.Keys) { $f[$key] = $Overrides[$key] }
+    $null = New-Item -ItemType Directory -Path $f.repo, $f.state, $f.scratch
+    [IO.File]::WriteAllText((Join-Path $f.repo 'readme.txt'), 'fixture')
+    [IO.File]::WriteAllText((Join-Path $f.repo 'package.json'), '{"name":"r3-fixture","scripts":{"build":"node build.js","test":"node test.js"}}')
+    [IO.File]::WriteAllText((Join-Path $f.repo 'package-lock.json'), '{"name":"r3-fixture","lockfileVersion":3,"packages":{}}')
+    & git -C $f.repo init --quiet --initial-branch=main
+    & git -C $f.repo add --all
+    & git -C $f.repo -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
+    [IO.File]::AppendAllText((Join-Path $f.repo 'readme.txt'), "`nreviewed main")
+    & git -C $f.repo add --all
+    & git -C $f.repo -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --quiet -m reviewed-main
+    $f.head = [string](& git -C $f.repo rev-parse HEAD)
+    & git -C $f.repo update-ref refs/remotes/origin/main $f.head
+    $reviewedCommitFunction = ${function:Get-R3ReviewedCommit}
+    $f.ops = @{
+      ReviewedCommit = { param($root) $f.calls.Add('reviewed'); & $reviewedCommitFunction $root }.GetNewClosure()
+      SandboxReady = { $f.calls.Add('sandbox') }.GetNewClosure()
+      ReadHelloPin = { $f.calls.Add('hello'); $f.hello }.GetNewClosure()
+      ConfirmControlPlane = { param($commit) $f.calls.Add('trust-control-plane'); if ($commit -cne $f.head) { throw 'untrusted control plane' } }.GetNewClosure()
+      Build = { param($root) $f.calls.Add('build') }.GetNewClosure()
+      ReadProfilePin = { param($observed) $f.calls.Add('profile'); $f.typedProfile }.GetNewClosure()
+      Clone = { param($root, $destination) $f.calls.Add('clone'); Copy-Item -LiteralPath $root -Destination $destination -Recurse }.GetNewClosure()
+      StageOfflineToolchain = {
+        param($root, $scratch)
+        $f.calls.Add('stage')
+        $path = Join-Path $scratch 'toolchain'
+        $null = New-Item -ItemType Directory -Path $path
+        [IO.File]::WriteAllText((Join-Path $path 'toolchain.json'), '{"version":1,"node":{},"git":{}}')
+        return $path
+      }.GetNewClosure()
+      Ccon = {
+        param([string[]]$arguments)
+        $f.cconArgs.Add($arguments)
+        if ($arguments[1] -ceq '--qualify') {
+          $f.calls.Add('qualify')
+          return @{ exitCode = $(if ($f.qualified) { 0 } else { 1 }); stdout = (@{ qualified = $f.qualified; runnerProfile = @{ sha256 = $f.profile }; problems = @($(if ($f.qualified) { } else { 'networking is not disabled' })) } | ConvertTo-Json -Depth 5) }
+        }
+        if ($arguments[0] -ceq 'prepare-assignment') {
+          $f.calls.Add('prepare')
+          $f.assignment = [IO.File]::ReadAllText($arguments[1]) | ConvertFrom-Json
+          $f.cloneFiles = @(& git -C $f.assignment.source.repository ls-tree -r --name-only $f.assignment.source.commit)
+          $f.cloneParent = [string](& git -C $f.assignment.source.repository rev-parse "$($f.assignment.source.commit)^")
+          return @{ exitCode = 0; stdout = (@{ sha256 = $f.review; assignment = @{ source = $f.assignment.source } } | ConvertTo-Json -Depth 5) }
+        }
+        $f.calls.Add('run')
+        $offline = if ($f.operation -ceq 'build' -or $f.operation -ceq 'test') {
+          @{ operation = $f.operation; toolchainVerified = $true; packageLockVerified = $true; steps = @(@{ name = 'install'; exitCode = 0; timedOut = $false }) }
+        } else { $null }
+        @{ exitCode = $f.runExit; stdout = (@{
+          status = $f.runStatus; reviewSha256 = $f.review; operation = $f.operation; blocker = 'fixture blocker'
+          offlineToolchain = $(if ($offline) { @{ npmCacheSha256 = ('d' * 64); packageLockSha256 = ('e' * 64) } } else { $null })
+          sandbox = @{ guest = @{ offline = $offline } }
+          launch = @{ audit = @{ exitCode = 0 } }
+        } | ConvertTo-Json -Depth 8) }
+      }.GetNewClosure()
+      Write = { param($text) $f.output.Add([string]$text) }.GetNewClosure()
+    }
+    return $f
+  }
+
+  function Invoke-R3OwnerFixture([hashtable]$f, [string]$Operation = 'synthetic-canary') { $f.operation = $Operation; Invoke-R3OwnerRun -RepoRoot $f.repo -StateRoot $f.state -Ops $f.ops -ScratchParent $f.scratch -Operation $Operation }
+
+  Test-Case 'owner CLI bootstrap verifies Node and does not invoke repository build or test scripts' {
+    $wrapper = [IO.File]::ReadAllText((Join-Path $Source 'Start-R3Run.ps1'))
+    $bundleScript = [IO.File]::ReadAllText((Join-Path $Source '..\..\scripts\build-r3-broker.mjs'))
+    Assert ($wrapper -match 'Get-R3VerifiedNodePin') 'host Node must be verified before use'
+    Assert ($wrapper -match 'ci --ignore-scripts') 'host dependency installation must disable lifecycle scripts'
+    Assert ($wrapper -match 'typescript\\bin\\tsc') 'the bootstrap must invoke the pinned compiler directly'
+    Assert ($wrapper -match 'function Resolve-R3TsConfigPath') 'TypeScript project paths must be confined to the reviewed tree'
+    Assert ($wrapper -match 'function Assert-R3TsConfigExtends') 'inherited TypeScript configs must be checked recursively'
+    Assert ($wrapper -match 'function Assert-R3CompilerOutputDirectories') 'project references and effective output paths must be validated'
+    Assert ($wrapper -match '--showConfig --project') 'effective compiler config must be inspected before compilation'
+    Assert ($wrapper -match 'TypeScript project graph or config inheritance escapes the reviewed repository') 'external project references must be rejected'
+    Assert ($wrapper -match 'A TypeScript project output escapes its reviewed dist directory') 'external compiler outputs must be rejected'
+    Assert ($wrapper -match 'A TypeScript output directory contains a reparse point') 'compiler output reparse points must be rejected'
+    Assert ($wrapper -match 'scripts/build-r3-broker\.mjs') 'the broker bundle must use the fixed build script'
+    Assert ($wrapper -match 'brokerBundleSha256') 'the generated broker must match its pin before the CLI runs'
+    Assert ($wrapper -match 'Push-Location -LiteralPath \$root') 'the fixed bundle build must run from the exact clone root'
+    Assert ($wrapper -match 'Type the full reviewed commit SHA to trust this host control plane') 'the owner must explicitly trust the exact commit before repository JavaScript runs'
+    Assert ($wrapper -notmatch 'npm\s+run\s+build|npm\s+test|scripts/package-defaults\.mjs') 'repository-owned build, test and defaults scripts must not run on the host'
+    Assert ($bundleScript -match 'dirname\(fileURLToPath\(import\.meta\.url\)\)') 'the bundle script roots itself at its own file, not caller cwd'
+    Assert ($bundleScript -match 'createRequire\(pathToFileURL\(resolve\(root, .package\.json.\)\)\)') 'the bundle script resolves dependencies from the locked repository'
+    Assert ($bundleScript -match 'absWorkingDir: root' -and $bundleScript -match 'entryPoints: \[entryPoint\]') 'the bundler receives explicit root-bound paths'
+    Assert ($bundleScript -match 'entry\.isSymbolicLink\(\)' -and $bundleScript -match 'opened\.ino !== entry\.ino') 'an existing linked or swapped broker output is refused'
+    Assert ($bundleScript -match 'Buffer\.compare\(await existing\.readFile\(\), contents\)') 'an unchanged regular broker output is verified through its open handle without writing'
+    Assert ($bundleScript -match 'existing broker output differs; remove the generated file before rebuilding') 'a stale broker output is never overwritten implicitly'
+    Assert ($bundleScript -match 'constants\.O_CREAT \| constants\.O_EXCL') 'the output is created exclusively, not followed through an existing link'
+  }
+
+  Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
+    $startPath = Join-Path $Source 'Start-R3Run.ps1'
+    $tokens = $null; $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($startPath, [ref]$tokens, [ref]$parseErrors)
+    Assert ($parseErrors.Count -eq 0) 'the owner wrapper parses before its boundary helpers are loaded'
+    foreach ($name in 'Resolve-R3TsConfigPath', 'Assert-R3TsConfigExtends', 'Assert-R3CompilerOutputDirectories') {
+      $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name }, $true)
+      Assert ($null -ne $definition) "the wrapper defines $name"
+      Invoke-Expression $definition.Extent.Text
+    }
+
+    $repoRoot = [IO.Path]::GetFullPath((Join-Path (Join-Path $Source '..') '..'))
+    $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $tsc = [IO.Path]::Combine($repoRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+    Assert (Test-Path -LiteralPath $tsc -PathType Leaf) 'the pinned TypeScript CLI is present for boundary tests'
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('r3-ts-' + [guid]::NewGuid().ToString('N'))
+    $project = [IO.Path]::Combine($root, 'packages', 'core')
+    New-Item -ItemType Directory -Path (Join-Path $project 'src') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $root 'tsconfig.json'), '{"files":[],"references":[{"path":"./packages/core"}]}')
+    [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src"},"files":["src/index.ts"]}')
+    [IO.File]::WriteAllText([IO.Path]::Combine($project, 'src', 'index.ts'), 'export const value = 1;')
+    try {
+      Assert-R3CompilerOutputDirectories $root $node $tsc
+      [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src","tsBuildInfoFile":"tsconfig.tsbuildinfo"},"files":["src/index.ts"]}')
+      Assert-R3CompilerOutputDirectories $root $node $tsc
+
+      [IO.File]::WriteAllText((Join-Path $root 'tsconfig.json'), '{"files":[],"references":[{"path":"../outside"}]}')
+      Assert-ThrowsLike { Assert-R3CompilerOutputDirectories $root $node $tsc } '*project graph or config inheritance escapes the reviewed repository*'
+      [IO.File]::WriteAllText((Join-Path $root 'tsconfig.json'), '{"files":[],"references":[{"path":"./packages/core"}]}')
+      [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"../escape","rootDir":"src"},"files":["src/index.ts"]}')
+      Assert-ThrowsLike { Assert-R3CompilerOutputDirectories $root $node $tsc } '*output escapes its reviewed dist directory*'
+      [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src","tsBuildInfoFile":"../escape.tsbuildinfo"},"files":["src/index.ts"]}')
+      Assert-ThrowsLike { Assert-R3CompilerOutputDirectories $root $node $tsc } '*tsBuildInfoFile escapes its reviewed dist directory*'
+      [IO.File]::WriteAllText((Join-Path $project 'tsconfig.json'), '{"extends":"../../../outside/base.json","compilerOptions":{"composite":true,"outDir":"dist","rootDir":"src"},"files":["src/index.ts"]}')
+      Assert-ThrowsLike { Assert-R3CompilerOutputDirectories $root $node $tsc } '*project graph or config inheritance escapes the reviewed repository*'
+    } finally {
+      Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  Test-Case 'r3-run owner flow builds, qualifies, commits a canary-only snapshot in a temp clone and runs the fixed operation' {
+    $f = New-R3OwnerFixture
+    $result = Invoke-R3OwnerFixture $f
+    Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,trust-control-plane,clone,build,reviewed,qualify,profile,prepare,run') ("ordered steps: " + ($f.calls -join ','))
+    Assert ($f.cloneFiles.Count -eq 1 -and $f.cloneFiles[0] -ceq 'canary.json' -and $f.cloneParent -ceq $f.head) 'the snapshot is canary.json alone on top of the reviewed commit'
+    Assert ($f.assignment.source.base -ceq $f.head -and $f.assignment.risk -ceq 'R3' -and $f.assignment.source.repository -like "$($f.scratch)*") 'the assignment names the temporary clone and reviewed base'
+    $run = $f.cconArgs[$f.cconArgs.Count - 1]
+    $expected = @('r3-run', $run[1], '--verify', $f.review, '--operation', 'synthetic-canary', '--timeout', '300', '--max-output', '65536', '--runner-profile', $f.profile, '--owner-hello-sha256', $f.hello)
+    Assert (($run -join '|') -ceq ($expected -join '|')) ("exact r3-run arguments: " + ($run -join ' '))
+    Assert ((@($f.cconArgs | ForEach-Object { $_ -join ' ' }) -join ' ') -notmatch '--yes|--approve|--approval-id|--signature') 'no approval or Hello answer is ever passed'
+    Assert ([string](& git -C $f.repo rev-parse HEAD) -ceq $f.head -and -not @(& git -C $f.repo status --porcelain).Count) "the owner's checkout gained no commit or file"
+    Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'the temporary clone and assignment were removed'
+    $record = [IO.File]::ReadAllText($result.evidencePath) | ConvertFrom-Json
+    Assert ($result.status -ceq 'completed' -and $record.label -ceq 'SYNTHETIC' -and $record.outcome.status -ceq 'completed' -and $record.reviewSha256 -ceq $f.review -and $record.sourceCommit -ceq $f.assignment.source.commit) 'evidence records the bound result'
+    Assert ($f.output.Count -eq 4 -and $f.output[0].Contains($f.profile) -and $f.output[2] -ceq "Evidence file (private): $($result.evidencePath)" -and $f.output[3].StartsWith('Result: completed')) ("printed: " + ($f.output -join ' / '))
+  }
+
+  Test-Case 'r3-run build and test use the exact committed tree, stage offline inputs, and bind the selected operation' {
+    foreach ($operation in 'build', 'test') {
+      $f = New-R3OwnerFixture
+      $result = Invoke-R3OwnerFixture $f $operation
+      Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,trust-control-plane,clone,stage,build,reviewed,qualify,profile,prepare,run') "$operation ordering: $($f.calls -join ',')"
+      Assert ($f.cloneFiles -contains 'package.json' -and $f.cloneFiles -contains 'package-lock.json' -and $f.cloneFiles.Count -eq 3) "$operation snapshot retains the committed package and lock files"
+      Assert ($f.assignment.source.commit -ceq $f.head -and $f.assignment.source.base -ceq ([string](& git -C $f.repo rev-parse "$($f.head)^"))) "$operation assignment binds the exact committed snapshot"
+      $run = $f.cconArgs[$f.cconArgs.Count - 1]
+      Assert ($run[5] -ceq $operation -and $run -contains '--toolchain' -and $run[-1] -like '*toolchain') "$operation is fixed and receives the staged toolchain"
+      $record = [IO.File]::ReadAllText($result.evidencePath) | ConvertFrom-Json
+      Assert ($result.status -ceq 'completed' -and $record.label -ceq 'R3-OFFLINE' -and $record.operation -ceq $operation -and $record.outcome.offlineToolchain.npmCacheSha256 -ceq ('d' * 64)) "$operation evidence binds its offline result"
+      Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) "$operation temporary source and toolchain were removed"
+    }
+  }
+
+  Test-Case 'r3-run owner flow refuses a dirty or stale checkout before building or prompting' {
+    $f = New-R3OwnerFixture
+    [IO.File]::WriteAllText((Join-Path $f.repo 'untracked.txt'), 'dirty')
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*clean checkout*'
+    Assert (($f.calls -join ',') -ceq 'reviewed') 'nothing ran after the refusal'
+    $f = New-R3OwnerFixture
+    [IO.File]::WriteAllText((Join-Path $f.repo 'readme.txt'), 'changed')
+    & git -C $f.repo -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --quiet -am ahead
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*must match the fetched origin/main*'
+    Assert (($f.calls -join ',') -ceq 'reviewed' -and -not $f.cconArgs.Count) 'a checkout ahead of origin/main runs nothing'
+  }
+
+  Test-Case 'r3-run owner flow refuses repository JavaScript before explicit trust of the reviewed control-plane commit' {
+    $f = New-R3OwnerFixture
+    $f.ops.ConfirmControlPlane = { param($commit) $f.calls.Add('trust-control-plane'); throw 'owner declined trust' }.GetNewClosure()
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*owner declined trust*'
+    Assert (($f.calls -join ',') -ceq 'reviewed,sandbox,hello,trust-control-plane') 'no clone, dependency bootstrap, qualification or repository CLI code runs without explicit commit trust'
+    Assert (-not $f.cconArgs.Count) 'the protected CLI is never called before explicit control-plane trust'
+  }
+
+  Test-Case 'r3-run owner flow fails closed on a bad fingerprint, an unqualified host or a different recorded profile' {
+    $f = New-R3OwnerFixture @{ hello = 'not-a-digest' }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*Hello enrollment fingerprint must be*'
+    Assert (-not $f.calls.Contains('build')) 'nothing is built for a malformed fingerprint'
+    $f = New-R3OwnerFixture @{ qualified = $false }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*not qualified*networking is not disabled*'
+    Assert (-not $f.calls.Contains('profile') -and $f.calls.Contains('clone') -and $f.calls.Contains('build')) 'an unqualified host refuses before profile or launch'
+    $f = New-R3OwnerFixture @{ typedProfile = ('d' * 64) }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*differs from the observed one*'
+    Assert ($f.calls.Contains('clone') -and $f.calls.Contains('build') -and -not $f.calls.Contains('run')) 'an unknown profile is never approved or run'
+  }
+
+  Test-Case 'r3-run owner flow records a refused or ambiguous launch as VOID and cleans up' {
+    $f = New-R3OwnerFixture @{ runStatus = 'ambiguous'; runExit = 1 }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f } "VOID: r3-run ended 'ambiguous'*"
+    $evidence = @(Get-ChildItem -LiteralPath (Join-Path $f.state 'r3-run') -Filter '*.json')
+    Assert ($evidence.Count -eq 1 -and ([IO.File]::ReadAllText($evidence[0].FullName) | ConvertFrom-Json).outcome.status -ceq 'ambiguous') 'the ambiguous outcome is preserved as evidence'
+    Assert ($f.output[$f.output.Count - 1] -ceq 'Result: ambiguous. fixture blocker') ("printed: " + ($f.output -join ' / '))
+    Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'the temporary clone was removed after a failed run'
   }
 } finally {
   foreach ($temp in $script:Temps) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }

@@ -44,6 +44,56 @@ initiated by this status check. That permission was granted for v0.2.0 (above);
 the v0.1.3 record is kept as history. Marketplace prerelease packaging remains
 separate work under #14.
 
+## R3 and R4 protected paths: owner-verified (2026-12-22)
+
+R3 and R4 are owner-verified and enabled **for their implemented scope only**,
+as of 2026-12-22 on main at `12ddc9c` (after #305). The owner ran both owner
+canaries on the owner's host from that commit. The sanitized results are below;
+private paths, account names, the Hello key fingerprint and manifest hashes stay
+in the owner's private records.
+
+- **R3** (`Start-R3Run.ps1` → `ccon r3-run`, recorded 2026-12-22 01:02 UTC):
+  status `completed`, exit 0. The operation was `synthetic-canary` and the
+  backend `windows-sandbox-dsbx`. A fresh owner Windows Hello signature
+  verified. The guest verified the archive hash, the workload exited 0, every
+  probe was blocked and the guest was disposed. The snapshot, ledger and work
+  root were removed.
+- **R4** (`Start-R4Canary.ps1` → `ccon r4-run`, recorded 2026-12-22 01:09 UTC):
+  status `completed`. The adapter was `local-marker`, and the acting identity
+  verified as the current OS account, with no credential. The plan digest was
+  bound into the one-use approval, the owner approved interactively, and a fresh
+  owner Windows Hello signature verified. Execution succeeded and verification
+  confirmed the planned content. Recovery removed the marker and confirmed it
+  was gone.
+
+Every enabled run needs its own one-use grant, approved by the owner in an
+interactive terminal, and a fresh owner Windows Hello signature over that exact
+run. Agents can verify approvals but never give them.
+
+| Scenario | Command | Approval for each run | Status and evidence |
+|---|---|---|---|
+| R3 `synthetic-canary` in Windows Sandbox | `ccon r3-run` (owner wrapper: `& .\tests\r3-harness\Start-R3Run.ps1`) | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact launch | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c`; tests use mocked host, guest and Hello key |
+| R3 offline `build` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact snapshot, operation, limits and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key; the offline runner and template have new pins |
+| R3 offline `test` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test` | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact snapshot, operation, limits and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key; the offline runner and template have new pins |
+| R4 `local-marker` action (owner-local, reversible) | `ccon r4-run` (owner wrapper: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`) | Owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the binding | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c`; tests use a mocked adapter, approver and Hello key, plus the real marker adapter |
+| R4 cloud or other external adapters | `ccon r4-run` refuses the `azure`, `aws` and `google-cloud` placeholders before any call; no other adapter exists | Before an adapter can be added: separate owner authorization of a specific target, identity, operation and recovery for each action, plus its own review. After that, every run still needs the owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, and a fresh owner Windows Hello signature over the binding | **Refused.** Not implemented or verified; no credential, network call or live cloud change is reachable |
+
+Residual limits:
+
+- Same-user tampering is out of scope. A process running as the owner's account
+  can alter local state, binaries or records.
+- Run manifests are not signed. The owner records each manifest's hash in a
+  separately controlled review record, and that record, not the manifest file,
+  is the reference.
+- Windows Sandbox is a disposable guest on the owner's workstation, not
+  dedicated-host isolation.
+- Neither canary proves production or cloud readiness. The verified scope is
+  one synthetic R3 workload and one owner-local reversible R4 action.
+
+Details: [R3 protected path](HANDOFFS.md#r3-protected-path-ccon-r3-run),
+[R4 protected path](HANDOFFS.md#r4-protected-path-ccon-r4-run) and
+[owner verification](HANDOFFS.md#owner-verification-and-scenarios-2026-12-22).
+
 ## Merged evidence recovery
 
 [PR #151](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/151) merged at `3c6b554`:
@@ -302,19 +352,44 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   change was performed during these implementation slices.
 - PR creation and merge are owner-authorized after required checks; runtime
   provider/disclosure/commit/deployment approvals remain action-specific.
-- R3 is available only as one protected route, `ccon r3-run`: a reviewed R3
-  assignment's fixed offline `synthetic-canary` operation runs on its exact
-  committed snapshot in a disposable, network-disabled Windows Sandbox guest
-  with only a per-run read-only input folder and writable output folder. It
+- R3 is available only through the protected route `ccon r3-run`: its fixed
+  `synthetic-canary`, `build`, and `test` operations run on the exact reviewed
+  snapshot in a disposable, network-disabled Windows Sandbox guest with only a
+  per-run read-only input folder and writable output folder. The `build` and
+  `test` operations stage official checksum-verified Node and MinGit archives
+  plus an npm cache produced from the committed lockfile with scripts disabled;
+  the guest verifies those bindings and runs only the fixed operation. Each run
   needs the owner's recorded runner profile and Hello key fingerprint, an
   interactive owner approval of a one-use grant bound to the full launch, and a
-  fresh owner Windows Hello signature over that exact launch; agents verify but
-  never approve. Providers, gate commands, build/test workloads, credentials,
-  networking and cloud targets are not available inside it, and `ccon run`
-  still blocks every R3 provider assignment. Tests use a mocked host, guest and
-  Hello key; no real guest has been launched through this route yet, so it is
-  unverified on a host until the owner-run canary
-  ([details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). R4 stays blocked.
+  fresh owner Windows Hello signature; agents verify but never approve.
+  Providers, gate commands, credentials, networking and cloud targets remain
+  unavailable inside the guest, and `ccon run` still blocks every R3 provider
+  assignment. Tests use a mocked host, guest and Hello key. The owner verified
+  only `synthetic-canary` on 2026-12-22 at `12ddc9c`; `build` and `test` are
+  implemented but await separate owner runs and evidence (see
+  [owner verification](#r3-and-r4-protected-paths-owner-verified-2026-12-22) and
+  [details](HANDOFFS.md#r3-protected-path-ccon-r3-run)). From a clean local main
+  equal to origin/main, the owner runs either operation in an interactive
+  Windows PowerShell 5.1 console using
+  `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` or
+  `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test`.
+- R4 is available only as one protected route, `ccon r4-run`: one pre-declared
+  action (target, acting identity, operation and parameters, blast radius,
+  recovery) is planned with no side effect, then executed only after the plan
+  matches the owner-reviewed digest, the owner approves the exact action in an
+  interactive terminal, and a fresh owner Windows Hello signature over that
+  binding verifies; drift or expiry refuses before the one-use grant is spent,
+  and recovery runs after a failure. The only adapter that can execute is the
+  owner-local `local-marker` canary (create, verify and remove one marker file
+  outside the checkout); cloud adapters are refused and no R4 path uses a
+  credential or the network. Tests use a mocked adapter, approver and Hello key
+  plus the real marker adapter in a temporary directory. The owner ran the canary
+  (`tests/r4-harness/Start-R4Canary.ps1`) on a host on 2026-12-22 at `12ddc9c`;
+  it completed, including the Windows Hello step and recovery (see
+  [owner verification](#r3-and-r4-protected-paths-owner-verified-2026-12-22) and
+  [details](HANDOFFS.md#r4-protected-path-ccon-r4-run)). Live cloud R4 work stays
+  refused until the owner separately authorizes a named target, identity,
+  operation and recovery.
 - The standalone synthetic harness permits one owner-run Windows Sandbox
   canary under the [canonical canary runbook](../tests/r3-harness/CANARY-RUNBOOK.md)
   on a host named only in an owner-local allowlist. The tracked list is
@@ -327,7 +402,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   remain unverified. The harness does not enforce Windows' no-cache behavior:
   the owner must see and complete a fresh Hello prompt for every approval or
   abort before launch. No-cache and VBS-enclave provisioning need a future native
-  helper. Same-user tampering remains out of scope. R3 and R4 execution remain disabled.
+  helper. Same-user tampering remains out of scope. The standalone harness itself enables neither R3 nor R4 execution.
 
 ## Incremental knowledge parsing follow-up
 
