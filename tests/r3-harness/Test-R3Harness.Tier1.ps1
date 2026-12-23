@@ -1587,6 +1587,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ([string](& git -C $f.repo rev-parse HEAD) -ceq $f.head -and -not @(& git -C $f.repo status --porcelain).Count) "the owner's checkout gained no commit or file"
     Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'the temporary clone and assignment were removed'
     $record = [IO.File]::ReadAllText($result.evidencePath) | ConvertFrom-Json
+    Assert ($record.limits.timeoutSeconds -eq 300) 'synthetic evidence records the fixed 300-second timeout'
     Assert ($result.status -ceq 'completed' -and $record.label -ceq 'SYNTHETIC' -and $record.outcome.status -ceq 'completed' -and $record.reviewSha256 -ceq $f.review -and $record.sourceCommit -ceq $f.assignment.source.commit) 'evidence records the bound result'
     Assert ($f.output.Count -eq 4 -and $f.output[0].Contains($f.profile) -and $f.output[2] -ceq "Evidence file (private): $($result.evidencePath)" -and $f.output[3].StartsWith('Result: completed')) ("printed: " + ($f.output -join ' / '))
   }
@@ -1600,8 +1601,10 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
       Assert ($f.cloneFiles -contains 'package.json' -and $f.cloneFiles -contains 'package-lock.json' -and $f.cloneFiles.Count -eq 3) "$operation snapshot retains the committed package and lock files"
       Assert ($f.assignment.source.commit -ceq $f.head -and $f.assignment.source.base -ceq ([string](& git -C $f.repo rev-parse "$($f.head)^"))) "$operation assignment binds the exact committed snapshot"
       $run = $f.cconArgs[$f.cconArgs.Count - 1]
-      Assert ($run[5] -ceq $operation -and $run -contains '--toolchain' -and $run[-1] -like '*toolchain') "$operation is fixed and receives the staged toolchain"
+      $expected = @('r3-run', $run[1], '--verify', $f.review, '--operation', $operation, '--timeout', '1800', '--max-output', '65536', '--runner-profile', $f.profile, '--owner-hello-sha256', $f.hello, '--toolchain', $run[-1])
+      Assert (($run -join '|') -ceq ($expected -join '|') -and $run[-1] -like '*toolchain') "$operation receives the fixed offline timeout and staged toolchain"
       $record = [IO.File]::ReadAllText($result.evidencePath) | ConvertFrom-Json
+      Assert ($record.limits.timeoutSeconds -eq 1800) "$operation evidence records the fixed 1800-second timeout"
       Assert ($result.status -ceq 'completed' -and $record.label -ceq 'R3-OFFLINE' -and $record.operation -ceq $operation -and $record.outcome.offlineToolchain.npmCacheSha256 -ceq ('d' * 64)) "$operation evidence binds its offline result"
       Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) "$operation temporary source and toolchain were removed"
     }

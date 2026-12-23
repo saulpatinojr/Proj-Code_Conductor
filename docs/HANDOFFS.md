@@ -325,8 +325,10 @@ Windows Sandbox is the only backend it can dispatch to.
   run repository build, test or defaults-generation scripts on the host. It
   then computes the review digest with
   `ccon prepare-assignment` and runs
-  `ccon r3-run --operation <selected operation> --timeout 300 --max-output
-  65536`. You answer the grant
+  `ccon r3-run --operation <selected operation> --timeout <fixed seconds>
+  --max-output 65536`: the reviewed wrapper fixes the timeout at 300 seconds
+  for `synthetic-canary` and 1800 seconds for offline `build` and `test`.
+  You answer the grant
   prompt and Windows Hello yourself; the wrapper never answers either. It
   prints only the private evidence path (under `tests/r3-harness/state/r3-run`)
   and the result. The selected offline operation executes in the

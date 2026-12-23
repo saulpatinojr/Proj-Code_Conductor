@@ -41,7 +41,7 @@ function harness(initial: Record<string, unknown>) {
 }
 
 describe('scripts/owner, statically', () => {
-  it.runIf(Boolean(process.env.CI))('has PowerShell in CI, so the PowerShell tests run there', () => {
+  it.runIf(process.env.GITHUB_ACTIONS === 'true')('has PowerShell in GitHub Actions, so the PowerShell tests run there', () => {
     expect(hasPwsh).toBe(true);
   });
 

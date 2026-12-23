@@ -3,6 +3,7 @@
 # Approval and Windows Hello are never answered here: `ccon r3-run` asks the owner in this console.
 
 $script:R3RunTimeoutSeconds = 300
+$script:R3RunOfflineTimeoutSeconds = 1800
 $script:R3RunMaxOutputBytes = 65536
 $script:R3RunCanary = '{"kind":"synthetic-canary","emitBytes":64,"sleepMilliseconds":0,"exitCode":0}'
 
@@ -55,6 +56,7 @@ function Invoke-R3OwnerRun {
     [string]$ScratchParent = [IO.Path]::GetTempPath()
   )
   $offline = $Operation -ceq 'build' -or $Operation -ceq 'test'
+  $timeoutSeconds = if ($offline) { $script:R3RunOfflineTimeoutSeconds } else { $script:R3RunTimeoutSeconds }
   $reviewedCommit = & $Ops.ReviewedCommit $RepoRoot
   if ($reviewedCommit -cnotmatch '\A[a-f0-9]{40}\z') { throw 'Cannot resolve the reviewed main commit.' }
   & $Ops.SandboxReady
@@ -169,7 +171,7 @@ function Invoke-R3OwnerRun {
 
     & $Ops.Write "Approve only if the prompt shows operation $Operation and runner profile $profilePin; Windows Hello asks next."
     $runArguments = @('r3-run', $assignment, '--verify', $reviewSha256, '--operation', $Operation,
-      '--timeout', [string]$script:R3RunTimeoutSeconds, '--max-output', [string]$script:R3RunMaxOutputBytes,
+      '--timeout', [string]$timeoutSeconds, '--max-output', [string]$script:R3RunMaxOutputBytes,
       '--runner-profile', $profilePin, '--owner-hello-sha256', $helloPin)
     if ($offline) { $runArguments += @('--toolchain', $toolchain) }
     $run = & $Ops.Ccon $runArguments
@@ -184,7 +186,7 @@ function Invoke-R3OwnerRun {
       reviewedCommit = $reviewedCommit; sourceCommit = $sourceCommit; reviewSha256 = $reviewSha256
       runnerProfileSha256 = $profilePin; operation = $Operation
       offlineToolchain = $(if ($offline) { Get-R3OutcomeProperty $outcome 'offlineToolchain' } else { $null })
-      limits = @{ timeoutSeconds = $script:R3RunTimeoutSeconds; maxOutputBytes = $script:R3RunMaxOutputBytes }
+      limits = @{ timeoutSeconds = $timeoutSeconds; maxOutputBytes = $script:R3RunMaxOutputBytes }
       cconExitCode = $run.exitCode; outcome = $outcome
     } | ConvertTo-Json -Depth 20)
 
