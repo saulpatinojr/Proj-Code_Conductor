@@ -1280,6 +1280,9 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
           return @{ exitCode = 0; stdout = (@{ sha256 = $f.review; assignment = @{ source = $f.assignment.source } } | ConvertTo-Json -Depth 5) }
         }
         $f.calls.Add('run')
+        if ($f.runStatus -ceq 'refused') {
+          return @{ exitCode = $f.runExit; stdout = '{"status":"refused","blocker":"fixture blocker"}' }
+        }
         $offline = if ($f.operation -ceq 'build' -or $f.operation -ceq 'test') {
           @{ operation = $f.operation; toolchainVerified = $true; packageLockVerified = $true; steps = @(@{ name = 'install'; exitCode = 0; timedOut = $false }) }
         } else { $null }
@@ -1423,20 +1426,24 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
   }
 
   # Runs the real staging function through npm ci with archives, hashing and the npm process mocked.
-  function Invoke-NpmStaging([int]$ExitCode, [string]$StderrText) {
+  function Invoke-NpmStaging([int]$ExitCode, [string]$StderrText, [switch]$RevisedGit) {
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('r3-npm-' + [guid]::NewGuid().ToString('N'))
     $repoDir = Join-Path $scratch 'repo'
     $null = New-Item -ItemType Directory -Path $repoDir
     $script:Temps.Add($scratch)
     [IO.File]::WriteAllText((Join-Path $repoDir 'package-lock.json'), '{"lockfileVersion":3}')
-    $nodeFile = 'node-v22.0.0-win-x64.zip'
+    $nodeArch = if ($RevisedGit) { 'win-arm64' } else { 'win-x64' }
+    $nodeDirName = "node-v22.0.0-$nodeArch"
+    $nodeFile = "$nodeDirName.zip"
+    $gitTag = if ($RevisedGit) { 'v2.56.1.windows.2' } else { 'v2.56.1.windows.1' }
+    $gitFile = if ($RevisedGit) { 'MinGit-2.56.1.2-arm64.zip' } else { 'MinGit-2.56.1-64-bit.zip' }
     $seen = @{}
 
-    function git { $global:LASTEXITCODE = 0; 'git version 2.56.1.windows.1' }
-    function Get-R3NodeRelease($Path) { [pscustomobject]@{ version = '22.0.0'; archiveEntry = 'win-x64/node.exe' } }
+    function git { $global:LASTEXITCODE = 0; "git version $($gitTag.Substring(1))" }
+    function Get-R3NodeRelease($Path) { [pscustomobject]@{ version = '22.0.0'; archiveEntry = "$nodeArch/node.exe" } }
     function Invoke-R3OfflineTextRequest($Uri, $Headers) {
       if ($Uri -clike 'https://nodejs.org/*') { return [pscustomobject]@{ Content = ('a' * 64) + "  $nodeFile" } }
-      [pscustomobject]@{ Content = (@{ assets = @(@{ name = 'MinGit-2.56.1-64-bit.zip'; digest = 'sha256:' + ('b' * 64); browser_download_url = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip' }) } | ConvertTo-Json -Depth 4) }
+      [pscustomobject]@{ Content = (@{ assets = @((New-MinGitAsset $gitTag $gitFile ('sha256:' + ('b' * 64)))) } | ConvertTo-Json -Depth 4) }
     }
     function Invoke-R3OfflineDownload($Uri, $Destination) { }
     function Get-R3Sha256($Path) {
@@ -1445,7 +1452,7 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     }
     function Expand-Archive($LiteralPath, $DestinationPath) {
       if ($LiteralPath -clike "*$nodeFile") {
-        $dir = Join-Path $DestinationPath 'node-v22.0.0-win-x64'
+        $dir = Join-Path $DestinationPath $nodeDirName
         $null = New-Item -ItemType Directory -Path (Join-Path $dir 'node_modules\npm\bin') -Force
         [IO.File]::WriteAllText((Join-Path $dir 'node.exe'), ''); [IO.File]::WriteAllText((Join-Path $dir 'node_modules\npm\bin\npm-cli.js'), '')
       } else {
@@ -1501,6 +1508,13 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ($null -eq $run.seen.userconfigEnv) 'a host npm_config_userconfig value is not inherited by npm ci'
     Assert $run.restored 'the host environment is restored after staging'
     Assert (Test-Path -LiteralPath (Join-Path $run.result 'npm-cache\_cacache') -PathType Container) 'the staged content cache is copied into the toolchain'
+  } -WindowsOnly
+
+  Test-Case 'owner offline staging records the revised MinGit asset version in toolchain.json' {
+    $run = Invoke-NpmStaging 0 '' -RevisedGit
+    Assert ($run.message -ceq '') "staging completes with revised MinGit; got '$($run.message)'"
+    $manifest = [IO.File]::ReadAllText((Join-Path $run.result 'toolchain.json')) | ConvertFrom-Json
+    Assert ($manifest.git.file -ceq 'MinGit-2.56.1.2-arm64.zip' -and $manifest.git.version -ceq '2.56.1.2') 'manifest version matches the revised MinGit archive name required by sealing'
   } -WindowsOnly
 
   Test-Case 'owner offline staging reports only an allowlisted npm failure code' {
@@ -1623,6 +1637,17 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     $f = New-R3OwnerFixture @{ typedProfile = ('d' * 64) }
     Assert-ThrowsLike { Invoke-R3OwnerFixture $f } '*differs from the observed one*'
     Assert ($f.calls.Contains('clone') -and $f.calls.Contains('build') -and -not $f.calls.Contains('run')) 'an unknown profile is never approved or run'
+  }
+
+  Test-Case 'r3-run owner flow preserves a pre-launch offline refusal and cleans up' {
+    $f = New-R3OwnerFixture @{ runStatus = 'refused'; runExit = 1 }
+    Assert-ThrowsLike { Invoke-R3OwnerFixture $f 'build' } "VOID: r3-run ended 'refused'*"
+    $evidence = @(Get-ChildItem -LiteralPath (Join-Path $f.state 'r3-run') -Filter '*.json')
+    Assert ($evidence.Count -eq 1) 'the refusal creates one private evidence record'
+    $record = [IO.File]::ReadAllText($evidence[0].FullName) | ConvertFrom-Json
+    Assert ($record.outcome.status -ceq 'refused' -and $record.outcome.blocker -ceq 'fixture blocker' -and $null -eq $record.offlineToolchain) 'evidence preserves the refusal without inventing a toolchain binding'
+    Assert ($f.output[-1] -ceq 'Result: refused. fixture blocker') 'the owner sees the refusal blocker'
+    Assert (-not @(Get-ChildItem -LiteralPath $f.scratch -Force).Count) 'scratch is removed after refusal'
   }
 
   Test-Case 'r3-run owner flow records a refused or ambiguous launch as VOID and cleans up' {

@@ -25,6 +25,14 @@ function Write-R3Utf8File([string]$Path, [string]$Text) {
   [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
 }
 
+function Get-R3OutcomeProperty($Object, [string]$Name) {
+  if ($null -ne $Object) {
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -ne $property) { return ,$property.Value }
+  }
+  return ,$null
+}
+
 <#
   $Ops keys (all scriptblocks):
     ReviewedCommit {param($repo)} -> 40-hex commit; refuses a dirty checkout or one that is not origin/main
@@ -175,20 +183,30 @@ function Invoke-R3OwnerRun {
       label = $(if ($offline) { 'R3-OFFLINE' } else { 'SYNTHETIC' }); kind = 'r3-run-owner'; recordedAt = [DateTime]::UtcNow.ToString('o')
       reviewedCommit = $reviewedCommit; sourceCommit = $sourceCommit; reviewSha256 = $reviewSha256
       runnerProfileSha256 = $profilePin; operation = $Operation
-      offlineToolchain = $(if ($offline -and $outcome) { $outcome.offlineToolchain } else { $null })
+      offlineToolchain = $(if ($offline) { Get-R3OutcomeProperty $outcome 'offlineToolchain' } else { $null })
       limits = @{ timeoutSeconds = $script:R3RunTimeoutSeconds; maxOutputBytes = $script:R3RunMaxOutputBytes }
       cconExitCode = $run.exitCode; outcome = $outcome
     } | ConvertTo-Json -Depth 20)
 
     $status = if ($outcome -and $outcome.PSObject.Properties['status']) { [string]$outcome.status } else { 'no-result' }
     & $Ops.Write "Evidence file (private): $evidence"
-    $bound = $outcome -and [string]$outcome.reviewSha256 -ceq $reviewSha256 -and [string]$outcome.operation -ceq $Operation
-    if ($offline) {
-      $offlineResult = if ($outcome -and $outcome.sandbox) { $outcome.sandbox.guest.offline } else { $null }
-      $bound = $bound -and $offlineResult -and $offlineResult.operation -ceq $Operation -and $offlineResult.toolchainVerified -eq $true -and $offlineResult.packageLockVerified -eq $true
-      if ($outcome -and $outcome.launch -and $outcome.launch.audit) { $bound = $bound -and $outcome.launch.audit.exitCode -eq 0 }
+    $bound = $run.exitCode -eq 0 -and $status -ceq 'completed' -and
+      [string](Get-R3OutcomeProperty $outcome 'reviewSha256') -ceq $reviewSha256 -and
+      [string](Get-R3OutcomeProperty $outcome 'operation') -ceq $Operation
+    if ($bound -and $offline) {
+      $sandbox = Get-R3OutcomeProperty $outcome 'sandbox'
+      $guest = Get-R3OutcomeProperty $sandbox 'guest'
+      $offlineResult = Get-R3OutcomeProperty $guest 'offline'
+      $bound = (Get-R3OutcomeProperty $offlineResult 'operation') -ceq $Operation -and
+        (Get-R3OutcomeProperty $offlineResult 'toolchainVerified') -eq $true -and
+        (Get-R3OutcomeProperty $offlineResult 'packageLockVerified') -eq $true
+      $launch = Get-R3OutcomeProperty $outcome 'launch'
+      if ($null -ne $launch) {
+        $audit = Get-R3OutcomeProperty $launch 'audit'
+        $bound = $bound -and (Get-R3OutcomeProperty $audit 'exitCode') -eq 0
+      }
     }
-    if ($run.exitCode -eq 0 -and $status -ceq 'completed' -and $bound) {
+    if ($bound) {
       if ($offline) { & $Ops.Write "Result: completed ($Operation exited 0 in the offline guest; preserve the evidence for independent review)." }
       else { & $Ops.Write 'Result: completed (candidate synthetic result only; preserve the evidence for independent review).' }
       return [pscustomobject]@{ status = 'completed'; evidencePath = $evidence }

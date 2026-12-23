@@ -172,7 +172,7 @@ function New-R3OfflineToolchain {
   $manifest = [ordered]@{
     version = 1
     node = @{ version = $nodeVersion; file = $nodeFile; sha256 = $nodeSha256 }
-    git = @{ version = $gitVersion; file = $gitFile; sha256 = $gitSha256 }
+    git = @{ version = $gitAssetVersion; file = $gitFile; sha256 = $gitSha256 }
   }
   [IO.File]::WriteAllText((Join-Path $toolchainRoot 'toolchain.json'), ($manifest | ConvertTo-Json -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
   return $toolchainRoot
