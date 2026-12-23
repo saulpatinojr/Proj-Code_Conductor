@@ -306,7 +306,7 @@ $ops = @{
   StageOfflineToolchain = {
     param($root, $scratch)
     New-R3OfflineToolchain -Repository $root -ScratchRoot $scratch -NodeExecutable $node.Source
-  }.GetNewClosure()
+  }
   Ccon = {
     param([string[]]$arguments)
     # stdout carries one JSON result; the grant prompt and Windows Hello use this console's stdin and stderr.
