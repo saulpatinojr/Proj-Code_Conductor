@@ -1297,10 +1297,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const { r, connection } = scope;
     try {
       const index = indexVault(connection, knowledgeCache);
-      if (!knowledgeEnabled() || r !== root() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      if (!knowledgeEnabled() || r !== root() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) { await vscode.window.showInformationMessage('Knowledge was turned off, disconnected or the workspace changed during the review, so no report was shown. Nothing was edited.'); return; }
       const today = localToday();
-      const report = knowledgeReviewReport(reviewKnowledge(index, today), today);
-      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'markdown', content: report }), { preview: true });
+      const review = reviewKnowledge(index, today);
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'markdown', content: knowledgeReviewReport(review, today) }), { preview: true });
+      const count = (priority: string) => review.findings.filter((finding) => finding.priority === priority).length;
+      await vscode.window.showInformationMessage(`Knowledge review of ${review.noteCount} notes: ${count('high')} high, ${count('medium')} medium, ${count('low')} low. The checklist is open in an unsaved document; nothing was edited, fetched or sent.`);
     } catch { await vscode.window.showWarningMessage('Knowledge review is unavailable. Refresh knowledge and try again. No note was changed or uploaded.'); }
   }));
   /** A short receipt label for a picker: status and human-attested check date. */

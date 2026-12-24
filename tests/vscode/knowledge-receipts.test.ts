@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +35,15 @@ function fixtureVault() {
 }
 function snapshot(root: string): Record<string, string> {
   const files: Record<string, string> = {};
-  const walk = (directory: string) => { for (const entry of readdirSync(directory)) { const path = join(directory, entry); if (statSync(path).isDirectory()) walk(path); else files[relative(root, path)] = `${statSync(path).mtimeMs}:${hash(readFileSync(path, 'utf8'))}`; } };
+  const walk = (directory: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) { walk(path); continue; }
+      // One descriptor for both the metadata and the bytes, so they describe the same file.
+      const fd = openSync(path, 'r');
+      try { files[relative(root, path)] = `${fstatSync(fd).mtimeMs}:${hash(readFileSync(fd, 'utf8'))}`; } finally { closeSync(fd); }
+    }
+  };
   walk(root);
   return files;
 }
