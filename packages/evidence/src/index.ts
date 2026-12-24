@@ -252,6 +252,19 @@ export class RunStore {
     }
   }
 
+  /**
+   * Read a run's journal (`events.jsonl`) without creating directories: empty when none is
+   * stored; refused when it is not a regular file or exceeds `maxBytes` (the Runs view's bound).
+   */
+  readJournal(runId: string, maxBytes = 1024 * 1024): string {
+    const label = `Run journal for ${runId}`;
+    try { return readStoredText(join(this.root, safeRunDirectoryName(runId), 'events.jsonl'), maxBytes, label); }
+    catch (error) {
+      if (error instanceof Error && error.message === `${label} is not stored.`) return '';
+      throw error;
+    }
+  }
+
   appendEvent(event: RunEvent): string {
     const target = join(this.runDirectory(event.runId), 'events.jsonl');
     ensurePrivateDirectory(dirname(target));

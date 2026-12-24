@@ -28,6 +28,36 @@ passed, review decision `APPROVED`, no stale approval, and merge state `CLEAN` o
 neither does a draft state `gh` did not report: missing data never counts as passing.
 Even then, merging remains your decision in GitHub.
 
+## Record Gatekeeper evidence with a run
+
+```sh
+ccon github-gate --run <runId> [--repo <dir>] [--json]
+```
+
+Decision: D-086. The run must have opened its pull request with `ccon pr --create`, which
+records a `pull_request.created` event in its `events.jsonl`. `--run` reads exactly that
+pull request (by its recorded URL, so the current checkout does not matter; `--pr` is
+refused alongside it), prints the same summary, and appends one `gatekeeper.observed`
+event to the run's journal with:
+
+- the source (`gh pr view`), the time it was recorded, the pull request's repository and
+  number, and the head commit GitHub reported, so the evidence applies to one commit;
+- whether that head is the commit the run pushed (`unknown` when none was recorded);
+- the state, draft flag, review decision and merge state as GitHub enumerations
+  (anything else is stored as `UNKNOWN`), check and review counts, and the result.
+
+Nothing PR-chosen is stored: no title, body, branch, check name or reviewer login, so a
+record can carry neither instructions nor credentials. Nothing is recorded when GitHub
+answers for another pull request or reports no head commit, or when the run recorded no
+pull request. Only the local run store is written; nothing is pushed, approved, merged or
+commented. Each run of the command adds a newer observation; older ones stay as history.
+
+In VS Code, a run's **Pull request #N** row has a **Gatekeeper evidence** child: the
+newest recorded observation for that pull request, or `none recorded`. Selecting it opens
+the read-only run summary, whose **Gatekeeper evidence** section shows the recorded values
+or says why none is shown. Runs never reads GitHub; a recorded observation is history at
+its time, not current state or an approval.
+
 ## Prepare a draft pull request
 
 ```sh

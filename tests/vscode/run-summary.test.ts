@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { RunManifest } from '../../packages/schemas/src/index.js';
 import type { NextAction } from '../../packages/runtime/src/next-actions.js';
 import { runStartedAt, runSummaryMarkdown, runTitle } from '../../apps/vscode/src/run-summary.js';
+import { gatekeeperObservation, recordedPullRequest } from '../../packages/runtime/src/run-records.js';
 
 const manifest: RunManifest = {
   runId: 'CC-20261020054327-50bb27f7',
@@ -133,5 +134,24 @@ describe('run summary document', () => {
     expect(text).toContain('**Decision:** `planned` — nothing was executed');
     expect(text).toContain('| builder | builder-codex | planned |  |');
     expect(text).not.toContain('## Deterministic gates');
+  });
+  it('shows recorded Gatekeeper evidence inertly, and says when none is recorded (#283)', () => {
+    const journal = `${JSON.stringify({ at: '2026-10-20T06:00:00.000Z', runId: manifest.runId, type: 'pull_request.created', message: 'https://github.com/owner/repo/pull/7', data: { repository: 'github.com/owner/repo', head: 'c'.repeat(40) } })}\n`;
+    const pullRequest = recordedPullRequest(journal, manifest.runId)!;
+    expect(runSummaryMarkdown(manifest, [])).toContain('## Gatekeeper evidence\n\nNone recorded. This run recorded no pull request');
+    expect(runSummaryMarkdown(manifest, [], [], { journalTooLarge: true })).toContain('Not shown: the run journal is larger than');
+    const none = runSummaryMarkdown(manifest, [], [], { pullRequest });
+    expect(none).toContain('None recorded for pull request #7 in `owner/repo`');
+    expect(none).toContain('`ccon github-gate --run CC-20261020054327-50bb27f7`');
+    const observation = gatekeeperObservation(pullRequest, { number: 7, url: pullRequest.url, state: 'OPEN', draft: false, headSha: 'd'.repeat(40), reviewDecision: 'REVIEW_REQUIRED', mergeState: 'BLOCKED', checks: { passed: 1, failed: [{}], pending: [], total: 2 }, reviews: [], ready: false, blockers: [{}, {}] }).observation!;
+    const text = runSummaryMarkdown(manifest, [], [], { pullRequest, gatekeeper: { ...observation, at: '2026-10-20T06:30:00.000Z' } });
+    expect(text).toContain('- **Source:** `gh pr view`, read-only; recorded 2026-10-20T06:30:00.000Z');
+    expect(text).toContain(`- **Applies to head commit:** \`${'d'.repeat(40)}\`; **not** the commit this run pushed`);
+    expect(text).toContain('review decision REVIEW\\_REQUIRED; merge state BLOCKED');
+    expect(text).toContain('1 passed, 1 failed, 0 pending of 2');
+    expect(text).toContain('not ready (2 blocker(s))');
+    expect(text).toContain('not current state, an approval or a merge decision');
+    // The pull request URL is shown in a code span, so the preview renders no link from the record.
+    expect(text).toContain('(`https://github.com/owner/repo/pull/7`;');
   });
 });

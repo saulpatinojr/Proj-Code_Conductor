@@ -18,6 +18,7 @@ describe('historical plan-review snapshots', () => {
       const outcome = await executeTask(temp, createTask('Debug failing tests', 'R1', temp), { execute: false, store, adapters: new Map([['codex', codex], ['claude', claude]]), gateExecutor: gate });
       const stored = JSON.parse(readFileSync(outcome.manifestPath, 'utf8'));
       expect(stored.planReview).toEqual(outcome.plan.planReview);
+      expect(stored.repositoryIdentity).toEqual({ rootCommits: [] });
       expect(stored.planReview.specializations.source).toBe('objective_signals');
       expect(stored.planReview.checks).toEqual({ state: 'recorded', selection: 'detected', gates: [] });
       expect(start).not.toHaveBeenCalled(); expect(gate).not.toHaveBeenCalled();
@@ -28,6 +29,7 @@ describe('historical plan-review snapshots', () => {
       // Discovery records an empty set without changing the existing fallback routing.
       expect(unavailable.plan.assignments.length).toBeGreaterThan(0);
       delete stored.planReview;
+      delete stored.repositoryIdentity;
       expect(validateContract('RunManifest', stored).ok).toBe(true);
     } finally { rmSync(temp, { recursive: true, force: true }); }
   });

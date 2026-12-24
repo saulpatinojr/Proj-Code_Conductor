@@ -1,6 +1,34 @@
 import { formatCommand, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 import { assignmentProgress, displayedDecision, type ProgressEvent } from './run-monitor.js';
+import type { RecordedGatekeeperEvidence, RecordedPullRequest } from './pull-request-link.js';
 import type { RunManifest } from '@code-conductor/schemas';
+
+/** What the run's journal recorded about GitHub; read by the caller, never fetched here. */
+export interface RunGitHubRecords { pullRequest?: RecordedPullRequest; gatekeeper?: RecordedGatekeeperEvidence; journalTooLarge?: boolean }
+
+/** The Gatekeeper evidence section: only what the run recorded, rendered inertly, or why none is shown. */
+function gatekeeperLines(runId: string, records: RunGitHubRecords, p: (text: string, max?: number) => string, code: (text: string, max?: number) => string): string[] {
+  const { pullRequest, gatekeeper } = records;
+  const command = code(`ccon github-gate --run ${runId}`, 200);
+  if (!pullRequest) {
+    return [records.journalTooLarge
+      ? 'Not shown: the run journal is larger than the 1 MiB Code Conductor reads, so its records cannot be checked here.'
+      : `None recorded. This run recorded no pull request, and Gatekeeper evidence is recorded only for a run's own pull request (open one with \`ccon pr --create\`, then run ${command}).`];
+  }
+  if (!gatekeeper) return [`None recorded for pull request #${pullRequest.number} in ${code(pullRequest.repository, 200)}. Record what GitHub reports with ${command}; this summary never reads GitHub.`];
+  const head = gatekeeper.headMatchesRun === true ? 'the commit this run pushed' : gatekeeper.headMatchesRun === false ? `**not** the commit this run pushed (${p(gatekeeper.runHead ?? '', 40)})` : 'the run recorded no pushed commit to compare';
+  return [
+    `- **Pull request:** #${gatekeeper.number} in ${code(gatekeeper.repository, 200)} (${code(gatekeeper.url, 300)}; open it from Runs, which checks the selected repository's origin)`,
+    `- **Source:** ${code(gatekeeper.source, 40)}, read-only; recorded ${p(gatekeeper.at, 40)}`,
+    `- **Applies to head commit:** ${code(gatekeeper.head, 40)}; ${head}`,
+    `- **Signals then:** state ${p(gatekeeper.state, 40)}${gatekeeper.draft ? ' (draft)' : ''}; review decision ${p(gatekeeper.reviewDecision, 40)}; merge state ${p(gatekeeper.mergeState, 40)}`,
+    `- **Checks then:** ${gatekeeper.checks.passed} passed, ${gatekeeper.checks.failed} failed, ${gatekeeper.checks.pending} pending of ${gatekeeper.checks.total}`,
+    `- **Reviews then:** ${gatekeeper.reviews.approved} approved (${gatekeeper.reviews.staleApprovals} on an earlier commit), ${gatekeeper.reviews.changesRequested} requesting changes, ${gatekeeper.reviews.other} other`,
+    `- **Gatekeeper result then:** ${gatekeeper.ready ? 'every native signal green' : `not ready (${gatekeeper.blockers} blocker(s))`}`,
+    '',
+    'A historical observation of GitHub at the recorded time, not current state, an approval or a merge decision. Merging remains a person\'s decision in GitHub. Re-run the command above to record a newer observation.',
+  ];
+}
 
 /** A run id's timestamp (`CC-YYYYMMDDHHMMSS-…`) as `YYYY-MM-DD HH:MM` UTC, or the id itself. */
 export function runStartedAt(runId: string): string {
@@ -19,7 +47,7 @@ export function runTitle(manifest: RunManifest, max = 72): string {
  * gates, next actions, findings, risks and what was not verified. Every line of agent-chosen
  * text goes through `printable`, so run records cannot inject editor-visible control text.
  */
-export function runSummaryMarkdown(manifest: RunManifest, actions: readonly NextAction[], events: readonly ProgressEvent[] = []): string {
+export function runSummaryMarkdown(manifest: RunManifest, actions: readonly NextAction[], events: readonly ProgressEvent[] = [], records: RunGitHubRecords = {}, scopeLabel?: string): string {
   const p = (text: string, max = 600): string => printable(text, max, false).replace(/[\\`*_[\]<>|]/g, '\\$&');
   const code = (text: string, max = 600): string => {
     const value = printable(text, max, false);
@@ -36,6 +64,8 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     '',
     `- **Objective:** ${p(manifest.task.objective)}`,
     `- **Risk:** ${p(manifest.task.risk, 8)}${manifest.task.repository ? `  **Repository:** ${code(manifest.task.repository, 300)}` : ''}`,
+    ...(scopeLabel ? [`- **Repository scope:** ${p(scopeLabel)}`] : []),
+    ...(manifest.repositoryIdentity?.origin ? [`- **Recorded origin (informational):** ${code(manifest.repositoryIdentity.origin, 300)}`] : []),
     `- **Started:** ${runStartedAt(manifest.runId)}`,
     `- **Decision:** ${decision ? `\`${p(shownDecision, 40)}\` — ${p(decision.rationale)}${shownDecision !== decision.decision ? ` (Recorded decision: ${p(decision.decision, 40)}; incomplete or contradictory evidence requires review.)` : ''}` : shownDecision === 'planned' ? '`planned` — nothing was executed' : '`incomplete` — execution observed; no final decision recorded'}`,
     '',
@@ -95,6 +125,7 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     lines.push('', '## Deterministic gates', '');
     for (const gate of manifest.gates) lines.push(`- ${gate.status === 'passed' ? '✅' : gate.status === 'skipped' ? '⏭️' : '❌'} \`${p(gate.gate, 60)}\` ${p(gate.status, 20)} (${gate.blocking === true ? 'blocking' : gate.blocking === false ? 'advisory' : 'blocking policy unknown'})${gate.summary ? ` — ${p(gate.summary, 300)}` : ''}`);
   }
+  if (!scopeLabel) lines.push('', '## Gatekeeper evidence', '', ...gatekeeperLines(manifest.runId, records, p, code));
   if (actions.length) {
     lines.push('', '## Next actions', '');
     for (const action of actions) {

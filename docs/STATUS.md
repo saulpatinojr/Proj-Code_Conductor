@@ -245,8 +245,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   found no product defect and added tests: the row and Command Palette contract with
   knowledge, a pull request and packs, and activation without processes on a warm start and
   with PATH probes only on a first run. #139 is closed; its remaining scope moved to
-  follow-ups: a durable repository identity
-  ([#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260)), live Doctor
+  follow-ups. Durable repository identity is specified in
+  [ADR 0026](adr/0026-durable-repository-identity.md): new runs match Git roots,
+  while historical path matches are labeled read-only. Other follow-ups include live Doctor
   trusted and billed-key states
   ([#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261)), macOS and
   screenshots ([#262](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/262)) and
@@ -260,7 +261,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   the selected repository's worktrees, and view-level tests for refused approvals and
   action clicks. #140 was closed on 2026-12-13; its remaining scope moved to follow-ups:
   the `human_required` status, assignment and approval timestamps and head commit
-  ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251), done 2026-12-15: the runtime records them and the Runs view and summary show them), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252); Re-plan done 2026-12-15, Gatekeeper links moved to [#283](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/283)), an executed R2 tree,
+  ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251), done 2026-12-15: the runtime records them and the Runs view and summary show them), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252); Re-plan done 2026-12-15, Gatekeeper links moved to [#283](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/283), implemented 2026-12-24 under D-086: `ccon github-gate --run` records what it read with the run, and the Runs view and summary show that record or say none is recorded; no live VS Code walkthrough yet), an executed R2 tree,
   absent-provider and run-switching tests ([#253](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/253)), and activation timing with a live
   VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254); done on Linux 2026-12-15, [evidence](validation/2026-12-15-issue-254-265-runs-knowledge-sidebar.md): warm activation 73–108 ms with no child process, the four run states, Re-plan and the knowledge layer in an installed VSIX, and a keyboard pass; the screen-reader pass moved to [#285](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/285)).
   The #253 tests were added on 2026-12-13 (the three tests marked #253 in

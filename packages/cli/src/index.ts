@@ -18,6 +18,7 @@ import { CatalogError, fetchPackCatalog, fetchCatalogSelections, locallyPresentC
 import { detectRepositoryProfiles, loadMcpCatalog, selectMcpServers } from '@code-conductor/mcp';
 import { gh, githubAuthStatus, pullRequestStatus, summarizePullRequest, type PullRequestSummary } from '@code-conductor/github-gate';
 import { ContextOptimizer } from '@code-conductor/context-optimizer';
+import { recordGatekeeperEvidence } from './github-gate-record.js';
 import { TerminalApprover } from './approval-prompt.js';
 import { r3Approve } from './r3-broker-command.js';
 import { r3Run } from './r3-run-command.js';
@@ -625,9 +626,22 @@ function printPullRequestSummary(summary: PullRequestSummary): void {
 }
 
 // Read-only: summarizes native GitHub state for a pull request (the current branch's by default).
+// With --run, reads the run's own recorded pull request and records what was read in its journal (D-086).
 function githubGate(args: string[]): number {
   const root = resolve(getOption(args, '--repo') ?? '.');
   if (!hasCommand('gh')) { console.error('ERROR github.missing: gh executable is required (https://cli.github.com).'); return 1; }
+  const runId = getOption(args, '--run');
+  if (runId !== undefined) {
+    if (getOption(args, '--pr') !== undefined) { console.error('ERROR github.pr: --run reads the pull request the run recorded; do not also pass --pr.'); return 1; }
+    const outcome = recordGatekeeperEvidence(new RunStore(), runId, root, gh);
+    if (outcome.status !== 'recorded' || !outcome.summary || !outcome.observation) { console.error(`ERROR github.record: ${printable(outcome.problem ?? 'nothing was recorded', 2000)}`); return 1; }
+    if (args.includes('--json')) console.log(terminalSafeJson({ recorded: { runId, at: outcome.at, ...outcome.observation }, summary: outcome.summary }));
+    else {
+      printPullRequestSummary(outcome.summary);
+      console.log(`Recorded as Gatekeeper evidence in run ${printable(runId)} at ${printable(outcome.at ?? '')} for head ${outcome.observation.head.slice(0, 12)}${outcome.observation.headMatchesRun === false ? ' (not the commit the run pushed)' : ''}. Only the local run store was written.`);
+    }
+    return outcome.summary.ready ? 0 : 1;
+  }
   const status = pullRequestStatus(root, getOption(args, '--pr'));
   if (!status.ok) { console.error(`ERROR github.pr: ${printable(status.stderr.trim() || `gh pr view exited ${String(status.status)}`, 2000)}`); return 1; }
   let summary: PullRequestSummary;
@@ -665,7 +679,7 @@ async function pullRequestCommand(args: string[]): Promise<number> {
     }
     const outcome = await openDraftPullRequest(manifest, options, { gh, approver: new TerminalApprover(), store });
     if (args.includes('--json')) console.log(terminalSafeJson({ status: outcome.status, url: outcome.url, blocker: outcome.blocker, approvals: outcome.approvals }));
-    else if (outcome.status === 'created') console.log(`Draft pull request opened: ${printable(outcome.url ?? '(gh did not print a URL)')}\nCheck it with: ccon github-gate --pr ${printable(outcome.url ?? outcome.plan?.branch ?? '')}`);
+    else if (outcome.status === 'created') console.log(`Draft pull request opened: ${printable(outcome.url ?? '(gh did not print a URL)')}\nCheck it with: ccon github-gate --pr ${printable(outcome.url ?? outcome.plan?.branch ?? '')}\nRecord it as this run's Gatekeeper evidence with: ccon github-gate --run ${printable(manifest.runId)}`);
     else console.error(`REFUSED: ${printable(outcome.blocker ?? 'not approved', 4000)}`);
     return outcome.status === 'created' ? 0 : 1;
   } catch (error) { console.error(`ERROR pr.unavailable: ${printable(error instanceof Error ? error.message : String(error), 2000)}`); return 1; }

@@ -17,6 +17,10 @@
     "./interview": {
       "types": "./dist/interview.d.ts",
       "default": "./dist/interview.js"
+    },
+    "./run-records": {
+      "types": "./dist/run-records.d.ts",
+      "default": "./dist/run-records.js"
     }
   },
   "dependencies": {

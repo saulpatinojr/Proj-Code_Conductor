@@ -1,4 +1,4 @@
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { execFile, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash, type Hash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -810,6 +810,63 @@ export function gitTopLevel(path: string): string | undefined {
     const top = result.stdout.trim();
     return top ? resolve(top) : undefined;
   } catch { return undefined; }
+}
+
+function readIdentityField(path: string, args: readonly string[], maxBuffer: number): string | undefined {
+  try {
+    const result = runGit(path, args, { encoding: 'utf8', timeoutMs: 2000, maxBuffer });
+    return result.status === 0 && !result.error && !result.signal ? result.stdout.trim() : undefined;
+  } catch { return undefined; }
+}
+
+function readIdentityFieldAsync(path: string, args: readonly string[], maxBuffer: number): Promise<string | undefined> {
+  return new Promise((resolveField) => {
+    try {
+      const env = absolutePathEnvironment(withoutGitLocalEnv());
+      execFile(gitExecutable(env), [...SAFE_GIT, ...args], { cwd: path, env, shell: false, windowsHide: true, timeout: 2000, killSignal: 'SIGKILL', maxBuffer, encoding: 'utf8' },
+        (error, stdout) => resolveField(error ? undefined : stdout.trim()));
+    } catch { resolveField(undefined); }
+  });
+}
+
+const SHALLOW_REPOSITORY = ['rev-parse', '--is-shallow-repository'] as const;
+const ROOT_COMMITS = ['rev-list', '--max-parents=0', 'HEAD', '--'] as const;
+
+function sortedRoots(value: string | undefined): string[] {
+  const roots = value?.split(/\r?\n/);
+  return roots?.every((root) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(root)) ? [...new Set(roots)].sort() : [];
+}
+
+export function readRepositoryRoots(path: string): string[] {
+  // A shallow boundary is not an actual root commit.
+  return readIdentityField(path, SHALLOW_REPOSITORY, 32) === 'false'
+    ? sortedRoots(readIdentityField(path, ROOT_COMMITS, 8192)) : [];
+}
+
+/** Same identity check for background reads by the cockpit. */
+export async function readRepositoryRootsAsync(path: string): Promise<string[]> {
+  return await readIdentityFieldAsync(path, SHALLOW_REPOSITORY, 32) === 'false'
+    ? sortedRoots(await readIdentityFieldAsync(path, ROOT_COMMITS, 8192)) : [];
+}
+
+function normalizedIdentityOrigin(value: string | undefined): string | undefined {
+  if (!value || /[\s\\]/.test(value)) return undefined;
+  const scp = /^(?:[^@/:]+@)?([a-z0-9.-]+):([^/].*)$/i.exec(value);
+  try {
+    const url = new URL(scp ? `ssh://${scp[1]}/${scp[2]}` : value);
+    if (!['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol) || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?$/i.test(url.host)) return undefined;
+    const pathname = url.pathname.replace(/\/+$/, '').replace(/\.git$/, '');
+    if (!/^\/[a-z0-9._~/-]+$/i.test(pathname)) return undefined;
+    const origin = `${url.protocol}//${url.host.toLowerCase()}${pathname}`;
+    return origin.length <= 4096 && !redactSecrets(origin).redacted ? origin : undefined;
+  } catch { return undefined; }
+}
+
+/** Local, bounded reads only. An empty root set deliberately means unavailable, not legacy. */
+export function readRepositoryIdentity(path: string): { rootCommits: string[]; origin?: string } {
+  const rootCommits = readRepositoryRoots(path);
+  const origin = normalizedIdentityOrigin(readIdentityField(path, ['remote', 'get-url', '--', 'origin'], 4096));
+  return { rootCommits, ...(origin ? { origin } : {}) };
 }
 
 export function githubOriginRepository(path: string): string | undefined {

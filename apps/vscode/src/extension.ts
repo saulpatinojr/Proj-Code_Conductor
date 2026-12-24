@@ -6,20 +6,20 @@ import { KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, kn
 import { NOT_ESTABLISHED, citedResults, knowledgeReviewReport, reviewKnowledge } from './knowledge-review.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type VerifiedInstall } from './pack-inventory.js';
-import { sameRepository } from './run-scope.js';
+import { runScope, sameRepository, type RunScope } from './run-scope.js';
 import { stringify } from 'yaml';
 import { TaskLifecycle } from './task-lifecycle.js';
 import { discoveryInventory } from './discovery.js';
 import { loadConfiguration, type ConfigurationName } from '@code-conductor/policy';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
-import { defaultWorktreeRoot, githubOriginRepository, resolveRepositoryRoot } from '@code-conductor/git';
-import { pullRequestInOrigin, recordedPullRequest } from './pull-request-link.js';
+import { defaultWorktreeRoot, githubOriginRepository, readRepositoryRoots, readRepositoryRootsAsync, resolveRepositoryRoot } from '@code-conductor/git';
+import { pullRequestInOrigin, recordedGatekeeperEvidence, recordedPullRequest } from './pull-request-link.js';
 import { nextActions, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
 import { declaredPacks, manifestTargets, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
-import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
+import { runStartedAt, runSummaryMarkdown, runTitle, type RunGitHubRecords } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -187,6 +187,13 @@ function storedManifest(runId: string): RunManifest | undefined {
   } catch { return undefined; }
 }
 
+function currentRunScope(manifest: RunManifest | undefined, root = workspaceRoot()): RunScope {
+  return runScope(manifest, root, () => root && vscode.workspace.isTrusted ? readRepositoryRoots(root) : undefined);
+}
+
+const readOnlyRunLabel = { legacy: 'Path-matched; identity unverified (read-only)', relocated: 'Different checkout path (read-only)' };
+const isRunRow = (node: Node): boolean => node.contextValue === 'run' || node.contextValue === 'readOnlyRun';
+
 function storedJournal(runId: string): string {
   try { return readBoundedFile(join(runsDirectory(), runId, 'events.jsonl'), 1048576).toString('utf8'); }
   catch { return ''; }
@@ -197,6 +204,13 @@ function journalTooLarge(runId: string): boolean {
 }
 function storedProgress(runId: string): ProgressEvent[] {
   return progressEvents(storedJournal(runId), runId);
+}
+/** The run's recorded pull request and the newest Gatekeeper evidence for it, from its own journal only (D-086). */
+function runGitHubRecords(runId: string): RunGitHubRecords {
+  const journal = storedJournal(runId);
+  const pullRequest = recordedPullRequest(journal, runId);
+  const gatekeeper = recordedGatekeeperEvidence(journal, runId, pullRequest);
+  return { ...(pullRequest ? { pullRequest } : {}), ...(gatekeeper ? { gatekeeper } : {}), ...(journalTooLarge(runId) ? { journalTooLarge: true } : {}) };
 }
 
 function decisionLook(decision: string): { icon: string; color?: string } {
@@ -225,11 +239,11 @@ function statusLook(status: string): { icon: string; color?: string } {
 function assignmentTimes(result: { startedAt?: string; endedAt?: string }): string {
   return result.startedAt || result.endedAt ? `Started ${printable(result.startedAt ?? 'unknown', 40)}; ended ${printable(result.endedAt ?? 'unknown', 40)}.` : 'Start and end times: not recorded.';
 }
-function runNode(runId: string): Node {
-  const manifest = storedManifest(runId);
-  if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) return { label: runId, description: 'record unavailable', icon: 'warning', tooltip: 'The manifest could not be read here, or is larger than 1 MiB. Use `ccon next --run <id>` in a terminal.' };
+function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Node {
+  const { runId } = manifest;
+  const actionable = scope === 'actionable';
   let actions: NextAction[] = [];
-  try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { /* shown without next actions */ }
+  try { if (actionable) actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { /* shown without next actions */ }
   const events = storedProgress(runId);
   const decision = displayedDecision(manifest, events);
   const progress = assignmentProgress(manifest, events);
@@ -288,8 +302,8 @@ function runNode(runId: string): Node {
     });
   }
   // A draft pull request the run opened: navigation only, and the repository's origin is checked on every click.
-  const pullRequest = recordedPullRequest(storedJournal(runId), runId);
-  if (!pullRequest && journalTooLarge(runId)) {
+  const { pullRequest, gatekeeper } = actionable ? runGitHubRecords(runId) : {};
+  if (actionable && !pullRequest && journalTooLarge(runId)) {
     children.push({ label: 'Pull request: not shown', description: 'the run journal is larger than 1 MiB', icon: 'warning', tooltip: 'Code Conductor reads at most 1 MiB of a run\'s journal, so it cannot tell whether this run opened a pull request. Look for it on GitHub.' });
   }
   if (pullRequest) {
@@ -299,12 +313,23 @@ function runNode(runId: string): Node {
       label: `Pull request #${pullRequest.number}`, description: `${printable(pullRequest.repository, 80)} · opened as a draft · origin checked on open`,
       icon: 'git-pull-request', tooltip: `Opened by ccon pr --create at ${printable(pullRequest.at, 40)}${pullRequest.head ? ` for ${pullRequest.head.slice(0, 12)}` : ''}. Opens on GitHub only when this repository's origin is ${printable(pullRequest.repository, 80)}. A link never says the pull request is open, merged or passing.`,
       command: link('pull', 'Open pull request on GitHub'),
-      children: [{ label: 'Checks', description: 'CI and required checks on GitHub · origin checked on open', icon: 'checklist', tooltip: 'Opens the pull request\'s Checks tab on GitHub. Their results are read there, not here.', command: link('checks', 'Open pull request checks on GitHub') }],
+      children: [
+        { label: 'Checks', description: 'CI and required checks on GitHub · origin checked on open', icon: 'checklist', tooltip: 'Opens the pull request\'s Checks tab on GitHub. Their results are read there, not here.', command: link('checks', 'Open pull request checks on GitHub') },
+        // Recorded Gatekeeper evidence (D-086): opens the read-only run summary; GitHub is never read here.
+        gatekeeper
+          ? {
+            label: 'Gatekeeper evidence', description: `${gatekeeper.ready ? 'all signals green' : `not ready · ${gatekeeper.blockers} blocker(s)`} then · ${gatekeeper.head.slice(0, 12)}${gatekeeper.headMatchesRun === false ? ' (not the run\'s commit)' : ''} · ${printable(gatekeeper.at, 30)}`,
+            icon: 'shield', ...(gatekeeper.ready ? { color: 'charts.green' } : { color: 'charts.yellow' }),
+            tooltip: `Recorded by ccon github-gate --run from gh pr view (read-only) at ${printable(gatekeeper.at, 40)} for head ${gatekeeper.head}. Review decision ${printable(gatekeeper.reviewDecision, 40)}; merge state ${printable(gatekeeper.mergeState, 40)}; checks ${gatekeeper.checks.passed}/${gatekeeper.checks.total} passed. A historical observation, not current state or an approval.`,
+            command: open,
+          }
+          : { label: 'Gatekeeper evidence', description: 'none recorded', icon: 'circle-outline', tooltip: `No Gatekeeper evidence is recorded for this pull request. Run \`ccon github-gate --run ${runId}\` in a terminal to record what GitHub reports; Runs never reads GitHub.`, command: open },
+      ],
     });
   }
   const captures = manifest.results.flatMap((result) => result.evidence).filter((item) => isCaptureId(item.id) && ['test', 'tool'].includes(item.kind) && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256));
-  if (captures.length) children.push({ label: 'Stored gate evidence', description: `${captures.length} reference(s)${captures.length > 50 ? "; showing first 50" : ""} · verify on open`, icon: 'output', children: captures.slice(0, 50).map((item) => ({ label: printable(item.id, 90), description: printable(item.source, 100, false), icon: 'file-text', tooltip: 'Open only the captured output matching this manifest digest. Evidence URIs are not followed.', command: { command: 'codeConductor.openEvidence', title: 'Open stored gate evidence', arguments: [runId, item.id] } })), command: open });
-  if (knowledgeEnabled()) children.push({ label: 'Related knowledge', icon: 'book', tooltip: 'Find manually mapped local notes; no private run content is copied.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId] } });
+  if (actionable && captures.length) children.push({ label: 'Stored gate evidence', description: `${captures.length} reference(s)${captures.length > 50 ? "; showing first 50" : ""} · verify on open`, icon: 'output', children: captures.slice(0, 50).map((item) => ({ label: printable(item.id, 90), description: printable(item.source, 100, false), icon: 'file-text', tooltip: 'Open only the captured output matching this manifest digest. Evidence URIs are not followed.', command: { command: 'codeConductor.openEvidence', title: 'Open stored gate evidence', arguments: [runId, item.id] } })), command: open });
+  if (actionable && knowledgeEnabled()) children.push({ label: 'Related knowledge', icon: 'book', tooltip: 'Find manually mapped local notes; no private run content is copied.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId] } });
   actions.forEach((action, index) => {
     children.push({
       label: printable(action.title, 80, false),
@@ -315,29 +340,35 @@ function runNode(runId: string): Node {
       command: { command: 'codeConductor.performAction', title: 'Do this', arguments: [runId, index, actionKey(action)] },
     });
   });
-  children.push({ label: 'Re-plan from this objective', description: 'plans only · nothing is executed', icon: 'refresh', tooltip: 'Plan a new run from this run\'s recorded objective, risk and specializations, after you review them. Like Plan a Task, it only records a plan; executing it still needs a fresh approval in a terminal.', command: { command: 'codeConductor.replanRun', title: 'Re-plan from this objective', arguments: [runId] } });
+  if (actionable) children.push({ label: 'Re-plan from this objective', description: 'plans only · nothing is executed', icon: 'refresh', tooltip: 'Plan a new run from this run\'s recorded objective, risk and specializations, after you review them. Like Plan a Task, it only records a plan; executing it still needs a fresh approval in a terminal.', command: { command: 'codeConductor.replanRun', title: 'Re-plan from this objective', arguments: [runId] } });
   // The start time leads the label: runs with similar objectives stay distinct in a narrow side bar, where the description is cut first (#265).
   const startedAt = runStartedAt(runId);
   const stamp = startedAt === runId ? '' : `${startedAt.slice(5, 16)} · `;
   return {
     label: `${stamp}${runTitle(manifest, 72 - stamp.length)}`,
-    description: printable(decision, 40),
+    description: scope === 'actionable' ? printable(decision, 40) : readOnlyRunLabel[scope],
     tooltip: markdown(`${printable(runId, 80)} · risk ${printable(manifest.task.risk, 8)} · ${runStartedAt(runId)}\n\n${printable(manifest.task.objective, 600, false)}\n\n${printable(manifest.mergeDecision?.rationale ?? (decision === 'planned' ? 'Planned only; nothing was executed.' : 'Execution observed; no final decision recorded.'), 600, false)}\n\nClick for the full summary.`),
-    ...decisionLook(decision), command: open, children, contextValue: 'run', decision, title: runTitle(manifest), nextRefreshAt: nextProgressExpiry(manifest, events),
+    ...decisionLook(decision), command: open, children, contextValue: actionable ? 'run' : 'readOnlyRun', decision, title: runTitle(manifest), nextRefreshAt: nextProgressExpiry(manifest, events),
   };
 }
 
-function runNodes(): Node[] {
+async function runNodes(): Promise<Node[]> {
   const runs = runsDirectory();
+  const root = workspaceRoot();
   // With no folder open the view stays empty, so VS Code shows its welcome and Open Folder.
-  if (!workspaceRoot()) return (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? [{ label: 'Select a repository', icon: 'folder', command: { command: 'codeConductor.selectWorkspace', title: 'Select repository' } }] : [];
-  const outcome = taskOutcomes.get(workspaceRoot()!);
+  if (!root) return (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? [{ label: 'Select a repository', icon: 'folder', command: { command: 'codeConductor.selectWorkspace', title: 'Select repository' } }] : [];
+  const outcome = taskOutcomes.get(root);
   const rows: Node[] = outcome ? [{ label: `Last task: ${outcome}`, icon: outcome === 'running' ? 'sync~spin' : outcome === 'succeeded' ? 'pass' : 'warning', tooltip: 'CLI process outcome; this is not a run readiness decision.' }] : [];
   try {
     const entries = (existsSync(runs) ? readdirSync(runs, { withFileTypes: true }) : []).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort().reverse();
     const scanned = entries.slice(0, 1000).map((id) => ({ id, manifest: storedManifest(id) }));
     const unavailable = scanned.filter((item) => !item.manifest?.task.repository).length;
-    const scoped = scanned.filter((item) => sameRepository(item.manifest?.task.repository, workspaceRoot())).slice(0, 25).map((item) => runNode(item.id));
+    const roots = vscode.workspace.isTrusted && scanned.some(({ manifest }) => manifest?.repositoryIdentity?.rootCommits.length)
+      ? await readRepositoryRootsAsync(root) : undefined;
+    const scoped = scanned.flatMap(({ manifest }) => {
+      const scope = runScope(manifest, root, () => vscode.workspace.isTrusted ? roots : undefined);
+      return manifest && scope !== 'hidden' ? [{ manifest, scope }] : [];
+    }).slice(0, 25).map(({ manifest, scope }) => runNode(manifest, scope));
     return [...rows, ...scoped,
       ...(unavailable ? [{ label: 'Unassociated or unavailable records', description: String(unavailable), icon: 'info', tooltip: 'Missing repository association, malformed or unreadable local records are excluded. Inspect global records explicitly with the CLI; none are assigned by guessing task text.' }] : []),
       ...(entries.length > 1000 ? [{ label: 'Run scan limited', description: 'latest 1,000 local records', icon: 'info', tooltip: 'Only the newest 1,000 local record directories were scanned. Use CLI run retention/lookup for older records.' }] : []),
@@ -579,9 +610,9 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
   const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
   if (!root) return several ? [{ label: 'Select a repository', description: 'needed before anything else', icon: 'folder', tooltip: 'This workspace has several folders. Choose the repository Architect Code Conductor works on; every view then follows it.', command: select }] : [];
   const trusted = vscode.workspace.isTrusted;
-  const recorded = runs.filter((node) => node.contextValue === 'run');
+  const recorded = runs.filter(isRunRow);
   const latest = recorded[0];
-  const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.title ?? latest.label}`, description: printable(latest.decision ?? 'unknown', 40), icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
+  const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.title ?? latest.label}`, description: latest.description, icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
   return [
     overviewRepository(root, trusted, several ? select : undefined),
     overviewWorkstation(root, trusted, discovery),
@@ -593,7 +624,7 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
 
 function overviewRepository(root: string, trusted: boolean, select?: vscode.Command): Node {
   const name = printable(basename(root), 60);
-  if (!trusted) return { label: `Repository: ${name}`, description: 'Restricted Mode · trust it to run tasks', icon: 'lock', color: 'charts.yellow', tooltip: 'Restricted Mode: recorded runs stay readable, but Architect Code Conductor discovers no clients, reads no repository policy and starts no process. Trust the workspace to continue.', command: { command: 'workbench.trust.manage', title: 'Manage Workspace Trust' } };
+  if (!trusted) return { label: `Repository: ${name}`, description: 'Restricted Mode · trust it to run tasks', icon: 'lock', color: 'charts.yellow', tooltip: 'Restricted Mode: only unverified historical path matches are readable. Architect Code Conductor discovers no clients, reads no repository policy and starts no process. Trust the workspace to continue.', command: { command: 'workbench.trust.manage', title: 'Manage Workspace Trust' } };
   return { label: `Repository: ${name}`, description: 'trusted', icon: 'repo', tooltip: `${printable(root, 300)}\n\nTrusted workspace: clients can be discovered and tasks can run. Consequential actions still ask for approval in a terminal.`, ...(select ? { command: select } : {}) };
 }
 
@@ -682,7 +713,7 @@ function startupTooltip(mode: StartupMode, discovery?: LocalDiscovery): string {
   return `${label}\nDetected local commands: ${available.join(', ') || 'none'}\nNo AI provider, ACP session, MCP server, or APM materialization was started.`;
 }
 
-async function performNextAction(context: vscode.ExtensionContext, action: NextAction): Promise<void> {
+async function performNextAction(context: vscode.ExtensionContext, action: NextAction, runId: string): Promise<void> {
   // Source Control opens only a worktree of the selected repository; without one, the command is copied instead.
   const operation = nativeOperation(action, defaultWorktreeRoot(), join(context.extensionPath, 'dist', 'ccon.js'), workspaceRoot() ?? '');
   switch (operation.type) {
@@ -704,7 +735,10 @@ async function performNextAction(context: vscode.ExtensionContext, action: NextA
       // copied, so the person sees the exact command they will paste.
       const shell = process.platform === 'win32' ? 'PowerShell' : 'a POSIX shell';
       const choice = await vscode.window.showInformationMessage(`${printable(action.title, 200)}: copy this command for ${shell}? Run it yourself; Architect Code Conductor does not run it for you.`, { detail: operation.text.split('\n').map((line) => printable(line, 2000, false)).join('\n'), modal: true }, 'Copy');
-      if (choice === 'Copy') await vscode.env.clipboard.writeText(operation.text);
+      if (choice === 'Copy') {
+        if (currentRunScope(storedManifest(runId)) !== 'actionable') { await vscode.window.showWarningMessage('Repository identity changed. Nothing was copied.'); return; }
+        await vscode.env.clipboard.writeText(operation.text);
+      }
       return;
     }
     default:
@@ -717,7 +751,7 @@ function validRunId(runId: unknown): runId is string { return typeof runId === '
 async function showNextActions(context: vscode.ExtensionContext, runId: unknown): Promise<void> {
   if (!validRunId(runId)) return;
   const manifest = storedManifest(runId);
-  if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
+  if (!manifest || currentRunScope(manifest) !== 'actionable') { await vscode.window.showWarningMessage(`Run ${runId} has no actions for the selected repository. Refresh Runs.`); return; }
   let actions: NextAction[];
   try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); }
   catch { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
@@ -727,11 +761,11 @@ async function showNextActions(context: vscode.ExtensionContext, runId: unknown)
   // The run may have changed while the picker was open: act only if it still offers this action.
   const current = storedManifest(runId);
   let still: NextAction[] = [];
-  try { still = current && sameRepository(current.task.repository, workspaceRoot()) ? nextActions(current, { worktreeRoot: defaultWorktreeRoot() }) : []; } catch { still = []; }
+  try { still = current && currentRunScope(current) === 'actionable' ? nextActions(current, { worktreeRoot: defaultWorktreeRoot() }) : []; } catch { still = []; }
   const key = actionKey(picked.action);
   const action = still.find((item) => actionKey(item) === key);
   if (!action) { await vscode.window.showWarningMessage(`That action is no longer offered for run ${runId}; the run changed while the list was open. Choose again.`); return; }
-  await performNextAction(context, action);
+  await performNextAction(context, action, runId);
 }
 
 /** Identifies a next action by what it does, so a click on a row shown before the run changed cannot start a different action. */
@@ -740,18 +774,18 @@ function actionKey(action: NextAction): string { return JSON.stringify([action.k
 async function performRunAction(context: vscode.ExtensionContext, runId: unknown, index: unknown, key?: unknown): Promise<void> {
   if (!validRunId(runId) || typeof index !== 'number' || !Number.isInteger(index) || index < 0) return;
   const manifest = storedManifest(runId);
-  if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) { await vscode.window.showWarningMessage(`Run ${runId} is not available for the selected repository. Refresh Runs.`); return; }
+  if (!manifest || currentRunScope(manifest) !== 'actionable') { await vscode.window.showWarningMessage(`Run ${runId} is not available for the selected repository. Refresh Runs.`); return; }
   let actions: NextAction[];
   try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); }
   catch { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
   const action = typeof key === 'string' ? (actions[index] && actionKey(actions[index]!) === key ? actions[index] : actions.find((item) => actionKey(item) === key)) : actions[index];
   if (!action) { await vscode.window.showWarningMessage(`That action is no longer offered for run ${runId}; the run changed since the list was shown. Refresh Runs and choose again.`); return; }
-  await performNextAction(context, action);
+  await performNextAction(context, action, runId);
 }
 
 async function openRunSummary(runId: unknown): Promise<void> {
   if (!validRunId(runId)) return;
-  if (!sameRepository(storedManifest(runId)?.task.repository, workspaceRoot())) return;
+  if (currentRunScope(storedManifest(runId)) === 'hidden') return;
   const uri = vscode.Uri.parse(`${RUN_SCHEME}:/${runId}.md`);
   const document = await vscode.workspace.openTextDocument(uri);
   await vscode.window.showTextDocument(document, { preview: true });
@@ -771,10 +805,13 @@ class RunSummaryProvider implements vscode.TextDocumentContentProvider {
     const runId = uri.path.replace(/^\//, '').replace(/\.md$/, '');
     if (!validRunId(runId)) return 'Not a run.';
     const manifest = storedManifest(runId);
-    if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) return `Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`;
+    const scope = currentRunScope(manifest);
+    if (!manifest || scope === 'hidden') return `Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`;
     let actions: NextAction[] = [];
-    try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { /* summary without next actions */ }
-    return runSummaryMarkdown(manifest, actions, storedProgress(runId));
+    try { if (scope === 'actionable') actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { /* summary without next actions */ }
+    return scope === 'actionable'
+      ? runSummaryMarkdown(manifest, actions, storedProgress(runId), runGitHubRecords(runId))
+      : runSummaryMarkdown(manifest, actions, storedProgress(runId), undefined, readOnlyRunLabel[scope]);
   }
 }
 
@@ -966,7 +1003,7 @@ class EvidenceProvider implements vscode.TextDocumentContentProvider {
     const runId = parts[1]; const evidenceId = parts[2]?.replace(/\.txt$/, '');
     if (parts.length !== 3 || !validRunId(runId) || !isCaptureId(evidenceId)) return 'Invalid evidence reference.';
     const manifest = storedManifest(runId);
-    return manifest ? evidenceText(r, runsDirectory(), manifest, evidenceId) : 'Run manifest is unavailable.';
+    return manifest && currentRunScope(manifest, r) === 'actionable' ? evidenceText(r, runsDirectory(), manifest, evidenceId) : 'Run manifest is unavailable for the selected repository.';
   }
 }
 
@@ -992,7 +1029,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const summaries = new RunSummaryProvider();
   const configurations = new ConfigurationProvider();
-  let runRows = runNodes();
+  let runRows: Node[] = [];
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const packs = new PackInventoryProvider();
   const evidence = new EvidenceProvider();
@@ -1034,8 +1071,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.registerTextDocumentContentProvider('code-conductor-config', configurations),
     vscode.workspace.registerTextDocumentContentProvider(PLAN_SCHEME, new PlanReviewProvider()),
   );
-  await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
-
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleRunRefresh = (): void => {
     if (refreshTimer) clearTimeout(refreshTimer);
@@ -1065,9 +1100,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return true;
   };
 
+  let runRefreshRevision = 0;
   const refreshViews = async (): Promise<void> => {
     armRunWatcher();
-    runRows = runNodes();
+    const revision = ++runRefreshRevision;
+    const selected = root();
+    const rows = await runNodes();
+    if (revision !== runRefreshRevision || selected !== root()) return;
+    runRows = rows;
     if (expiryTimer) clearTimeout(expiryTimer);
     const expiries = runRows.flatMap((node) => node.nextRefreshAt === undefined ? [] : [node.nextRefreshAt]);
     expiryTimer = expiries.length ? setTimeout(() => { expiryTimer = undefined; void refreshViews(); }, Math.max(1, Math.min(...expiries) - Date.now() + 1)) : undefined;
@@ -1076,15 +1116,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     packs.refresh();
     evidence.refresh();
     Object.values(providers).forEach((provider) => provider.refresh());
-    await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
+    await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some(isRunRow));
   };
-  // apm.yml, apm.lock.yaml and repository skills change outside VS Code too (a terminal, a
-  // checkout). Watch them in each open folder and refresh when the selected repository's change.
+  // Watch local Git identity and APM metadata changes outside VS Code as well.
   let apmWatchers: vscode.Disposable[] = [];
   const watchApmFiles = (): void => {
     for (const item of apmWatchers) item.dispose();
     apmWatchers = (vscode.workspace.workspaceFolders ?? []).flatMap((folder) => {
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*}'));
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*,.git,.git/HEAD,.git/config,.git/packed-refs,.git/shallow,.git/refs/heads/**}'));
       const changed = (): void => { if (sameRepository(folder.uri.fsPath, root())) scheduleRunRefresh(); };
       return [watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed)];
     });
@@ -1204,9 +1243,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openPullRequest', async (runId: unknown, target: unknown, shown: unknown) => {
     const r = root();
-    if (!r || !validRunId(runId) || (target !== 'pull' && target !== 'checks') || typeof shown !== 'string' || !sameRepository(storedManifest(runId)?.task.repository, r)) { await vscode.window.showWarningMessage('That run is not available for the selected repository. Refresh Runs.'); return; }
+    if (!r || !validRunId(runId) || (target !== 'pull' && target !== 'checks') || typeof shown !== 'string') { await vscode.window.showWarningMessage('That run is not available for the selected repository. Refresh Runs.'); return; }
     // Reading the origin runs Git in the repository, so only in a trusted workspace.
     if (!vscode.workspace.isTrusted) { await vscode.window.showWarningMessage('Trust this workspace to open its pull request links; nothing was opened.'); return; }
+    if (currentRunScope(storedManifest(runId), r) !== 'actionable') { await vscode.window.showWarningMessage('That run is not available for the selected repository. Refresh Runs.'); return; }
     const pullRequest = recordedPullRequest(storedJournal(runId), runId);
     if (!pullRequest || pullRequest.url !== shown) { await vscode.window.showWarningMessage('The run\'s pull request record changed since Runs was drawn. Refresh Runs; nothing was opened.'); return; }
     // The origin must be the selected folder's own: Git would otherwise answer for an enclosing checkout.
@@ -1343,7 +1383,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await showVerified(target.path, target.sha256, unchanged);
     } else if (target.type === 'github') {
       await vscode.env.openExternal(vscode.Uri.parse(target.url));
-    } else if (validRunId(target.id) && sameRepository(storedManifest(target.id)?.task.repository, r)) {
+    } else if (validRunId(target.id) && currentRunScope(storedManifest(target.id), r) !== 'hidden') {
       await openRunSummary(target.id);
     } else {
       await vscode.window.showInformationMessage('No run with that identifier is recorded for this repository. The note\'s reference is unverified.');
@@ -1358,7 +1398,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
     if (!sameRepository(connection.repository, r)) return;
-    if (runId !== undefined && (!validRunId(runId) || !sameRepository(storedManifest(runId)?.task.repository, r))) return;
+    if (runId !== undefined && (!validRunId(runId) || currentRunScope(storedManifest(runId), r) !== 'actionable')) return;
     if (sourceKey !== undefined && (typeof sourceKey !== 'string' || sourceKey.length > 600 || /[\u0000-\u001f\u007f]/.test(sourceKey))) return;
     try {
       const index = indexVault(connection, knowledgeCache);
@@ -1602,8 +1642,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Re-plan (#252): a dry `ccon run` from a run's recorded objective, reviewed first. It plans only, like Plan a Task.
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.replanRun', async (runId: unknown) => {
     const r = await requireRoot(); if (!r) return;
-    const manifest = typeof runId === 'string' ? storedManifest(runId) : undefined;
-    if (!manifest || !sameRepository(manifest.task.repository, r)) { await vscode.window.showWarningMessage('This run is not recorded for the selected repository, so it cannot be planned again here. Nothing was planned.'); return; }
+    const manifest = validRunId(runId) ? storedManifest(runId) : undefined;
+    if (!manifest || currentRunScope(manifest, r) !== 'actionable') { await vscode.window.showWarningMessage('This run is not recorded for the selected repository, so it cannot be planned again here. Nothing was planned.'); return; }
     const specializations = manifest.task.specializations ?? [];
     if (specializations.some((value) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value))) { await vscode.window.showWarningMessage('This run records a specialization that is not a plain name, so it cannot be passed on. Use Plan a Task instead. Nothing was planned.'); return; }
     // The recorded objective is shown for review and can be edited; an imported run's text is someone else's words.
@@ -1611,6 +1651,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const recordedRisk = ['R0', 'R1', 'R2', 'R3', 'R4'].includes(manifest.task.risk) ? manifest.task.risk : undefined;
     const risk = await vscode.window.showQuickPick(['R0', 'R1', 'R2', 'R3', 'R4'].map((label) => ({ label, description: label === recordedRisk ? 'recorded for this run' : '' })).sort((a, b) => Number(b.label === recordedRisk) - Number(a.label === recordedRisk)), { placeHolder: `Risk class${specializations.length ? ` · specializations kept: ${specializations.join(', ')}` : ''}`, ignoreFocusOut: true }); if (!risk) return;
     if (r !== root()) { await vscode.window.showWarningMessage('Repository selection changed. Start planning again for the selected repository.'); return; }
+    if (currentRunScope(manifest, r) !== 'actionable') { await vscode.window.showWarningMessage('Repository identity changed. Nothing was planned.'); return; }
     await runCli(context, r, ['run', '--repo', '.', '--risk', risk.label, '--objective', objective, ...(specializations.length ? ['--specializations', specializations.join(',')] : [])], 'Architect Code Conductor Re-plan');
     await refreshViews();
   }));
@@ -1618,11 +1659,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.performAction', async (runId: unknown, index: unknown, key: unknown) => performRunAction(context, runId, index, key)));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openEvidence', async (runId: unknown, evidenceId: unknown) => {
     const r = root();
-    if (!r || !vscode.workspace.isTrusted || !validRunId(runId) || !isCaptureId(evidenceId) || !sameRepository(storedManifest(runId)?.task.repository, r)) { await vscode.window.showWarningMessage('Evidence is unavailable for the selected trusted repository.'); return; }
+    if (!r || !vscode.workspace.isTrusted || !validRunId(runId) || !isCaptureId(evidenceId) || currentRunScope(storedManifest(runId), r) !== 'actionable') { await vscode.window.showWarningMessage('Evidence is unavailable for the selected trusted repository.'); return; }
     const uri = vscode.Uri.from({ scheme: 'code-conductor-evidence', path: `/${runId}/${evidenceId}.txt`, query: r });
     const document = await vscode.workspace.openTextDocument(uri);
     evidence.refresh(); // Reverify already-open virtual documents; VS Code may cache openTextDocument.
-    if (!vscode.workspace.isTrusted || !sameRepository(root(), r)) return;
+    if (!sameRepository(root(), r) || currentRunScope(storedManifest(runId), r) !== 'actionable') return;
     await vscode.window.showTextDocument(document, { preview: true });
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openRun', async (runId: unknown) => openRunSummary(runId)));
