@@ -123,6 +123,10 @@
         "title": "Architect Code Conductor: Search Knowledge Note Text"
       },
       {
+        "command": "codeConductor.reviewKnowledge",
+        "title": "Architect Code Conductor: Review Knowledge"
+      },
+      {
         "command": "codeConductor.knowledgeBySource",
         "title": "Architect Code Conductor: Find Knowledge by Source"
       },
@@ -317,6 +321,10 @@
         },
         {
           "command": "codeConductor.searchKnowledge",
+          "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.reviewKnowledge",
           "when": "config.codeConductor.knowledge.enabled"
         },
         {

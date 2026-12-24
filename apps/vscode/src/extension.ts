@@ -3,6 +3,7 @@ import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
 import { KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeNote, type KnowledgeRelation, type KnowledgeSource, type VaultConnection } from './knowledge.js';
+import { NOT_ESTABLISHED, citedResults, knowledgeReviewReport, reviewKnowledge } from './knowledge-review.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type VerifiedInstall } from './pack-inventory.js';
 import { sameRepository } from './run-scope.js';
@@ -1014,6 +1015,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             ...(connection ? [] : [{ label: 'Set up an empty vault', description: 'preview, then create notes through the Obsidian CLI', icon: 'new-folder', tooltip: 'Choose an empty folder you have opened as a vault in Obsidian. Code Conductor shows the exact notes first; nothing is written until you approve, and nothing is overwritten.', command: { command: 'codeConductor.setupKnowledgeVault', title: 'Set Up Knowledge Vault' } }]),
             ...(connection ? [{ label: 'Find knowledge by source', description: 'ADR, file, issue, pull request or run', icon: 'references', tooltip: 'List the sources the indexed notes declare, then the notes that declare the one you choose. Nothing is written or uploaded.', command: { command: 'codeConductor.knowledgeBySource', title: 'Find Knowledge by Source' } }] : []),
             ...(connection ? [{ label: 'Search note text', description: 'on demand · read-only · not retained', icon: 'search', tooltip: 'Search the text of the notes indexed for this repository. Notes are re-read and must be unchanged since indexing; nothing is written, uploaded or kept.', command: { command: 'codeConductor.searchKnowledge', title: 'Search Knowledge Note Text' } }] : []),
+            ...(connection ? [{ label: 'Review knowledge', description: 'on demand · read-only checklist', icon: 'checklist', tooltip: 'List notes with no source, missing or old check dates, files changed since their check, competing active notes, broken supersession and unfinished next actions, by exact path. Nothing is edited, fetched or uploaded.', command: { command: 'codeConductor.reviewKnowledge', title: 'Review Knowledge' } }] : []),
             ...(connection ? [{ label: 'Disconnect knowledge vault', description: 'forget connection only · keep notes', icon: 'debug-disconnect', command: { command: 'codeConductor.disconnectKnowledge', title: 'Disconnect Knowledge Vault' } }] : []),
           ],
         }] : []),
@@ -1158,6 +1160,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!event.affectsConfiguration(`${KNOWLEDGE_SETTING_SECTION}.${KNOWLEDGE_SETTING_KEY}`)) return;
     knowledgeCache.clear(); void refreshViews();
   }));
+  /** Today's local calendar date, `YYYY-MM-DD`, for comparing human-attested check dates. */
+  const localToday = (): string => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; };
   /** True, after saying how to turn it on, when the optional knowledge layer is off. */
   const knowledgeOff = async (): Promise<boolean> => {
     if (knowledgeEnabled()) return false;
@@ -1268,19 +1272,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const unchanged = (): boolean => knowledgeEnabled() && r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
     if (query === undefined || !unchanged()) return;
     try {
-      const result = searchKnowledgeText(connection, indexVault(connection, knowledgeCache), query);
+      const index = indexVault(connection, knowledgeCache);
+      const result = searchKnowledgeText(connection, index, query);
       const skipped = result.skipped ? ` ${result.skipped} changed or unreadable notes were skipped.` : '';
-      if (!result.matches.length) { await vscode.window.showInformationMessage(`No indexed note contains that text.${skipped}`); return; }
-      const picked = await vscode.window.showQuickPick(result.matches.map((match) => ({
+      if (!result.matches.length) { await vscode.window.showInformationMessage(`${NOT_ESTABLISHED} No indexed note contains that text.${skipped}`); return; }
+      const cited = { label: 'Show cited results', description: 'every match with its sources, receipt and same-topic notes', detail: 'Opens an unsaved document; nothing is fetched, written or uploaded.', cited: true as const };
+      const picked = await vscode.window.showQuickPick([...result.matches.map((match) => ({
         label: printable(match.note.title, 100, false),
-        description: `${match.note.kind} · ${match.note.sources.map((source) => source.state).join(', ') || 'no verified source'}`,
+        description: `${match.note.kind} · ${match.note.sources.map((source) => source.state).join(', ') || 'no verified source'}${receiptSummary(match.note)}`,
         detail: printable(match.excerpt, 200, false) || 'Title match',
         match,
-      })), { placeHolder: `${result.matches.length} notes${result.limited ? ' (limited)' : ''}.${skipped} Search is navigation; it grants no execution authority.`, matchOnDetail: true });
+      })), cited], { placeHolder: `${result.matches.length} notes${result.limited ? ' (limited)' : ''}.${skipped} Search is navigation; it grants no execution authority.`, matchOnDetail: true });
       if (!picked || !unchanged()) return;
+      if ('cited' in picked) {
+        const report = citedResults(index, result.matches.map((match) => match.note), query, localToday(), result.limited || result.skipped > 0);
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'markdown', content: report.markdown }), { preview: true });
+        return;
+      }
       await showVerified(resolveKnowledgeNote(connection, picked.match.note, knowledgeCache), picked.match.note.sha256, unchanged);
     } catch { await vscode.window.showWarningMessage('Knowledge search is unavailable or a note changed. Refresh knowledge and search again. No note was changed or uploaded.'); }
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.reviewKnowledge', async () => {
+    const scope = await knowledgeScope(); if (!scope) return;
+    const { r, connection } = scope;
+    try {
+      const index = indexVault(connection, knowledgeCache);
+      if (!knowledgeEnabled() || r !== root() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      const today = localToday();
+      const report = knowledgeReviewReport(reviewKnowledge(index, today), today);
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'markdown', content: report }), { preview: true });
+    } catch { await vscode.window.showWarningMessage('Knowledge review is unavailable. Refresh knowledge and try again. No note was changed or uploaded.'); }
+  }));
+  /** A short receipt label for a picker: status and human-attested check date. */
+  const receiptSummary = (note: KnowledgeNote): string => note.receipt ? ` · ${note.receipt.status}${note.receipt.checked ? ` ${note.receipt.checked} (attested)` : ''}` : '';
   /** What a source's state means, in plain words; a state is never semantic verification. */
   const sourceStateText = (source: Pick<KnowledgeSource, 'kind' | 'state'>): string => source.state === 'locally_matched' ? 'the local file matches the SHA-256 the note recorded'
     : source.state === 'stale' ? 'the file changed since the note recorded it'
@@ -1341,7 +1365,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       // Name up to two distinct reasons, so a note excluded by its format says which rule it breaks.
       const reasons = [...new Set(index.diagnostics)].slice(0, 2).map((reason) => printable(reason, 300, false)).join(' ');
       if (!notes.length) { await vscode.window.showInformationMessage(`No matching knowledge notes. ${index.limited ? 'Scan limit reached; narrow the folder.' : 'Only valid metadata for the selected repository is indexed.'} ${index.diagnostics.length} excluded/unavailable items${reasons ? `: ${reasons}` : '.'}`); return; }
-      const selected = await vscode.window.showQuickPick(notes.map((note) => ({ label: printable(note.title, 100, false), description: `${note.kind} · ${note.sources.map((source) => source.state).join(', ') || 'no verified source'}`, detail: `${note.id}: ${note.edges.map((edge) => `${edge.kind} ${edge.target} (source ${edge.state})`).join('; ') || 'No declared edges'}`, note })), { placeHolder: `Local knowledge: ${notes.length} notes; ${index.diagnostics.length} excluded/unavailable items${index.limited ? ' · scan limited' : ''}`, matchOnDetail: true });
+      const selected = await vscode.window.showQuickPick(notes.map((note) => ({ label: printable(note.title, 100, false), description: `${note.kind} · ${note.sources.map((source) => source.state).join(', ') || 'no verified source'}${receiptSummary(note)}`, detail: `${note.id}: ${note.edges.map((edge) => `${edge.kind} ${edge.target} (source ${edge.state})`).join('; ') || 'No declared edges'}`, note })), { placeHolder: `Local knowledge: ${notes.length} notes; ${index.diagnostics.length} excluded/unavailable items${index.limited ? ' · scan limited' : ''}`, matchOnDetail: true });
       if (!selected || !knowledgeEnabled()) return;
       const relations = relatedKnowledgeNotes(index, selected.note);
       const action = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian', ...(relations.length ? ['Browse related notes'] : []), ...(selected.note.sources.length ? ['Open a source'] : [])], { placeHolder: 'Knowledge is navigation; it grants no execution authority.' });

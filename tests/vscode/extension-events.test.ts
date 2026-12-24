@@ -495,9 +495,10 @@ describe('extension task, evidence and knowledge events', () => {
     expect(scan).not.toHaveBeenCalled();
     expect([...state.keys()].some((key) => key.startsWith('codeConductor.knowledge.'))).toBe(true);
     const knowledgeNode = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge');
-    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Find knowledge by source', 'Search note text', 'Disconnect knowledge vault']);
+    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Find knowledge by source', 'Search note text', 'Review knowledge', 'Disconnect knowledge vault']);
     expect(knowledgeNode.children[1].command.command).toBe('codeConductor.knowledgeBySource');
-    expect(knowledgeNode.children[3].command.command).toBe('codeConductor.disconnectKnowledge');
+    expect(knowledgeNode.children[3].command.command).toBe('codeConductor.reviewKnowledge');
+    expect(knowledgeNode.children[4].command.command).toBe('codeConductor.disconnectKnowledge');
     host.picks = ['first', 'Open in Obsidian'];
     await host.commands.get('codeConductor.knowledge')!();
     expect(host.opened[0].fsPath).toBe(notePath);
@@ -722,7 +723,7 @@ describe('extension task, evidence and knowledge events', () => {
     const saved = { vault: temp, folder: 'notes', repository: host.folders[0].uri.fsPath };
     setupState.state.set(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`, saved);
     const info = vi.mocked(vscode.window.showInformationMessage);
-    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.knowledgeBySource', 'codeConductor.knowledgeForActiveFile', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
+    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.reviewKnowledge', 'codeConductor.knowledgeBySource', 'codeConductor.knowledgeForActiveFile', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
       const before = info.mock.calls.length;
       await host.commands.get(command)!();
       // Each command says the layer is off, by itself, and does nothing else.
@@ -1389,9 +1390,24 @@ process.exit(2);
     expect(knowledgeRows.find((node: any) => node.label === 'Search note text').command.command).toBe('codeConductor.searchKnowledge');
     const vscode = await import('vscode');
     const input = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue('private endpoint');
-    host.picks = [(items: any[]) => { expect(items.map((item) => item.label)).toEqual(['storage']); expect(items[0].detail).toContain('Private endpoints'); return items[0]; }];
+    host.picks = [(items: any[]) => { expect(items.map((item) => item.label)).toEqual(['storage', 'Show cited results']); expect(items[0].detail).toContain('Private endpoints'); return items[0]; }];
     await host.commands.get('codeConductor.searchKnowledge')!();
     expect(host.opened.at(-1)?.fsPath).toBe(join(vault, 'project', 'storage.md'));
+    // Cited results open as an unsaved document naming the note; nothing is written.
+    host.picks = [(items: any[]) => items[1]];
+    await host.commands.get('codeConductor.searchKnowledge')!();
+    expect(host.previews.at(-1)).toContain('# Cited search results');
+    expect(host.previews.at(-1)).toContain('`project/storage.md`');
+    // A search that matches nothing says the knowledge does not establish it.
+    input.mockResolvedValueOnce('quantum');
+    await host.commands.get('codeConductor.searchKnowledge')!();
+    expect(vscode.window.showInformationMessage).toHaveBeenLastCalledWith(expect.stringContaining('Not established by the available knowledge.'));
+    // The review opens an unsaved checklist naming exact paths and changes no note.
+    const before = readFileSync(join(vault, 'project', 'storage.md'), 'utf8');
+    await host.commands.get('codeConductor.reviewKnowledge')!();
+    expect(host.previews.at(-1)).toContain('# Knowledge review');
+    expect(host.previews.at(-1)).toContain('(no-source) `project/storage.md`');
+    expect(readFileSync(join(vault, 'project', 'storage.md'), 'utf8')).toBe(before);
     host.trusted = false; input.mockClear();
     await host.commands.get('codeConductor.searchKnowledge')!();
     expect(input).not.toHaveBeenCalled();

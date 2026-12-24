@@ -5,12 +5,23 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { isSensitiveRepositoryPath, redactSecrets, githubOriginRepository, gitTopLevel } from '@code-conductor/git';
 import { readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
+import { knowledgeDate, openTaskLines } from './knowledge-review.js';
 
 const KINDS = ['project', 'repository', 'decision', 'issue', 'pr', 'agent', 'skill', 'pack', 'task', 'run', 'evidence', 'lesson'];
 const EDGES = ['depends_on', 'uses', 'implements', 'decided_by', 'validated_by', 'related_to'];
 export interface VaultConnection { vault: string; folder: string; repository: string }
 export interface KnowledgeSource { kind: 'file' | 'issue' | 'pr' | 'run'; path?: string; sha256?: string; id?: string; state: 'locally_matched' | 'stale' | 'broken' | 'unverified' }
-export interface KnowledgeNote { id: string; kind: string; title: string; path: string; sha256: string; observedAt: string; sources: KnowledgeSource[]; edges: { kind: string; target: string; source: number; state: KnowledgeSource['state'] }[] }
+/** A note's own receipt (ADR 0025). Every field is the note's claim; `checked` is human-attested, never a check Code Conductor made. */
+export interface KnowledgeReceipt { status: 'active' | 'superseded' | 'unchecked'; checked?: string; url?: string; recheck?: string; topic?: string; supersedes?: string; superseded_by?: string }
+/** A human-recorded decision (ADR 0025): when it was made, why, and when to revisit it. */
+export interface KnowledgeDecisionRecord { date: string; reason: string; revisit: string }
+export interface KnowledgeNote {
+  id: string; kind: string; title: string; path: string; sha256: string; observedAt: string; sources: KnowledgeSource[];
+  edges: { kind: string; target: string; source: number; state: KnowledgeSource['state'] }[];
+  receipt?: KnowledgeReceipt; decision?: KnowledgeDecisionRecord;
+  /** One-based line numbers of unchecked Markdown tasks outside frontmatter and fenced code, at most 32. */
+  openActions?: number[];
+}
 export interface KnowledgeIndex { notes: KnowledgeNote[]; diagnostics: string[]; limited: boolean }
 export interface KnowledgeRelation {
   anchor: KnowledgeNote;
@@ -24,7 +35,7 @@ export interface KnowledgeRelation {
 
 type KnowledgeSourceReference = Omit<KnowledgeSource, 'state'>;
 type KnowledgeEdgeReference = Omit<KnowledgeNote['edges'][number], 'state'>;
-interface ParsedKnowledgeMetadata { id: string; kind: string; repository: string; sources: KnowledgeSourceReference[]; edges: KnowledgeEdgeReference[] }
+interface ParsedKnowledgeMetadata { id: string; kind: string; repository: string; sources: KnowledgeSourceReference[]; edges: KnowledgeEdgeReference[]; receipt?: KnowledgeReceipt; decision?: KnowledgeDecisionRecord }
 interface MetadataCacheState {
   maximumEntries: number; maximumBytes: number; scope?: string;
   entries: Map<string, { metadata: ParsedKnowledgeMetadata | undefined; bytes: number }>;
@@ -165,6 +176,34 @@ function sourceReference(value: unknown): KnowledgeSourceReference {
 }
 /** A note's metadata breaks a documented format rule. The message names the rule and holds no note content, so it is shown with the note's path. */
 class KnowledgeFormatError extends Error {}
+const NOTE_ID = /^[A-Za-z0-9_-]+$/;
+const RECEIPT_RULE = 'code_conductor.receipt needs a status (active, superseded or unchecked) and may have checked (YYYY-MM-DD), url (https, at most 500 characters), recheck (at most 500 characters), topic, supersedes and superseded_by (note ids); superseded_by is required when, and only when, the status is superseded, and no other keys.';
+function receiptMetadata(value: unknown, id: string): KnowledgeReceipt {
+  if (!record(value) || Object.keys(value).some((key) => !['status', 'checked', 'url', 'recheck', 'topic', 'supersedes', 'superseded_by'].includes(key))) throw new KnowledgeFormatError(RECEIPT_RULE);
+  const { status, checked, url, recheck, topic, supersedes, superseded_by: supersededBy } = value;
+  const optionalId = (item: unknown) => item === undefined || (plain(item, 80) && NOTE_ID.test(item) && item !== id);
+  if (typeof status !== 'string' || !['active', 'superseded', 'unchecked'].includes(status)
+    || (checked !== undefined && !knowledgeDate(checked))
+    || (url !== undefined && !(plain(url, 500) && /^https:\/\/[^\s<>"'`]+$/.test(url)))
+    || (recheck !== undefined && !plain(recheck, 500))
+    || !optionalId(topic) || !optionalId(supersedes) || !optionalId(supersededBy)
+    || (status === 'superseded') !== (supersededBy !== undefined)) throw new KnowledgeFormatError(RECEIPT_RULE);
+  const receipt: KnowledgeReceipt = { status: status as KnowledgeReceipt['status'] };
+  if (checked !== undefined) receipt.checked = checked as string;
+  if (url !== undefined) receipt.url = url as string;
+  if (recheck !== undefined) receipt.recheck = recheck as string;
+  if (topic !== undefined) receipt.topic = topic as string;
+  if (supersedes !== undefined) receipt.supersedes = supersedes as string;
+  if (supersededBy !== undefined) receipt.superseded_by = supersededBy as string;
+  return receipt;
+}
+function decisionMetadata(value: unknown, kind: string): KnowledgeDecisionRecord {
+  if (kind !== 'decision' || !record(value) || Object.keys(value).some((key) => !['date', 'reason', 'revisit'].includes(key))
+    || !knowledgeDate(value.date) || !plain(value.reason, 500) || !plain(value.revisit, 500)) {
+    throw new KnowledgeFormatError('code_conductor.decision is only for kind decision and needs a date (YYYY-MM-DD), a reason and a revisit condition (each at most 500 characters), and no other keys.');
+  }
+  return { date: value.date, reason: value.reason, revisit: value.revisit };
+}
 function parseMetadata(text: string): ParsedKnowledgeMetadata | undefined {
   // Screening precedes retention: cache entries never contain note bodies or credentials.
   if (sensitiveText(text)) throw new Error('Sensitive note excluded.');
@@ -176,7 +215,8 @@ function parseMetadata(text: string): ParsedKnowledgeMetadata | undefined {
   const metadata: unknown = parsed.toJS({ maxAliasCount: 10 });
   if (!record(metadata) || !record(metadata.code_conductor)) return undefined;
   const data = metadata.code_conductor;
-  if (Object.keys(data).some((key) => !['version', 'id', 'kind', 'repository', 'sources', 'edges'].includes(key)) || data.version !== 1 || !plain(data.id, 80) || !/^[A-Za-z0-9_-]+$/.test(data.id) || (!plain(data.kind, 40) || !KINDS.includes(data.kind)) || !plain(data.repository, 1000) || !isAbsolute(data.repository)) throw new KnowledgeFormatError(`code_conductor needs version 1, an id of letters, digits, - or _, a kind (${KINDS.join(', ')}) and an absolute repository path, and no other keys.`);
+  const keys = ['version', 'id', 'kind', 'repository', 'sources', 'edges', ...(data.version === 2 ? ['receipt', 'decision'] : [])];
+  if (Object.keys(data).some((key) => !keys.includes(key)) || (data.version !== 1 && data.version !== 2) || !plain(data.id, 80) || !NOTE_ID.test(data.id) || (!plain(data.kind, 40) || !KINDS.includes(data.kind)) || !plain(data.repository, 1000) || !isAbsolute(data.repository)) throw new KnowledgeFormatError(`code_conductor needs version 1 (or version 2 to add a receipt or decision), an id of letters, digits, - or _, a kind (${KINDS.join(', ')}) and an absolute repository path, and no other keys.`);
   if (!Array.isArray(data.sources) || data.sources.length > 32) throw new KnowledgeFormatError('code_conductor.sources must be a list of at most 32 sources; write sources: [] when there are none.');
   if (!Array.isArray(data.edges) || data.edges.length > 32) throw new KnowledgeFormatError('code_conductor.edges must be a list of at most 32 edges; write edges: [] when there are none.');
   const sources = data.sources.map(sourceReference);
@@ -184,7 +224,10 @@ function parseMetadata(text: string): ParsedKnowledgeMetadata | undefined {
     if (!record(edge) || Object.keys(edge).some((key) => !['kind', 'target', 'source'].includes(key)) || (!plain(edge.kind, 40) || !EDGES.includes(edge.kind)) || !plain(edge.target, 80) || !/^[A-Za-z0-9_-]+$/.test(edge.target) || !Number.isSafeInteger(edge.source) || Number(edge.source) < 0 || Number(edge.source) >= sources.length) throw new KnowledgeFormatError(`Each edge needs a kind (${EDGES.join(', ')}), a target note id and the index of one of its sources, and no other keys.`);
     return { kind: edge.kind, target: edge.target, source: Number(edge.source) };
   });
-  return { id: data.id, kind: data.kind, repository: data.repository, sources, edges };
+  const result: ParsedKnowledgeMetadata = { id: data.id, kind: data.kind, repository: data.repository, sources, edges };
+  if (data.receipt !== undefined) result.receipt = receiptMetadata(data.receipt, data.id);
+  if (data.decision !== undefined) result.decision = decisionMetadata(data.decision, data.kind);
+  return result;
 }
 function note(metadata: ParsedKnowledgeMetadata | undefined, path: string, sha256: string, repository: string, readSource: (path: string, hash: string) => KnowledgeSource['state'], githubRepository: () => string | undefined): KnowledgeNote | undefined {
   if (!metadata || realpathSync(metadata.repository) !== repository) return undefined;
@@ -193,7 +236,10 @@ function note(metadata: ParsedKnowledgeMetadata | undefined, path: string, sha25
     if (source.kind !== 'run' && source.id!.split('#')[0]!.toLowerCase() !== githubRepository()) throw new Error('Unsupported source.');
     return { ...source, state: 'unverified' };
   });
-  return { id: metadata.id, kind: metadata.kind, title: basename(path, '.md'), path, sha256, observedAt: new Date().toISOString(), sources, edges: metadata.edges.map((edge) => ({ ...edge, state: sources[edge.source]!.state })) };
+  const result: KnowledgeNote = { id: metadata.id, kind: metadata.kind, title: basename(path, '.md'), path, sha256, observedAt: new Date().toISOString(), sources, edges: metadata.edges.map((edge) => ({ ...edge, state: sources[edge.source]!.state })) };
+  if (metadata.receipt) result.receipt = metadata.receipt;
+  if (metadata.decision) result.decision = metadata.decision;
+  return result;
 }
 
 /** On-demand metadata only. No writes, provider context, network or persistent index. */
@@ -266,7 +312,12 @@ export function indexVault(input: VaultConnection, cache?: KnowledgeIndexCache):
         const metadata = parsedMetadata(text, sha256, cache);
         try {
           const parsed = note(metadata, path, sha256, connection.repository, readSource, githubRepository);
-          if (parsed) result.notes.push(parsed);
+          if (parsed) {
+            // Found in the same descriptor-checked read that was hashed; the body itself is not retained.
+            const openActions = openTaskLines(text);
+            if (openActions.length) parsed.openActions = openActions;
+            result.notes.push(parsed);
+          }
           else if (metadata) discardMetadata(cache, sha256);
         } catch (error) { discardMetadata(cache, sha256); throw error; }
       } catch (error) { result.diagnostics.push(error instanceof KnowledgeFormatError ? `${path} was excluded: ${error.message}` : 'A note or directory was excluded by scope, format, sensitivity or read limits.'); }
