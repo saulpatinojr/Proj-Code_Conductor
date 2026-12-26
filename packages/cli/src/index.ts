@@ -30,7 +30,7 @@ import { terminalSafeJson, terminalText } from './terminal-text.js';
 import { resolveExecutable } from '@code-conductor/core/processes';
 import { prepareExecutionAssignment, verifyExecutionAssignment } from '@code-conductor/runtime';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 function hasCommand(command: string): boolean { const probe = process.platform === 'win32' ? 'where' : 'which'; return spawnSync(probe, [command], { stdio: 'ignore' }).status === 0; }
 function getOption(args: string[], name: string): string | undefined { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; }
 /**
