@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A pretend Perplexity CLI. It replays documented events and exit codes, and appends every
-// call to calls.jsonl beside itself. Its behaviour comes from scenario.json beside itself.
+// call to calls.jsonl beside itself. The status answers have the shape a real client gave
+// (2026.12.25, 2026-12-26), with made-up values. Its behaviour comes from scenario.json beside itself.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +18,10 @@ if (!line.startsWith('computer exec')) {
   const override = scenario.probes?.[line];
   if (override) reply(override.out ?? '', override.code ?? 0);
   else if (line === '--version') reply('perplexity 2026.12.25\n');
-  else if (line === 'account status --json') reply({ email: 'owner@example.invalid' });
-  else if (line === 'computer status --json') reply({ access: true });
+  else if (line === 'account status --json') reply({"signed_in": true, "email": "owner@example.invalid", "org_uuid": null, "environment": "prod", "capabilities": {"standing": "consumer", "unknown_reason": null, "last_known": false, "plan": {"tier": "pro", "status": "active"}, "organization": null, "computer": {"state": "allowed", "allowed": true, "denial_reason": null, "budget_type": "quota", "out_of_credits": true, "out_of_budget": false}, "features": {"always_incognito": false}}});
+  else if (line === 'computer status --json') reply({"account": "owner@example.invalid", "environment": "prod", "target": "cloud", "device_id": null, "version": "2026.12.25"});
   else if (line === 'login --status') reply({ state: 'sign_in_required', code: 'sign_in_required' }, 3);
-  else if (line === 'device list --json') reply({ devices: [] });
+  else if (line === 'device list --json') reply([]);
   else if (line.startsWith('computer session stop ')) reply('', scenario.stopCode ?? 0);
   else reply('', 2);
 } else {

@@ -11,9 +11,10 @@ import { providerEnvironment } from './index.js';
 /**
  * The Perplexity CLI research lane (#323, ADR 0027 Proposed).
  *
- * PRACTICE BUILD. Nothing here looks for a `perplexity` program: a caller must hand over
- * an executable, and only the tests do, with a pretend client. What the real client does
- * is known from its documentation only (perplexityai/perplexity at 5957a8f).
+ * Nothing here looks for a `perplexity` program: the caller hands over an executable, and
+ * `ccon research` does so only after the person has set the lane up. The status answers
+ * below were seen on a real client (2026.12.25, Windows, Pro plan, 2026-12-26). The event
+ * stream is known from the documentation only (perplexityai/perplexity at 5957a8f).
  */
 
 export const MAX_RESEARCH_MINUTES = 60;
@@ -108,7 +109,9 @@ export interface ResearchWorkspace { root: string; cwd: string; settings: string
 /** A private folder for one run: an empty working folder, and the settings file beside it. */
 export function researchWorkspace(env: NodeJS.ProcessEnv = process.env): ResearchWorkspace {
   const root = conductorTempDirectory('cc-research-', env);
-  const dispose = (): void => rmSync(root, { recursive: true, force: true });
+  // Cleanup never changes an outcome: on Windows a folder can stay locked for a moment. It
+  // holds only the fixed settings, so one left behind discloses nothing.
+  const dispose = (): void => { try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left under Code Conductor's own tmp folder */ } };
   try {
     if (repositoryAbove(root)) throw new Error('Code Conductor\'s own folder is inside a Git repository, so research has no neutral place to start.');
     const cwd = join(root, 'work');
@@ -123,7 +126,7 @@ export function researchWorkspace(env: NodeJS.ProcessEnv = process.env): Researc
 // Checks before a start. None of them sends a question.
 // ---------------------------------------------------------------------------------------
 
-/** What earlier owner steps established. Recording it belongs to a later step; here it is only judged. */
+/** What `ccon research --setup` established. It holds no email address or credential. */
 export interface ResearchReadiness {
   smoke?: { sha256: string; version: string; accountDigest: string; salt: string; at: string };
   /** The owner's statement about other devices and purchases. A statement, not proof. */
@@ -150,13 +153,19 @@ const STATUS_REASONS: Record<number, string> = {
   8: 'The Perplexity CLI is too old. Run `perplexity update`, then repeat its smoke test.',
 };
 
-/**
- * ASSUMED SHAPES. The documentation names these commands but not their JSON. Group A of the
- * owner's checks (design section 14, A4) supplies the real shapes; until then an answer
- * that does not look like this fails its check.
- */
-function identityFrom(value: unknown): string | undefined {
-  return isRecord(value) && typeof value.email === 'string' && value.email.length > 2 && value.email.length < 320 ? value.email : undefined;
+/** The signed-in account, or why it cannot be used, from `perplexity account status --json`. */
+function accountFrom(value: unknown): { email: string } | { problem: string } {
+  if (!isRecord(value)) return { problem: 'The Perplexity account status was not understood.' };
+  if (value.signed_in === false) return { problem: STATUS_REASONS[3]! };
+  const capabilities = value.capabilities;
+  if (value.signed_in !== true || typeof value.email !== 'string' || value.email.length < 3 || value.email.length > 320 || !isRecord(capabilities) || !isRecord(capabilities.computer)) return { problem: 'The Perplexity account status was not understood.' };
+  if (capabilities.last_known === true || capabilities.unknown_reason) return { problem: 'Perplexity could not confirm the account right now. Try again later.' };
+  const { computer } = capabilities;
+  if (computer.allowed !== true) return { problem: STATUS_REASONS[6]! };
+  // A Pro plan reports `out_of_credits` while its weekly allowance is still there; only an
+  // account without an allowance is stopped by it.
+  if (computer.out_of_budget === true || (computer.out_of_credits === true && computer.budget_type !== 'quota')) return { problem: 'The Perplexity account has no Computer usage left. Check usage on perplexity.ai.' };
+  return { email: value.email };
 }
 function listFrom(value: unknown, key: string): unknown[] | undefined {
   if (Array.isArray(value)) return value as unknown[];
@@ -166,15 +175,21 @@ function listFrom(value: unknown, key: string): unknown[] | undefined {
   return value[key] as unknown[];
 }
 
-export async function checkResearchReadiness(executable: string, workspace: ResearchWorkspace, readiness: ResearchReadiness, now = Date.now()): Promise<ResearchChecks> {
+export interface ResearchClient { path: string; version: string; sha256: string; email: string }
+
+/** Everything about the program, account and this computer that can be checked for free. */
+export async function inspectResearchClient(executable: string, workspace: ResearchWorkspace, expectedSha256?: string): Promise<ResearchClient> {
   const fail = (reason: string): never => { throw new ResearchNotReady(reason); };
   const profile = profileProblem(workspace.env);
   if (profile) fail(profile);
+  if (!isAbsolute(executable)) fail('The Perplexity CLI was not found.');
   let path = '';
   let bytes: Buffer = Buffer.alloc(0);
   try { path = realpathSync(executable); bytes = readFileSync(path); } catch { fail('The Perplexity CLI was not found.'); }
   if (repositoryAbove(path)) fail('The Perplexity program is inside a Git repository, so it is not used.');
   const digest = sha256(bytes);
+  // Before it is run at all, not after.
+  if (expectedSha256 !== undefined && digest !== expectedSha256) fail('The Perplexity program changed since it was set up. Run `ccon research --setup` again.');
 
   const run = async (args: string[]) => {
     const outcome = await runIsolated(path, args, { cwd: workspace.cwd, env: workspace.env, ...PROBE });
@@ -190,16 +205,13 @@ export async function checkResearchReadiness(executable: string, workspace: Rese
   const versionRun = await run(['--version']);
   const version = versionRun.stdout.trim().split(/\r?\n/)[0] ?? '';
   if (versionRun.status !== 0 || !/^[\x20-\x7e]{1,120}$/.test(version)) fail('The Perplexity CLI did not report its version.');
-  const smoke = readiness.smoke;
-  if (!smoke) return fail('The Perplexity CLI has not passed its research smoke test.');
-  if (smoke.sha256 !== digest || smoke.version !== version) fail('The Perplexity program changed after its smoke test. Repeat the test.');
-  if (!fresh(smoke.at, now)) fail('The Perplexity smoke test is older than 30 days. Repeat it.');
 
-  const identity = identityFrom(await json(['account', 'status']));
-  if (!identity) return fail('The Perplexity account status was not understood.');
+  const account = accountFrom(await json(['account', 'status']));
+  if ('problem' in account) return fail(account.problem);
   const computer = await json(['computer', 'status']);
-  if (!isRecord(computer) || 'error' in computer) fail('The Perplexity Computer status was not understood.');
-  if (accountDigest(identity, smoke.salt) !== smoke.accountDigest) fail('The Perplexity account changed after the smoke test. Repeat the test.');
+  if (!isRecord(computer) || computer.account !== account.email) fail('The Perplexity Computer status was not understood.');
+  // Read with this run's own settings: where a new session would start without `--device`.
+  if ((computer as Record<string, unknown>).target !== 'cloud') fail('The Perplexity program did not take Code Conductor\'s cloud-only settings.');
 
   // Reports the DEVICE sign-in only, and this lane wants none: exit 3 with this state is the pass.
   const device = await run(['login', '--status']);
@@ -210,11 +222,21 @@ export async function checkResearchReadiness(executable: string, workspace: Rese
   if (!devices) return fail('The list of Perplexity device connections was not understood.');
   if (devices.length) fail('This computer has a saved Perplexity device connection. Run `perplexity device forget`.');
 
-  if (!readiness.confirmation || !fresh(readiness.confirmation.at, now)) fail('The owner has not confirmed the Perplexity account\'s devices and purchases in the last 30 days.');
+  return { path, version, sha256: digest, email: account.email };
+}
 
+/** The free checks, and whether the person's earlier setup still covers this program and account. */
+export async function checkResearchReadiness(executable: string, workspace: ResearchWorkspace, readiness: ResearchReadiness, now = Date.now()): Promise<ResearchChecks> {
+  const smoke = readiness.smoke;
+  if (!smoke || !readiness.confirmation) throw new ResearchNotReady('Perplexity research is not set up on this computer. Run `ccon research --setup`.');
+  const again = (what: string): never => { throw new ResearchNotReady(`${what} Run \`ccon research --setup\` again.`); };
+  if (!fresh(smoke.at, now) || !fresh(readiness.confirmation.at, now)) again('The Perplexity setup is older than 30 days.');
+  const client = await inspectResearchClient(executable, workspace, smoke.sha256);
+  if (smoke.version !== client.version) again('The Perplexity program changed since it was set up.');
+  if (accountDigest(client.email, smoke.salt) !== smoke.accountDigest) again('A different Perplexity account is signed in than at setup.');
   return {
-    client: { path, version, sha256: digest },
-    digest: sha256(JSON.stringify([path, version, digest, smoke.accountDigest, workspace.env.PPLX_HOME ?? '', sha256(readFileSync(workspace.settings)), readiness.confirmation!.at])),
+    client: { path: client.path, version: client.version, sha256: client.sha256 },
+    digest: sha256(JSON.stringify([client.path, client.version, client.sha256, smoke.accountDigest, workspace.env.PPLX_HOME ?? '', sha256(readFileSync(workspace.settings)), readiness.confirmation.at])),
   };
 }
 
@@ -346,7 +368,7 @@ export class ResearchEvents {
     else this.#doubt('the session identity was missing');
     const target: ResearchTarget = event.target === 'cloud' || event.target === 'here' || event.target === 'machine' ? event.target : 'unknown';
     if (this.target === 'unknown' || target !== 'cloud') this.target = target;
-    if (target !== 'cloud' || event.working_directory !== undefined) this.#contain('the session did not start in Perplexity\'s cloud');
+    if (target !== 'cloud' || (event.working_directory !== undefined && event.working_directory !== null)) this.#contain('the session did not start in Perplexity\'s cloud');
     if (event.resumed === true) this.#contain('the client continued an earlier session');
   }
 

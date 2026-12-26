@@ -174,8 +174,9 @@ export class RunStore {
   /**
    * Submissions whose outcome nobody has established and no later approval named, oldest
    * first. A record that cannot be read counts as one: it may hide a running session.
+   * Being named in an approval settles nothing, so cleanup asks for those as well.
    */
-  unresolvedResearchSubmissions(): Array<Pick<ResearchSubmission, 'runId'> & Partial<ResearchSubmission>> {
+  unresolvedResearchSubmissions(includeAcknowledged = false): Array<Pick<ResearchSubmission, 'runId'> & Partial<ResearchSubmission>> {
     const found: Array<Pick<ResearchSubmission, 'runId'> & Partial<ResearchSubmission>> = [];
     const acknowledged = new Set<string>();
     let entries;
@@ -190,7 +191,7 @@ export class RunStore {
       if (Array.isArray(record.acknowledges)) for (const id of record.acknowledges) if (typeof id === 'string') acknowledged.add(id);
       if (record.state !== 'finished') found.push({ ...record, runId: entry.name });
     }
-    return found.filter((item) => !acknowledged.has(item.runId)).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+    return found.filter((item) => includeAcknowledged || !acknowledged.has(item.runId)).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   }
 
   /** Persist a handoff packet next to its run (owner-only); returns its sha256. */

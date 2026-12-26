@@ -22,7 +22,15 @@ let interrupted = false;
  * killed at once: work that continues on a server must be asked to stop first. A second
  * signal always ends everything. Returns the function that withdraws the request.
  */
-export function onFirstInterruption(handler: () => void): () => void {
+export function onFirstInterruption(handler: () => void, isolated = ISOLATE_PROCESS_GROUPS): () => void {
+  if (!isolated) {
+    // Windows has no process groups here, so no shared signal handler exists: use one of its own.
+    let seen = false;
+    const onSignal = (): void => { if (seen) process.exit(130); seen = true; handler(); };
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    for (const signal of signals) process.on(signal, onSignal);
+    return () => { for (const signal of signals) process.removeListener(signal, onSignal); };
+  }
   interruptions.add(handler);
   return () => { interruptions.delete(handler); if (!interruptions.size) interrupted = false; };
 }

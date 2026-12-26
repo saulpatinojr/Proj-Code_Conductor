@@ -12,4 +12,4 @@ export { checkSandboxConfig, enrolledHelloPublicKey, helloChallenge, invokeWindo
 export { buildHandoffPacket, DEFAULT_HANDOFF_TTL_MS, describeHandoff, handoffExpired, handoffProblem, MAX_HANDOFF_TTL_MS, readinessDisagreements, renderHandoff, validHandoffTtl } from './handoff.js';
 export { githubRepository, openDraftPullRequest, planPullRequest, pullRequestUrl, type CommitPusher, type GitHubCliRunner, type PullRequestOptions, type PullRequestOutcome, type PullRequestPlan } from './pull-request.js';
 export { gateOutputRenderer, TOOL_OUTPUT_MODES, type ToolOutputMode, type ToolOutputTelemetry } from './tool-output.js';
-export { isResearchRun, researchMayHaveStarted, RESEARCH_LANES, RESEARCH_SWITCHED_OFF, researchPrompt, ResearchRefused, researchTask, runResearch, type ResearchInput, type ResearchLane, type ResearchOptions, type ResearchOutcome } from './research.js';
+export { isResearchRun, researchMayHaveStarted, RESEARCH_LANES, RESEARCH_NOT_SET_UP, researchPrompt, ResearchRefused, researchTask, runResearch, SETUP_QUESTION, setUpResearch, type ResearchInput, type ResearchLane, type ResearchOptions, type ResearchOutcome } from './research.js';

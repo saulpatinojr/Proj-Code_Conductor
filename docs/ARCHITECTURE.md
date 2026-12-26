@@ -72,7 +72,7 @@ Initial first-class harness/provider lanes:
 - OpenAI Codex
 - Kiro
 - Google Antigravity
-- Perplexity research client/manual lane and optional official MCP/API lane; a subscription CLI lane exists as a switched-off practice build (`ccon research`, #323)
+- Perplexity research client/manual lane and optional official MCP/API lane; a subscription CLI lane that is off until a person sets it up (`ccon research`, #323)
 
 Harness adapters must be replaceable. Runtime state and policy must not depend on vendor-private internals.
 

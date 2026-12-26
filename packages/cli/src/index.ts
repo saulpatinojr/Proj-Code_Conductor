@@ -8,7 +8,7 @@ import type { AgentAssignment, RiskClass, TaskEnvelope } from '@code-conductor/s
 import { conductorTempDirectory } from '@code-conductor/core/home';
 import { approvalBlocker, validateRepositoryConfig, loadConfiguration } from '@code-conductor/policy';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
-import { assignmentPrompt, createTask, DEFAULT_SHELL, executeTask, formatCommand, handoffProblem, importRunManifest, isResearchRun, nextActions, openDraftPullRequest, planPullRequest, planTask, parseAgentResult, printable, recordedAgentWorktrees, requiredRolesForRisk, RESEARCH_SWITCHED_OFF, researchMayHaveStarted, researchPrompt, roleInstructions, smokePrompt, stoppedForGitControl, TOOL_OUTPUT_MODES, type NextAction, type PullRequestOptions, type ToolOutputMode } from '@code-conductor/runtime';
+import { assignmentPrompt, createTask, DEFAULT_SHELL, executeTask, formatCommand, handoffProblem, importRunManifest, isResearchRun, nextActions, openDraftPullRequest, planPullRequest, planTask, parseAgentResult, printable, recordedAgentWorktrees, requiredRolesForRisk, RESEARCH_NOT_SET_UP, researchMayHaveStarted, researchPrompt, roleInstructions, smokePrompt, stoppedForGitControl, TOOL_OUTPUT_MODES, type NextAction, type PullRequestOptions, type ToolOutputMode } from '@code-conductor/runtime';
 import { RunStore, readManifestToolOutput, ToolOutputIntegrityError } from '@code-conductor/evidence';
 import { agentWorktreeRemovalProblem, defaultWorktreeRoot, redactSecrets, removeCleanAgentWorktree, resolveRepositoryRoot } from '@code-conductor/git';
 import { assertContract, type HandoffPacket, type RunManifest } from '@code-conductor/schemas';
@@ -164,7 +164,11 @@ async function doctor(root: string): Promise<number> {
     const installed = adapter.available();
     const version = installed ? adapter.version() : undefined;
     console.log(`${installed ? 'OK' : 'INFO'} harness ${id}: surface=${adapter.executionSurface} command=${adapter.command ?? 'platform/manual'} version=${version ? printable(version) : 'unknown/not-applicable'}${official}`);
-    if (id === 'perplexity') console.log(`INFO research-lane perplexity: manual-pro. ${RESEARCH_SWITCHED_OFF} Use \`ccon research\`.`);
+    if (id === 'perplexity') {
+      // From the setup record only: Doctor never runs the Perplexity program.
+      const setup = workstation.researchSetup();
+      console.log(setup ? `OK research-lane perplexity: cli-subscription, set up ${printable(setup.smoke.at.slice(0, 10))} for ${printable(setup.smoke.version)}. It is checked again before every start.` : `INFO research-lane perplexity: manual-pro. ${RESEARCH_NOT_SET_UP}`);
+    }
     if (!installed) continue;
     // Four separate states: installed (above), signed in, healthy and trusted.
     if (adapter.authStatus) {
@@ -462,7 +466,7 @@ function runsCommand(args: string[]): number {
   if (days !== undefined && (!Number.isFinite(days) || days < 1)) { console.error('ERROR runs.invalid_age: --older-than takes a number of days (1 or more).'); return 2; }
   const apply = args.includes('--apply');
   let candidates = 0;
-  const openResearch = new Set(store.unresolvedResearchSubmissions().map((item) => item.runId));
+  const openResearch = new Set(store.unresolvedResearchSubmissions(true).map((item) => item.runId));
   for (const runId of store.listRunIds()) {
     const age = store.runAgeMs(runId);
     const name = printable(runId);

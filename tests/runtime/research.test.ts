@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { accountDigest, classifyResearchEnding, cleanSourceAddress, executeResearch, researchArguments, ResearchEvents, researchWorkspace, type ResearchReadiness } from '../../packages/adapters/src/index.js';
+import { onFirstInterruption } from '../../packages/core/src/processes.js';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import type { Approver } from '../../packages/policy/src/index.js';
 import { importRunManifest } from '../../packages/runtime/src/import.js';
 import { nextActions } from '../../packages/runtime/src/next-actions.js';
-import { researchMayHaveStarted, ResearchRefused, runResearch, type ResearchInput, type ResearchOptions } from '../../packages/runtime/src/research.js';
+import { researchMayHaveStarted, ResearchRefused, runResearch, setUpResearch, type ResearchInput, type ResearchOptions } from '../../packages/runtime/src/research.js';
 import { validateContract, type ApprovalRequest } from '../../packages/schemas/src/index.js';
 
 // Every run here talks to tests/fixtures/fake-perplexity.mjs. The real program is never used.
@@ -112,13 +113,20 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
   });
 
   const probe = (command: string, out: unknown, code = 0) => ({ probes: { [command]: { out, code } } });
+  const account = (computer: object = {}, capabilities: object = {}, top: object = {}) => probe('account status --json', { signed_in: true, email: 'owner@example.invalid', ...top, capabilities: { unknown_reason: null, last_known: false, computer: { allowed: true, budget_type: 'quota', out_of_credits: true, out_of_budget: false, ...computer }, ...capabilities } });
   const failing: Array<[string, Record<string, unknown>, RegExp]> = [
     ['no version', probe('--version', '', 1), /did not report its version/],
     ['signed out', probe('account status --json', { code: 'sign_in_required' }, 3), /not signed in/],
     ['no access', probe('computer status --json', { code: 'not_enabled' }, 6), /does not have access/],
     ['update needed', probe('account status --json', {}, 8), /too old/],
     ['unreadable account', probe('account status --json', 'hello'), /not understood/],
-    ['another account', probe('account status --json', { email: 'other@example.invalid' }), /account changed/],
+    ['another account', { probes: { ...account({}, {}, { email: 'other@example.invalid' }).probes, ...probe('computer status --json', { account: 'other@example.invalid', target: 'cloud' }).probes } }, /different Perplexity account/],
+    ['a signed-out answer', probe('account status --json', { signed_in: false }), /not signed in/],
+    ['no Computer access', account({ allowed: false }), /does not have access/],
+    ['no allowance left', account({ out_of_budget: true }), /no Computer usage left/],
+    ['no credits and no allowance', account({ budget_type: 'credits' }), /no Computer usage left/],
+    ['an unconfirmed account', account({}, { last_known: true }), /could not confirm/],
+    ['settings the program ignored', probe('computer status --json', { account: 'owner@example.invalid', target: 'here' }), /cloud-only settings/],
     ['signed in as a device', probe('login --status', { state: 'authenticated' }, 0), /signed in as a Perplexity device/],
     ['exit 3 without the state', probe('login --status', 'oops', 3), /could not be established/],
     ['a device connection', probe('device list --json', { devices: [{ id: 'd' }] }), /device connection/],
@@ -139,8 +147,8 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     const old = new Date(Date.now() - 31 * 24 * 3600_000).toISOString();
     const smoke = ready().smoke!;
     for (const [readiness, reason] of [
-      [ready({ smoke: undefined }), /has not passed/], [ready({ smoke: { ...smoke, at: old } }), /older than 30 days/], [ready({ smoke: { ...smoke, sha256: 'f'.repeat(64) } }), /changed after its smoke test/],
-      [ready({ confirmation: undefined }), /has not confirmed/], [ready({ confirmation: { at: old } }), /has not confirmed/], [ready({ confirmation: { at: '2999-01-01T00:00:00Z' } }), /has not confirmed/],
+      [ready({ smoke: undefined }), /not set up/], [ready({ smoke: { ...smoke, at: old } }), /older than 30 days/], [ready({ smoke: { ...smoke, sha256: 'f'.repeat(64) } }), /changed since it was set up/],
+      [ready({ confirmation: undefined }), /not set up/], [ready({ confirmation: { at: old } }), /older than 30 days/], [ready({ confirmation: { at: '2999-01-01T00:00:00Z' } }), /older than 30 days/],
     ] as const) expect((await research({ readiness })).result.research?.fallbackReason).toMatch(reason);
     expect(sent()).toEqual([]);
   });
@@ -155,21 +163,34 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     expect(calls()).toEqual([]);
   });
 
+  it('does not run a changed program even once, nor one that was not found', async () => {
+    const readiness = ready();
+    writeFileSync(program, `${readFileSync(program, 'utf8')}\n# changed\n`);
+    expect((await research({ readiness })).result.research?.fallbackReason).toMatch(/changed since it was set up/);
+    expect((await runResearch({ question: QUESTION }, { store, env: { ...process.env, CODE_CONDUCTOR_HOME: join(base, 'home') }, client: { executable: 'not-found', readiness } })).result.research?.fallbackReason).toMatch(/was not found/);
+    expect(calls()).toEqual([]);
+  });
+
+  it('accepts a cloud session that reports an empty working folder', async () => {
+    scenario({ events: [{ ...started, working_directory: null }, answer(), sources(), done] });
+    expect((await research()).result.status).toBe('completed');
+  });
+
   it('never runs a program in the manual lane', async () => {
     expect((await research({ lane: 'manual' })).manifest.assignments[0]?.surface).toBe('manual');
     expect(calls()).toEqual([]);
   });
 
-  it('has no program of its own to start: without a supplied client every lane stays manual', async () => {
+  it('starts nothing before setup: without a supplied client every lane stays manual', async () => {
     const outcome = await runResearch({ question: QUESTION }, { store, approver: approve() });
-    expect(outcome.result.research?.fallbackReason).toMatch(/switched off/);
-    await expect(runResearch({ question: QUESTION }, { store, lane: 'cli' })).rejects.toThrow(/switched off.*Nothing was sent/);
+    expect(outcome.result.research?.fallbackReason).toMatch(/not set up/);
+    await expect(runResearch({ question: QUESTION }, { store, lane: 'cli' })).rejects.toThrow(/not set up.*Nothing was sent/);
   });
 
   it('refuses the start when anything checked changes while the person decides', async () => {
     const changes: Array<() => void> = [
       () => scenario({ events: GOOD, ...probe('device list --json', { devices: [{}] }) }),
-      () => scenario({ events: GOOD, ...probe('account status --json', { email: 'other@example.invalid' }) }),
+      () => scenario({ events: GOOD, ...account({}, {}, { email: 'other@example.invalid' }) }),
       // The same reported version, different content.
       () => writeFileSync(program, `${readFileSync(program, 'utf8')}\n# changed\n`),
     ];
@@ -188,6 +209,25 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
       expect(outcome.result).toMatchObject({ status: 'blocked', research: { started: 'no' } });
     }
     expect(sent()).toEqual([]);
+  });
+
+  it('sets up with one small approved question, and records nothing when that does not complete', async () => {
+    const options = { store, approver: approve(), env: { ...process.env, CODE_CONDUCTOR_HOME: join(base, 'home') } };
+    const good = await setUpResearch(program, options);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]?.args).toContain('5m');
+    expect(good.readiness?.smoke).toMatchObject({ version: VERSION, sha256: ready().smoke!.sha256 });
+    expect(JSON.stringify(good.readiness)).not.toContain('owner@');
+    expect((await research({ readiness: good.readiness! })).result.status).toBe('completed');
+    for (const value of [{ events: [started, answer('no result line'), done] }, { events: [{ ...started, target: 'here' }], hang: true }, { events: [], exit: 9 }]) {
+      scenario(value);
+      expect((await setUpResearch(program, options)).readiness).toBeUndefined();
+    }
+    const before = sent().length;
+    scenario({ events: GOOD, ...account({ allowed: false }) });
+    await expect(setUpResearch(program, options)).rejects.toThrow(/does not have access.*Nothing was sent/);
+    expect((await setUpResearch(program, { ...options, approver: { decide: async () => ({ approved: false, approver: 'test' }) } }).catch(() => ({ readiness: undefined }))).readiness).toBeUndefined();
+    expect(sent()).toHaveLength(before);
   });
 
   it('submits one run at most once, also from two processes at the same time or on a replay', async () => {
@@ -285,6 +325,8 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     expect(asked[1]![0]!.summary).not.toContain('WARNING');
     writeFileSync(join(store.runDirectory('CC-broken'), 'research-submission.json'), '{');
     expect(store.unresolvedResearchSubmissions()).toEqual([{ runId: 'CC-broken' }]);
+    // Naming a run settles nothing, so cleanup still keeps it.
+    expect(store.unresolvedResearchSubmissions(true).map((item) => item.runId)).toEqual(expect.arrayContaining(['CC-crashed', 'CC-broken']));
   });
 
   it('never completes a run that did not say where it ran', async () => {
@@ -390,6 +432,18 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     const file = join(base, 'import.json'); writeFileSync(file, JSON.stringify(rest));
     const imported = importRunManifest(file, { store });
     expect(JSON.stringify(store.readManifest(imported.runId))).not.toContain('"research":');
+  });
+});
+
+describe('an interruption where process groups do not exist (Windows)', () => {
+  it('is reported once, on every platform, and leaves no listener behind', () => {
+    const before = process.listenerCount('SIGINT');
+    let seen = 0;
+    const withdraw = onFirstInterruption(() => { seen += 1; }, false);
+    process.emit('SIGINT');
+    expect(seen).toBe(1);
+    withdraw();
+    expect(process.listenerCount('SIGINT')).toBe(before);
   });
 });
 

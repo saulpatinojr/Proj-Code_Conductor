@@ -201,7 +201,7 @@ harnesses:
         interactive: true
         machine_execution: false
         requires_local_client: false
-      # Practice build (#323): `ccon research` cannot start the real client yet.
+      # Off until a person runs `ccon research --setup` on this computer (#323).
       cli:
         kind: cli
         interactive: false

@@ -35,16 +35,31 @@ billed step that you take in your own client. No repository policy key enables i
 Until then, research assignments stay manual (`ccon handoff`, then `ccon import`). Results keep
 their source URLs (`Evidence.uri`) and the billing channel they ran on.
 
-### Perplexity research with your subscription (practice build, #323)
+### Perplexity research with your subscription (#323)
 
-`ccon research` asks for one public question and records a manual research run; `ccon handoff`
-then prints the question to paste into Perplexity yourself. The question is never accepted as a
-command option, because process lists and shell history would show it.
+`ccon research` asks for one question. It never accepts the question as a command option, because
+process lists and shell history would show it.
 
-A second lane, which would run Perplexity's official CLI on your subscription, is **switched
-off**. Its code has been tested only against a pretend program, and nothing in this build looks
-for or starts the real one. Do not install or sign in to the Perplexity CLI for Code Conductor
-yet. ADR 0027 (Proposed, pull request #324) describes the lane and the checks that come first.
+**By hand (the default).** `ccon research --execute` records the question, and `ccon handoff`
+prints the text to paste into Perplexity yourself.
+
+**Automatic, after setup.** Perplexity's official program can do the research in Perplexity's
+cloud, on your Pro, Max or Enterprise plan. It uses your plan's Computer allowance or credits,
+never an API key. To set it up:
+
+1. Install the program from
+   [Perplexity's instructions](https://github.com/perplexityai/perplexity/blob/main/docs/getting-started/install-and-update.md).
+2. Sign in with `perplexity login --account-only`. This does not let Perplexity control your computer.
+3. If `perplexity login --status` still says `authenticated`, run `perplexity logout --device-only`.
+   Your account stays signed in.
+4. Run `ccon research --setup` in a terminal. It checks the program for free, asks two questions,
+   and then asks you to approve one small test question.
+
+Setup lasts 30 days, or until the program or account changes. No sign-in, password or email
+address is stored. You approve every question before it is sent. A question is sent at most once:
+if something goes wrong, you are told to look at the Perplexity session, never to pay twice.
+There is a time limit (20 minutes unless you choose another) but no spending limit for one
+question, so keep auto-refill off in Perplexity if you do not want to be charged.
 
 #### Services linked to your Perplexity account
 
@@ -55,7 +70,7 @@ One that is installed but shows **Connect** cannot.
 | How you do research | When it matters |
 |---|---|
 | **You paste the question into Perplexity** | A little. Perplexity may use a connected service, but you are there to see it and stop it. |
-| **Automatic research** (switched off today) | More. Nobody is watching while it runs. A harmful web page could try to trick Perplexity into reading or changing something in a connected service. |
+| **Automatic research** | More. Nobody is watching while it runs. A harmful web page could try to trick Perplexity into reading or changing something in a connected service. |
 
 **The choice is yours.** Keep services connected if you want Perplexity to use them in its answers. It is told not to change anything in them, but that is an instruction, not a lock.
 Disconnect them if research should see only public web pages. Architect Code Conductor does not

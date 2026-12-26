@@ -11,7 +11,7 @@ import { officialAuthStatus, type ClientAuthStatus } from './client-status.js';
 
 export { hasOfficialAuthStatus, officialAuthStatus, parseClaudeAuthStatus, parseCodexLoginStatus, parseKiroWhoami, probeClient, type ClientAuthStatus, type ProbeOutcome } from './client-status.js';
 
-export { accountDigest, checkResearchReadiness, classifyResearchEnding, cleanSourceAddress, CREDITS_MESSAGE, DEFAULT_RESEARCH_MINUTES, executeResearch, MAX_RESEARCH_MINUTES, profileProblem, repositoryAbove, RESEARCH_SETTINGS, RESEARCH_VALIDITY_MS, researchArguments, ResearchEvents, ResearchNotReady, researchWorkspace, sessionText, type ResearchChecks, type ResearchExecution, type ResearchReadiness, type ResearchSource, type ResearchWorkspace } from './perplexity.js';
+export { accountDigest, checkResearchReadiness, classifyResearchEnding, cleanSourceAddress, CREDITS_MESSAGE, DEFAULT_RESEARCH_MINUTES, executeResearch, inspectResearchClient, MAX_RESEARCH_MINUTES, profileProblem, repositoryAbove, RESEARCH_SETTINGS, RESEARCH_VALIDITY_MS, researchArguments, ResearchEvents, ResearchNotReady, researchWorkspace, sessionText, type ResearchChecks, type ResearchExecution, type ResearchReadiness, type ResearchSource, type ResearchWorkspace } from './perplexity.js';
 
 export type HarnessExecutionSurface = 'cli' | 'acp' | 'platform' | 'manual' | 'ide' | 'local' | 'mcp_api';
 

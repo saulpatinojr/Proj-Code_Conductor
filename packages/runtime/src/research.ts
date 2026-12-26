@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { checkResearchReadiness, cleanSourceAddress, DEFAULT_RESEARCH_MINUTES, executeResearch, researchArguments, ResearchNotReady, researchWorkspace, sessionText, type ResearchChecks, type ResearchExecution, type ResearchReadiness } from '@code-conductor/adapters';
+import { accountDigest, checkResearchReadiness, cleanSourceAddress, DEFAULT_RESEARCH_MINUTES, executeResearch, inspectResearchClient, researchArguments, ResearchNotReady, researchWorkspace, sessionText, type ResearchChecks, type ResearchExecution, type ResearchReadiness } from '@code-conductor/adapters';
 import { RunStore, type ResearchSubmission } from '@code-conductor/evidence';
 import { redactSecrets } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, approvalDigest, type Approver } from '@code-conductor/policy';
@@ -8,8 +8,8 @@ import { createTask, roleInstructions } from './planner.js';
 import { printable } from './next-actions.js';
 import { externalAwaitingResult, parseAgentResult } from './result.js';
 
-/** Why this build never starts the real program: nothing in it looks for one. */
-export const RESEARCH_SWITCHED_OFF = 'The Perplexity program lane is switched off in this build. It has been tested only with a pretend program (#323).';
+/** The lane is off until the person sets it up; before that no Perplexity program is run. */
+export const RESEARCH_NOT_SET_UP = 'Automatic Perplexity research is not set up on this computer. Run `ccon research --setup` to set it up.';
 
 export type ResearchLane = 'auto' | 'cli' | 'manual';
 export const RESEARCH_LANES: readonly ResearchLane[] = ['auto', 'cli', 'manual'];
@@ -23,7 +23,7 @@ export interface ResearchOptions {
   lane?: ResearchLane; minutes?: number; store?: RunStore; approver?: Approver; approvalTtlMs?: number; now?: () => number; env?: NodeJS.ProcessEnv;
   /** Folder whose packaged and user role rules apply. Its path and content are never sent. */
   configurationRoot?: string;
-  /** The program to start and what the owner established about it. Only tests supply this today. */
+  /** The program to start and what `ccon research --setup` established about it. */
   client?: { executable: string; readiness: ResearchReadiness; backstopMs?: number };
   runId?: string;
 }
@@ -154,7 +154,7 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
 
   if (lane === 'manual') return manual(undefined);
   const client = options.client;
-  if (!client) return notReady(RESEARCH_SWITCHED_OFF);
+  if (!client) return notReady(RESEARCH_NOT_SET_UP);
 
   const workspace = researchWorkspace(options.env);
   try {
@@ -229,4 +229,32 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
       return finish(assignment, result, gate);
     }
   } finally { workspace.dispose(); }
+}
+
+/** Small, public and stable enough to answer from one or two pages. */
+export const SETUP_QUESTION = 'Which Node.js release line is the newest one with long-term support (LTS) today? Answer in one sentence from the official Node.js website.';
+export const SETUP_MINUTES = 5;
+export interface ResearchSetupOutcome { outcome: ResearchOutcome; readiness?: Required<ResearchReadiness> }
+
+/**
+ * Try the real program once, with one small question that the person approves. It shows that
+ * the client still behaves as this lane expects; it does not prove isolation. Only a run
+ * that started in the cloud and completed yields a readiness to record.
+ */
+export async function setUpResearch(executable: string, options: Omit<ResearchOptions, 'client' | 'lane' | 'minutes'> & { backstopMs?: number } = {}): Promise<ResearchSetupOutcome> {
+  const workspace = researchWorkspace(options.env);
+  let readiness: Required<ResearchReadiness>;
+  try {
+    const client = await inspectResearchClient(executable, workspace);
+    const at = new Date((options.now ?? Date.now)()).toISOString();
+    const salt = randomUUID();
+    readiness = { smoke: { sha256: client.sha256, version: client.version, accountDigest: accountDigest(client.email, salt), salt, at }, confirmation: { at } };
+  } catch (error) {
+    if (error instanceof ResearchNotReady) throw new ResearchRefused(`${error.message} Nothing was sent.`);
+    throw error;
+  } finally { workspace.dispose(); }
+  const { backstopMs, ...rest } = options;
+  const outcome = await runResearch({ question: SETUP_QUESTION }, { ...rest, lane: 'cli', minutes: SETUP_MINUTES, client: { executable, readiness, ...(backstopMs ? { backstopMs } : {}) } });
+  const { result } = outcome;
+  return result.status === 'completed' && result.research?.target === 'cloud' && !result.research.quarantined ? { outcome, readiness } : { outcome };
 }
