@@ -57,6 +57,17 @@ describe('repository policy', () => {
     expect(issues.filter((issue) => issue.code === 'roles.instructions').map((issue) => issue.path)).toEqual(['roles.reviewer']);
   });
 
+  it('keeps the Perplexity CLI lane cloud-only, on the subscription and off by default', () => {
+    const capabilities = parse(readFileSync(resolve('config/capabilities.yaml'), 'utf8')) as Parameters<typeof validateCapabilities>[0];
+    expect(validateCapabilities(capabilities)).toEqual([]);
+    expect(capabilities.harnesses?.perplexity?.preferred_execution_surface).toBe('manual');
+    for (const change of [{ device: 'here' }, { device: undefined }, { separately_billed_api: true }, { enabled_by_default: true }]) {
+      const tampered = structuredClone(capabilities);
+      Object.assign(tampered.harnesses!.perplexity!.surfaces!.cli!, change);
+      expect(validateCapabilities(tampered).map((issue) => issue.code), JSON.stringify(change)).toContain('capabilities.perplexity_cli_boundary');
+    }
+  });
+
   it('accepts only plain sign-in commands, https documentation and stated instructions', () => {
     const capabilities = parse(readFileSync(resolve('config/capabilities.yaml'), 'utf8')) as Parameters<typeof validateCapabilities>[0];
     expect(validateCapabilities(capabilities).filter((issue) => issue.code.startsWith('capabilities.sign_in'))).toEqual([]);

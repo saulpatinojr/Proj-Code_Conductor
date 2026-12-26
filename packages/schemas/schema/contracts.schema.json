@@ -60,7 +60,25 @@
         "startedAt": { "type": "string", "format": "date-time" },
         "endedAt": { "type": "string", "format": "date-time" },
         "humanRequired": { "type": "boolean" },
+        "research": { "$ref": "#/$defs/ResearchRecord" },
         "containment": { "$ref": "#/$defs/ContainmentRecord" }
+      }
+    },
+    "ResearchRecord": {
+      "type": "object", "additionalProperties": false, "required": ["started"],
+      "properties": {
+        "started": { "type": "string", "enum": ["no", "yes", "unknown"] },
+        "fallbackReason": { "type": "string", "minLength": 1 },
+        "client": { "type": "object", "additionalProperties": false, "required": ["version", "sha256"], "properties": { "version": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } } },
+        "sessionId": { "type": "string", "minLength": 1 }, "sessionUrl": { "type": "string", "pattern": "^https://" },
+        "target": { "type": "string", "enum": ["cloud", "here", "machine", "unknown"] },
+        "stop": { "type": "string", "enum": ["not_needed", "requested", "turn_stopped", "unknown"] },
+        "quarantined": { "type": "string", "minLength": 1 }, "exitCode": { "type": ["integer", "null"] }, "errorCode": { "type": "string", "minLength": 1 }, "privacyState": { "type": "string", "minLength": 1 },
+        "timeLimitSeconds": { "type": "integer", "minimum": 1 },
+        "credits": {
+          "type": "object", "additionalProperties": false, "required": ["session", "turn", "estimated", "stable", "observedAt"],
+          "properties": { "session": { "type": ["number", "null"], "minimum": 0 }, "turn": { "type": ["number", "null"], "minimum": 0 }, "estimated": { "type": "boolean" }, "stable": { "type": "boolean" }, "observedAt": { "type": "string", "format": "date-time" } }
+        }
       }
     },
     "ReviewResult": {

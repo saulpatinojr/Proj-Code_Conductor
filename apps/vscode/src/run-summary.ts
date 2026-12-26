@@ -102,6 +102,17 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     const time = (value: string | undefined): string => (result ? (value ? p(value, 40) : 'not recorded') : '');
     lines.push(`| ${p(assignment.role, 40)} | ${p(assignment.agentId, 60)} | ${result ? `${p(result.status, 40)}${state === 'human_required' ? ' (needs a person)' : ''}` : state} | ${result ? p(result.recommendation, 40) : ''} | ${time(result?.startedAt)} | ${time(result?.endedAt)} |`);
   }
+  const research = manifest.results.flatMap((item) => (item.research ? [item.research] : []));
+  if (research.length) {
+    const credits = (value: number | null | undefined, atLeast: boolean): string => (typeof value === 'number' ? `${atLeast ? 'at least ' : ''}${value}` : 'unknown');
+    lines.push('', '## Research', '');
+    for (const item of research) {
+      if (item.started === 'no') { lines.push(`- No research session was started.${item.fallbackReason ? ` ${p(item.fallbackReason, 300)}` : ''}`); continue; }
+      lines.push(`- Session started: ${p(item.started, 10)}; place: ${p(item.target ?? 'unknown', 20)}; stop: ${p((item.stop ?? 'unknown').replace('_', ' '), 20)}. A stopped turn does not prove that spending ended.`);
+      lines.push(`- Computer credits for the whole session, including agents it started: ${credits(item.credits?.session, item.credits?.stable !== true)}. Estimate for this question: ${credits(item.credits?.turn, false)}.${item.credits ? ` Read at ${p(item.credits.observedAt, 40)}.` : ''}`);
+      if (item.quarantined) lines.push(`- **Quarantined:** ${p(item.quarantined, 300)}. Do not use the answer before a person has reviewed the session.`);
+    }
+  }
   lines.push('', '## Execution dependencies and observations', '', '| Assignment | Provider / harness / surface | Stance | Billing lane | Depends on | Observed state | Authority |', '|---|---|---|---|---|---|---|');
   for (const assignment of manifest.assignments) {
     const observation = progress.get(assignment.id)!;

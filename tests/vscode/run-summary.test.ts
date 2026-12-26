@@ -128,6 +128,18 @@ describe('run summary document', () => {
     expect(text).toContain('current availability, sign-in, health and trust remain unknown here');
     expect(text).toContain('Billing lanes are planned channels');
   });
+  it('shows research credits with their scope, unknown as unknown, and quarantine first-hand (#323)', () => {
+    const show = (research: NonNullable<RunManifest['results'][number]['research']>): string => runSummaryMarkdown({ ...manifest, results: [{ ...manifest.results[0]!, research }] }, []);
+    const at = '2026-12-26T00:00:00.000Z';
+    const known = show({ started: 'yes', target: 'cloud', stop: 'turn_stopped', quarantined: 'the session edited a file', credits: { session: 42.5, turn: 12, estimated: true, stable: false, observedAt: at } });
+    expect(known).toMatch(/whole session, including agents it started: at least 42\.5\. Estimate for this question: 12\./);
+    expect(known).toContain('does not prove that spending ended');
+    expect(known).toContain('**Quarantined:**');
+    expect(show({ started: 'unknown' })).toMatch(/agents it started: unknown\. Estimate for this question: unknown/);
+    expect(show({ started: 'no', fallbackReason: 'switched off' })).toMatch(/No research session was started\. switched off/);
+    expect(runSummaryMarkdown(manifest, [])).not.toContain('## Research');
+  });
+
   it('describes a planned run that executed nothing', () => {
     const planned: RunManifest = { ...manifest, results: [], gates: [], approvals: [], worktrees: [], mergeDecision: undefined } as RunManifest;
     const text = runSummaryMarkdown(planned, []);

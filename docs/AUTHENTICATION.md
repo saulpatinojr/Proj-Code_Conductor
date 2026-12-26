@@ -35,6 +35,17 @@ billed step that you take in your own client. No repository policy key enables i
 Until then, research assignments stay manual (`ccon handoff`, then `ccon import`). Results keep
 their source URLs (`Evidence.uri`) and the billing channel they ran on.
 
+### Perplexity research with your subscription (practice build, #323)
+
+`ccon research` asks for one public question and records a manual research run; `ccon handoff`
+then prints the question to paste into Perplexity yourself. The question is never accepted as a
+command option, because process lists and shell history would show it.
+
+A second lane, which would run Perplexity's official CLI on your subscription, is **switched
+off**. Its code has been tested only against a pretend program, and nothing in this build looks
+for or starts the real one. Do not install or sign in to the Perplexity CLI for Code Conductor
+yet. ADR 0027 (Proposed, pull request #324) describes the lane and the checks that come first.
+
 ## Credential storage
 
 Architect Code Conductor MAY store:

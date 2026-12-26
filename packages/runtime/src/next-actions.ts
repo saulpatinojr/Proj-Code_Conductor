@@ -206,10 +206,29 @@ export function nextActions(manifest: RunManifest, options: NextActionOptions = 
       : { ...action, detail: `${detail} (No command is shown because the run or assignment identifier is not plain.)` };
   };
 
+  // Asking Perplexity again could pay twice. Only this runtime's own "no" rules a session out.
+  // A research run (`ccon research`) is the one kind of run without a repository.
+  const research = manifest.task?.repository === undefined && manifest.assignments?.length === 1 && manifest.assignments[0]?.role === 'researcher';
+  const lookFirst = (surface: string | undefined, result: AgentResult): boolean => research && result.harness === 'perplexity' && surface === 'cli' && result.research?.started !== 'no' && result.status !== 'completed';
+  for (const assignment of research ? manifest.assignments : []) {
+    if (assignment.harness !== 'perplexity' || assignment.surface !== 'cli' || !approvals.some((record) => record.assignmentId === assignment.id && record.status === 'approved') || (manifest.results ?? []).some((result) => result.assignmentId === assignment.id)) continue;
+    actions.push({ kind: 'decide', title: 'Look for a Perplexity session before doing anything else', detail: 'This research was approved and may have been sent, but no result was recorded. Look in Perplexity\'s session list. Perplexity deletes the session about a day after it started.', surface: 'official_client', assignmentId: assignment.id, evidenceIds: [] });
+  }
+
   for (const result of manifest.results ?? []) {
     const assignment = assignments.get(result.assignmentId);
     const refused = approvals.find((record) => record.assignmentId === result.assignmentId && record.status !== 'approved');
     const blockers = (result.blockers ?? []).join(' ');
+    if (lookFirst(result.surface ?? assignment?.surface, result)) {
+      // Sending the question again could pay twice, so no handoff is offered here.
+      actions.push({ kind: 'decide', title: 'Look at the Perplexity session before doing anything else', detail: `${blockers} ${result.research?.sessionUrl ? `Session: ${result.research?.sessionUrl}` : 'Its address is not known; look in Perplexity\'s session list.'} Perplexity deletes it about a day after it started.`, surface: 'official_client', assignmentId: result.assignmentId, evidenceIds: result.evidence.map((item) => item.id) });
+      continue;
+    }
+    if (result.research && refused) {
+      // Never `ccon run`: that would put the question in a command line and start repository work.
+      actions.push(withCommands({ kind: 'approve_interactively', title: 'Ask the research question again if you still want it', detail: 'The research was not approved, so nothing was sent. Start it again from a terminal and type the question when asked.', surface: 'terminal', assignmentId: result.assignmentId, evidenceIds: [] }, [['ccon', 'research', '--execute']]));
+      continue;
+    }
     if (refused) { actions.push(approvalAction(manifest, result, assignment, refused)); continue; }
     if (result.status === 'blocked' && blockers.includes('has not passed Code Conductor workstation')) {
       const mode = assignment?.authority?.includes('modify_worktree') ? 'modify' : 'read';

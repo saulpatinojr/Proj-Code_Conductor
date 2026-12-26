@@ -201,6 +201,16 @@ harnesses:
         interactive: true
         machine_execution: false
         requires_local_client: false
+      # Practice build (#323): `ccon research` cannot start the real client yet.
+      cli:
+        kind: cli
+        interactive: false
+        machine_execution: true
+        requires_local_client: true
+        device: cloud
+        billing_unit: computer_credits
+        separately_billed_api: false
+        enabled_by_default: false
       mcp_api:
         kind: mcp_api
         interactive: false
