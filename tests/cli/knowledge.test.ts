@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -25,7 +25,7 @@ function fixture(name: string) {
   writeFileSync(join(repository, 'docs/storage.md'), 'Use private endpoints for storage.\n');
   const note = (file: string, data: Record<string, unknown>, body = 'Human prose.') => writeFileSync(join(vault, 'project', file), `---\n${JSON.stringify({ code_conductor: { repository, sources: [], edges: [], ...data } })}\n---\n${body}`);
   const storage = { kind: 'file', path: 'docs/storage.md', sha256: hash('Use private endpoints for storage.\n') };
-  note('Storage.md', { version: 2, id: 'storage', kind: 'decision', sources: [storage], receipt: { status: 'active', checked: '2026-12-20', topic: 'storage' }, decision: { date: '2026-12-20', reason: 'Private endpoints are required', revisit: 'When the baseline changes' } }, 'Decision.\n\n- [ ] Confirm DNS zones\n');
+  note('Storage.md', { version: 2, id: 'storage', kind: 'decision', sources: [storage], receipt: { status: 'active', checked: '2026-12-20', topic: 'storage-endpoints' }, decision: { date: '2026-12-20', reason: 'Private endpoints are required', revisit: 'When the baseline changes' } }, 'Decision.\n\n- [ ] Confirm DNS zones\n');
   note('Network.md', { version: 1, id: 'network', kind: 'lesson', sources: [storage], edges: [{ kind: 'related_to', target: 'storage', source: 0 }, { kind: 'depends_on', target: 'absent', source: 0 }] });
   writeFileSync(join(vault, 'project', 'Plain.md'), 'A note without Code Conductor metadata is not indexed.\n');
   return { root, repository, vault };
@@ -36,7 +36,8 @@ function snapshot(root: string): Record<string, string> {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) { files[`${relative(root, path)}/`] = ''; walk(path); continue; }
-      files[relative(root, path)] = `${statSync(path).mtimeMs}:${hash(readFileSync(path, 'utf8'))}`;
+      const fd = openSync(path, 'r');
+      try { files[relative(root, path)] = `${fstatSync(fd).mtimeMs}:${hash(readFileSync(fd, 'utf8'))}`; } finally { closeSync(fd); }
     }
   };
   walk(root);
