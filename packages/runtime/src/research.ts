@@ -27,7 +27,11 @@ export interface ResearchOptions {
   client?: { executable: string; readiness: ResearchReadiness; backstopMs?: number };
   runId?: string;
 }
-export interface ResearchOutcome { manifest: RunManifest; manifestPath: string; result: AgentResult; answerPath?: string }
+export interface ResearchOutcome {
+  manifest: RunManifest; manifestPath: string; result: AgentResult; answerPath?: string;
+  /** The program ran in the cloud and ended normally, whatever its answer looked like. */
+  ranCleanly?: boolean;
+}
 
 /** A request this lane refuses before anything is recorded or sent. */
 export class ResearchRefused extends Error {}
@@ -79,13 +83,44 @@ export function researchMayHaveStarted(manifest: RunManifest): boolean {
 
 const comparable = (value: string): string => (cleanSourceAddress(value)?.url ?? value).replace(/\/$/, '');
 
+const RESULT_MARKER = 'CC_RESULT_JSON:';
+/** `[address](address)` as the plain address; anything else unchanged. */
+const unlinked = (value: string): string => /^\[[^\]]*\]\((\S+)\)$/.exec(value.trim())?.[1] ?? value;
+
+/**
+ * The answer with its last result line made readable. Perplexity decorates finished text:
+ * it adds citation marks such as `[1]` (seen after the JSON, 2026-12-26) and turns addresses
+ * into Markdown links. Marks are dropped only outside JSON strings, and only whitespace may
+ * follow the object. A line that is still not one JSON object is left alone and fails later.
+ */
+export function readableResultLine(answer: string): string {
+  const at = answer.lastIndexOf(RESULT_MARKER);
+  if (at < 0) return answer;
+  const line = answer.slice(at + RESULT_MARKER.length).trim().split(/\r?\n/)[0] ?? '';
+  let json = ''; let quoted = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]!;
+    if (quoted && char === '\\') { json += char + (line[index + 1] ?? ''); index += 1; continue; }
+    if (char === '"') quoted = !quoted;
+    const mark = quoted ? null : /^\[\d{1,4}\]/.exec(line.slice(index, index + 6));
+    if (mark) { index += mark[0].length - 1; continue; }
+    json += char;
+  }
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return answer; }
+  if (typeof value !== 'object' || value === null) return answer;
+  const evidence = (value as { evidence?: unknown }).evidence;
+  if (Array.isArray(evidence)) for (const item of evidence as unknown[]) if (typeof item === 'object' && item !== null && typeof (item as { uri?: unknown }).uri === 'string') (item as { uri: string }).uri = unlinked((item as { uri: string }).uri);
+  return `${answer.slice(0, at)}${RESULT_MARKER}${JSON.stringify(value)}`;
+}
+
 function resultFrom(assignment: AgentAssignment, execution: ResearchExecution, answer: Evidence | undefined): AgentResult {
   const { events, ending } = execution;
   const now = new Date().toISOString();
   const base = externalAwaitingResult(assignment, ending.message);
   let result: AgentResult = { ...base, status: ending.status, evidence: answer ? [answer] : [] };
   if (ending.status === 'completed') {
-    const parsed = parseAgentResult(assignment, { harness: 'perplexity', surface: 'cli', command: 'perplexity', args: [], exitCode: 0, signal: null, stdout: '', stderr: '', message: events.answer ?? '', startedAt: now, finishedAt: now, timedOut: false });
+    const parsed = parseAgentResult(assignment, { harness: 'perplexity', surface: 'cli', command: 'perplexity', args: [], exitCode: 0, signal: null, stdout: '', stderr: '', message: readableResultLine(events.answer ?? ''), startedAt: now, finishedAt: now, timedOut: false });
     // The session's own remarks are shown as its words, few and short; the full text is in the stored answer.
     const said = (items: readonly string[]): string[] => items.slice(0, 10).map((item) => `Reported by the session, unchecked: ${sessionText(item)}`);
     const problem = parsed.blockers.find((item) => item.includes('CC_RESULT_JSON'));
@@ -222,7 +257,7 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
       const resolved = execution.started === 'no' || (events.terminal !== undefined && !events.containment);
       store.updateResearchSubmission({ ...submission, state: resolved ? 'finished' : 'unresolved' });
       event('research.finished', assignment.id, `${ending.status}; started ${execution.started}; stop ${execution.stop}`);
-      return finish(assignment, result, gate, answerPath);
+      return { ...finish(assignment, result, gate, answerPath), ranCleanly: ending.status === 'completed' };
     } catch (error) {
       // The claim stays unresolved, so the next run names this one.
       const result: AgentResult = { ...externalAwaitingResult(assignment, `Code Conductor could not finish recording this research (${printable(error instanceof Error ? error.message : String(error), 200)}). It may have started: look for the session before trying again.`), status: 'failed', research: { started: 'unknown', ...(submission.sessionId ? { sessionId: submission.sessionId } : {}), ...(submission.sessionUrl ? { sessionUrl: submission.sessionUrl } : {}) } };
@@ -239,7 +274,7 @@ export interface ResearchSetupOutcome { outcome: ResearchOutcome; readiness?: Re
 /**
  * Try the real program once, with one small question that the person approves. It shows that
  * the client still behaves as this lane expects; it does not prove isolation. Only a run
- * that started in the cloud and completed yields a readiness to record.
+ * that started in the cloud and ended normally yields a readiness to record.
  */
 export async function setUpResearch(executable: string, options: Omit<ResearchOptions, 'client' | 'lane' | 'minutes'> & { backstopMs?: number } = {}): Promise<ResearchSetupOutcome> {
   const workspace = researchWorkspace(options.env);
@@ -255,6 +290,6 @@ export async function setUpResearch(executable: string, options: Omit<ResearchOp
   } finally { workspace.dispose(); }
   const { backstopMs, ...rest } = options;
   const outcome = await runResearch({ question: SETUP_QUESTION }, { ...rest, lane: 'cli', minutes: SETUP_MINUTES, client: { executable, readiness, ...(backstopMs ? { backstopMs } : {}) } });
-  const { result } = outcome;
-  return result.status === 'completed' && result.research?.target === 'cloud' && !result.research.quarantined ? { outcome, readiness } : { outcome };
+  // Setup is about the program, not about how well it formatted one answer.
+  return outcome.ranCleanly ? { outcome, readiness } : { outcome };
 }

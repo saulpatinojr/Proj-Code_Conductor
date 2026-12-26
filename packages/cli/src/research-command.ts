@@ -52,7 +52,7 @@ async function setUp(): Promise<number> {
   console.error('Checking the Perplexity program. This is free. You will then be asked to approve one small test question, which uses a little of your Perplexity allowance.');
   const { outcome, readiness } = await setUpResearch(executable, { approver: new TerminalApprover() });
   const status = report(outcome);
-  if (!readiness) { console.error('Automatic research is NOT set up, because the test did not complete. The message above says why.'); return 1; }
+  if (!readiness) { console.error('Automatic research is NOT set up, because the program did not finish the test normally. The message above says why.'); return 1; }
   new WorkstationStore().recordResearchSetup(readiness);
   console.error('Automatic research is set up for 30 days, or until the Perplexity program or account changes. Use: ccon research --execute');
   return status;

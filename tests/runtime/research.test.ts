@@ -9,7 +9,7 @@ import { RunStore } from '../../packages/evidence/src/index.js';
 import type { Approver } from '../../packages/policy/src/index.js';
 import { importRunManifest } from '../../packages/runtime/src/import.js';
 import { nextActions } from '../../packages/runtime/src/next-actions.js';
-import { researchMayHaveStarted, ResearchRefused, runResearch, setUpResearch, type ResearchInput, type ResearchOptions } from '../../packages/runtime/src/research.js';
+import { readableResultLine, researchMayHaveStarted, ResearchRefused, runResearch, setUpResearch, type ResearchInput, type ResearchOptions } from '../../packages/runtime/src/research.js';
 import { validateContract, type ApprovalRequest } from '../../packages/schemas/src/index.js';
 
 // Every run here talks to tests/fixtures/fake-perplexity.mjs. The real program is never used.
@@ -219,7 +219,7 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     expect(good.readiness?.smoke).toMatchObject({ version: VERSION, sha256: ready().smoke!.sha256 });
     expect(JSON.stringify(good.readiness)).not.toContain('owner@');
     expect((await research({ readiness: good.readiness! })).result.status).toBe('completed');
-    for (const value of [{ events: [started, answer('no result line'), done] }, { events: [{ ...started, target: 'here' }], hang: true }, { events: [], exit: 9 }]) {
+    for (const value of [{ events: [{ ...started, target: 'here' }], hang: true }, { events: [], exit: 9 }]) {
       scenario(value);
       expect((await setUpResearch(program, options)).readiness).toBeUndefined();
     }
@@ -228,6 +228,24 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     await expect(setUpResearch(program, options)).rejects.toThrow(/does not have access.*Nothing was sent/);
     expect((await setUpResearch(program, { ...options, approver: { decide: async () => ({ approved: false, approver: 'test' }) } }).catch(() => ({ readiness: undefined }))).readiness).toBeUndefined();
     expect(sent()).toHaveLength(before);
+  });
+
+  it('sets up although one answer was badly formatted, because the program itself behaved', async () => {
+    scenario({ events: [started, answer('no result line'), done] });
+    const { outcome, readiness } = await setUpResearch(program, { store, approver: approve(), env: { ...process.env, CODE_CONDUCTOR_HOME: join(base, 'home') } });
+    expect(outcome.result.status).toBe('awaiting_external');
+    expect(readiness).toBeDefined();
+  });
+
+  it('reads the result line of a real answer, with a citation mark after it and linked addresses', async () => {
+    // Shortened from the first real run (2026-12-26).
+    const page = 'https://nodejs.org/en/about/previous-releases';
+    const real = `Node.js 26 is the newest line with LTS status today: the [official page](${page}) lists it.[1]\n\n## Sources\n- Node.js Releases, [${page}](${page}).[1]\n\nCC_RESULT_JSON:{"status":"completed","evidence":[{"id":"nodejs-releases","kind":"agent_output","source":"nodejs.org","summary":"2026-12-23 (latest row update)[1]: v26 listed as LTS","uri":"[${page}](${page})"}],"risks":["Page was retrieved from cache"],"blockers":[],"notVerified":["Planned date v27 becomes LTS"]}[1]`;
+    scenario({ events: [started, answer(real), sources(page), done] });
+    const { result } = await research();
+    expect(result.status).toBe('completed');
+    expect(result.risks.join(' ')).not.toMatch(/not in the client's own source list/);
+    expect(result.notVerified).toEqual(['Reported by the session, unchecked: Planned date v27 becomes LTS']);
   });
 
   it('submits one run at most once, also from two processes at the same time or on a replay', async () => {
@@ -479,6 +497,17 @@ describe('research events', () => {
     expect(both.status).toBe('blocked');
     expect(both.message).toMatch(/quarantined.*out of Computer credits/);
     expect(both.message).not.toContain('--lane manual');
+  });
+});
+
+describe('the result line', () => {
+  const read = (line: string): string => readableResultLine(`Text\nCC_RESULT_JSON:${line}`).split('CC_RESULT_JSON:')[1]!;
+  it('drops citation marks only outside strings', () => {
+    expect(read('{"status":"completed"[2],"risks":["see [1] and \\"[3]\\""][4]}[1][12] ')).toBe('{"status":"completed","risks":["see [1] and \\"[3]\\""]}');
+  });
+  it('leaves a line that is not one object alone', () => {
+    for (const line of ['{"status":', '{"status":"completed"} and more', '{} {}', '[1]', 'null']) expect(read(line)).toBe(line);
+    expect(readableResultLine('no line')).toBe('no line');
   });
 });
 
