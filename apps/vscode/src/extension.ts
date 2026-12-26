@@ -31,6 +31,7 @@ import { startupSnapshot, type StartupMode } from './startup.js';
 import { cliProcessSpec, localCommandName, missingBaselineCommands } from './execution.js';
 import { absolutePathEnvironment, resolveExecutable, runIsolated } from '@code-conductor/core/processes';
 import { applyKnowledgeLayer, layerPreview, planKnowledgeLayer, vaultUnchanged, KNOWLEDGE_SETTING_KEY, KNOWLEDGE_SETTING_SECTION, type CliOutcome } from './knowledge-setup.js';
+import { catalogSelectionReference, knowledgeHostSupported, packKnowledgeLink, type KnowledgeHost } from './pack-knowledge.js';
 
 /**
  * The optional knowledge layer is off unless the person turns it on in their own user settings (ADR 0023).
@@ -44,6 +45,9 @@ function knowledgeEnabled(): boolean {
   // value can be in effect without appearing as globalValue. Use the effective value only when no workspace
   // or folder value exists at all, so a repository's settings can never be what turns it on.
   return value?.workspaceValue === undefined && value?.workspaceFolderValue === undefined && configuration.get<boolean>(KNOWLEDGE_SETTING_KEY) === true;
+}
+function knowledgeHost(): KnowledgeHost {
+  return { enabled: knowledgeEnabled(), trusted: vscode.workspace.isTrusted, remote: !!vscode.env.remoteName, platform: process.platform };
 }
 
 /**
@@ -470,7 +474,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
   const orchestrator: Node = { label: 'Orchestrator status', description: 'read-only · proposal/review pending', tooltip: 'Inspect local pack evidence and interview proposal hashes. Review, accepted baseline, artifact application and runtime use remain separately gated or unknown.', icon: 'checklist', command: { command: 'codeConductor.inspectOrchestrator', title: 'Inspect orchestrator status' } };
   const catalogActions: Node[] = [
     { label: 'Discover public pack catalog', description: 'on demand · read-only', tooltip: 'Explicitly fetch bounded public catalog metadata from the canonical mirror. Results are untrusted candidates, not an integrity, audit, trust or runtime-eligibility claim. No package is installed. Only the reviewed packs this version pins can be planned and installed; another catalog result is a candidate for review, not an install choice.', icon: 'search', command: { command: 'codeConductor.discoverPacks', title: 'Discover APM pack catalog' } },
-    { label: 'Validate catalog selection', description: 'on demand · metadata only', tooltip: 'Paste a compound version ID from catalog output. The CLI refetches canonical membership and validates package metadata. Validation does not install a package or establish runtime eligibility.', icon: 'verified', command: { command: 'codeConductor.validatePackSelection', title: 'Validate APM catalog selection' } },
+    { label: 'Validate catalog selection', description: 'on demand · metadata only', tooltip: 'Paste a compound version ID from catalog output. The CLI refetches canonical membership and validates package metadata. Validation does not install a package or establish runtime eligibility. With optional knowledge on, you can then list the notes that declare the selected entry.', icon: 'verified', command: { command: 'codeConductor.validatePackSelection', title: 'Validate APM catalog selection' } },
   ];
   const apmAvailability = discovery?.commands.apm === true
     ? `APM CLI was found at ${discovery.capturedAt}; use Doctor/Refresh to verify current availability.`
@@ -522,16 +526,19 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
       // Never "match" for files that were not compared: past the check limit, or listed without a hash.
       const partial = drift ? [drift.limited ? 'check limit reached' : '', drift.unhashed ? `${drift.unhashed} without a hash` : ''].filter(Boolean).join(', ') : '';
       const files = !drift ? 'no recorded hashes' : differing ? `${differing} file(s) differ from the lock` : partial ? `${drift.checked} checked match the lock (${partial})` : 'files match the lock';
+      const knowledgeLink = packKnowledgeLink(pack.reference, knowledgeHost());
       return {
         label: printable(pack.name, 80, false), description: `${pack.state} · ${pack.commit?.slice(0, 12) ?? 'no locked commit'} · ${files}`,
         tooltip: `Declared: ${printable(pack.reference, 300, false)}. ${!drift ? 'The lock records no file hashes for this pack.' : differing ? `${drift.changed.length} changed, ${drift.missing.length} missing, ${drift.unreadable.length} unsafe or unreadable. Click for the list and how to restore them.` : partial ? `The ${drift.checked} files checked hold the bytes the lock records; ${partial}, so not every deployed file was compared.` : `All ${drift.checked} deployed files hold the bytes the lock records.`} A content comparison, not an audit.`,
         icon: pack.state === 'mismatch' || pack.state === 'unsupported' || differing ? 'warning' : 'package', command: inspect,
+        // Optional knowledge backlink (#248): notes that declare this exact package reference. Nothing with knowledge off.
+        ...(knowledgeLink ? { children: [{ label: 'Related knowledge', description: 'notes that declare this pack', icon: 'book', tooltip: knowledgeLink.tooltip, command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, knowledgeLink.key] } }] } : {}),
       };
     }),
     { label: 'Targets', description: inventory.targets.map((target) => printable(target, 40)).join(', ') || 'none', icon: 'symbol-array', command: openFile(root, 'apm.yml', 'Open apm.yml') },
     // Optional knowledge backlinks (#141): notes that declare the pack manifest as a source. Nothing is shown with knowledge off.
     // Only where knowledge can run (trusted local Linux), so the row never leads to an unsupported-host warning.
-    ...(knowledgeEnabled() && inventory.manifestSha256 && vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux' ? [{ label: 'Related knowledge', description: 'notes that declare apm.yml', icon: 'book', tooltip: 'List the local knowledge notes that declare apm.yml as a source, and open one. Notes are navigation only: they are not audit evidence and grant no install or runtime authority. Notes cannot declare individual packs or their projected files.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, 'file:apm.yml'] } } satisfies Node] : []),
+    ...(knowledgeHostSupported(knowledgeHost()) && inventory.manifestSha256 ? [{ label: 'Related knowledge', description: 'notes that declare apm.yml', icon: 'book', tooltip: 'List the local knowledge notes that declare apm.yml as a source, and open one. Notes are navigation only: they are not audit evidence and grant no install or runtime authority. Notes about one pack are listed under that pack; projected files cannot be declared.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, 'file:apm.yml'] } } satisfies Node] : []),
     { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux or WSL', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
     ...installActions,
     { label: 'Audit', description: `${verifiedText} · ${auditUnavailable ?? 'run explicitly'}`, tooltip: `${verifiedTooltip} ${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : auditHostUnavailable ? `The pack audit ${auditHostUnavailable}. No APM process was started.` : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
@@ -1352,6 +1359,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     : source.state === 'stale' ? 'the file changed since the note recorded it'
       : source.state === 'broken' ? 'missing, blocked or unreadable'
         : source.kind === 'run' ? 'a run reference; it is not readiness evidence'
+          : source.kind === 'pack' ? 'a pack reference; not an install, audit or runtime claim'
           : source.kind === 'file' ? 'not checked here; the scan read budget was reached' : 'not verified here; GitHub owns its state';
   const sourceLabel = (source: Pick<KnowledgeSource, 'kind' | 'path' | 'id'>): string => printable(source.kind === 'file' ? source.path ?? '' : source.id ?? '', 120, false);
   /** Open a checked note or source in the editor, and show it only when the editor holds the bytes that were checked. */
@@ -1383,6 +1391,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await showVerified(target.path, target.sha256, unchanged);
     } else if (target.type === 'github') {
       await vscode.env.openExternal(vscode.Uri.parse(target.url));
+    } else if (target.type === 'pack') {
+      const inspect = await vscode.window.showInformationMessage(`The note declares the pack ${printable(target.reference, 200, false)}. A pack reference is navigation only: it does not show that the pack is installed, audited or allowed to run.`, 'Inspect packs');
+      if (inspect && unchanged()) await vscode.commands.executeCommand('codeConductor.inspectPacks');
     } else if (validRunId(target.id) && currentRunScope(storedManifest(target.id), r) !== 'hidden') {
       await openRunSummary(target.id);
     } else {
@@ -1526,6 +1537,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return;
     }
     await runCli(context, r, ['apm-catalog', '--repo', r, '--select', selection], 'Architect Code Conductor APM Catalog Selection Validation');
+    // Optional knowledge backlink (#248) for the selected entry; offered only with knowledge on and a supported host.
+    const link = packKnowledgeLink(catalogSelectionReference(selection), knowledgeHost());
+    if (!link) return;
+    const open = await vscode.window.showInformationMessage('Notes can declare this catalog entry by its package reference. Listing them is navigation only: it does not depend on the validation result and does not install, audit or trust the pack.', 'Related knowledge');
+    if (open && sameRepository(root(), r)) await vscode.commands.executeCommand('codeConductor.knowledge', undefined, link.key);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.inspectOrchestrator', async () => {
     const r = await requireRoot(); if (!r) return;

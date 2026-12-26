@@ -13,6 +13,10 @@
     "./pack-state": {
       "types": "./dist/pack-state.d.ts",
       "default": "./dist/pack-state.js"
+    },
+    "./pack-reference": {
+      "types": "./dist/pack-reference.d.ts",
+      "default": "./dist/pack-reference.js"
     }
   },
   "dependencies": {

@@ -6,11 +6,12 @@ import { parseDocument } from 'yaml';
 import { isSensitiveRepositoryPath, redactSecrets, githubOriginRepository, gitTopLevel } from '@code-conductor/git';
 import { DESCRIPTOR_LOCATION_SUPPORTED, readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
 import { knowledgeDate, openTaskLines } from './review.js';
+import { parsePackReference } from '@code-conductor/apm-adapter/pack-reference';
 
 const KINDS = ['project', 'repository', 'decision', 'issue', 'pr', 'agent', 'skill', 'pack', 'task', 'run', 'evidence', 'lesson'];
 const EDGES = ['depends_on', 'uses', 'implements', 'decided_by', 'validated_by', 'related_to'];
 export interface VaultConnection { vault: string; folder: string; repository: string }
-export interface KnowledgeSource { kind: 'file' | 'issue' | 'pr' | 'run'; path?: string; sha256?: string; id?: string; state: 'locally_matched' | 'stale' | 'broken' | 'unverified' }
+export interface KnowledgeSource { kind: 'file' | 'issue' | 'pr' | 'run' | 'pack'; path?: string; sha256?: string; id?: string; state: 'locally_matched' | 'stale' | 'broken' | 'unverified' }
 /** A note's own receipt (ADR 0025). Every field is the note's claim; `checked` is human-attested, never a check Code Conductor made. */
 export interface KnowledgeReceipt { status: 'active' | 'superseded' | 'unchecked'; checked?: string; url?: string; recheck?: string; topic?: string; supersedes?: string; superseded_by?: string }
 /** A human-recorded decision (ADR 0025): when it was made, why, and when to revisit it. */
@@ -193,6 +194,8 @@ function sourceReference(value: unknown): KnowledgeSourceReference {
   }
   if (typeof value.kind === 'string' && ['issue', 'pr'].includes(value.kind) && plain(value.id) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}$/.test(value.id)) return { kind: value.kind as 'issue' | 'pr', id: value.id };
   if (value.kind === 'run' && plain(value.id, 160) && /^[A-Za-z0-9_-]+$/.test(value.id)) return { kind: 'run', id: value.id };
+  // A pack by its declared package reference (ADR 0029): navigation only, never install, audit or runtime state.
+  if (value.kind === 'pack' && plain(value.id, 300) && parsePackReference(value.id)) return { kind: 'pack', id: value.id };
   throw new Error('Unsupported source.');
 }
 /** A note's metadata breaks a documented format rule. The message names the rule and holds no note content, so it is shown with the note's path. */
@@ -254,7 +257,7 @@ function note(metadata: ParsedKnowledgeMetadata | undefined, path: string, sha25
   if (!metadata || realpathSync(metadata.repository) !== repository) return undefined;
   const sources = metadata.sources.map((source): KnowledgeSource => {
     if (source.kind === 'file') return { ...source, state: readSource(source.path!, source.sha256!) };
-    if (source.kind !== 'run' && source.id!.split('#')[0]!.toLowerCase() !== githubRepository()) throw new Error('Unsupported source.');
+    if ((source.kind === 'issue' || source.kind === 'pr') && source.id!.split('#')[0]!.toLowerCase() !== githubRepository()) throw new Error('Unsupported source.');
     return { ...source, state: 'unverified' };
   });
   const result: KnowledgeNote = { id: metadata.id, kind: metadata.kind, title: basename(path, '.md'), path, sha256, observedAt: new Date().toISOString(), sources, edges: metadata.edges.map((edge) => ({ ...edge, state: sources[edge.source]!.state })) };
@@ -447,9 +450,9 @@ export function resolveKnowledgeRelation(connection: VaultConnection, relation: 
   const destination = relation.direction === 'outgoing' ? currentTarget : currentSource;
   return safeCanonical(storedConnection(connection).vault, destination.path);
 }
-/** A stable key for one declared source: `file:<path>`, `issue:<owner/repo#n>`, `pr:<owner/repo#n>` or `run:<id>`. */
+/** A stable key for one declared source: `file:<path>`, `issue:<owner/repo#n>`, `pr:<owner/repo#n>`, `run:<id>` or `pack:<reference>`. */
 export function knowledgeSourceKey(source: Pick<KnowledgeSource, 'kind' | 'path' | 'id'>): string {
-  // GitHub owners and repository names ignore case; paths and run identifiers do not.
+  // GitHub owners, repository names and pack references ignore case; paths and run identifiers do not.
   return source.kind === 'file' ? `file:${source.path}` : source.kind === 'run' ? `run:${source.id}` : `${source.kind}:${source.id?.toLowerCase()}`;
 }
 export interface KnowledgeSourceEntry { key: string; source: Omit<KnowledgeSource, 'state' | 'sha256'>; states: KnowledgeSource['state'][]; notes: KnowledgeNote[] }
@@ -472,7 +475,8 @@ export function notesForSource(index: KnowledgeIndex, key: string): KnowledgeNot
 export type KnowledgeSourceTarget =
   | { type: 'file'; path: string; state: KnowledgeSource['state']; sha256: string }
   | { type: 'github'; url: string; state: KnowledgeSource['state'] }
-  | { type: 'run'; id: string; state: KnowledgeSource['state'] };
+  | { type: 'run'; id: string; state: KnowledgeSource['state'] }
+  | { type: 'pack'; reference: string; state: KnowledgeSource['state'] };
 /**
  * Re-index, require the note unchanged, and resolve one of its declared sources to a fixed native destination:
  * a repository file (canonical, no symlinks, inside the repository), a GitHub issue or pull request URL built from
@@ -495,6 +499,7 @@ export function resolveKnowledgeSource(connection: VaultConnection, selected: Kn
     return { type: 'file', path, state: source.state, sha256 };
   }
   if (source.kind === 'run') return { type: 'run', id: source.id!, state: source.state };
+  if (source.kind === 'pack') return { type: 'pack', reference: source.id!, state: source.state };
   const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})$/.exec(source.id!);
   if (!match || match[1] === '.' || match[1] === '..' || match[2] === '.' || match[2] === '..') throw new Error('Unsupported source.');
   return { type: 'github', url: `https://github.com/${match[1]}/${match[2]}/${source.kind === 'pr' ? 'pull' : 'issues'}/${match[3]}`, state: source.state };

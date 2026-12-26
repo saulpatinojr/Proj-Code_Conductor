@@ -68,13 +68,17 @@ rather than the VS Code command; see the [dogfood walkthrough](KNOWLEDGE-WALKTHR
      Its state there is not checked.
    - **A run** opens its read-only summary, only when that run is recorded for this
      repository.
+   - **A pack** shows its package reference and offers the read-only pack inventory; it
+     makes no install, audit or runtime claim.
 6. **Find Knowledge by Source** (Workstation → Knowledge → **Find knowledge by source**)
    lists every source the indexed notes declare, with how many notes declare it, then the
    notes for the one you choose. **Find Knowledge for Active File** does the same for the
    repository file open in the editor, such as an ADR. A run's **Related knowledge** does
    it for that run, and the Packs **Related knowledge** row does it for `apm.yml`, the
-   pack manifest (#142). Notes cannot declare an individual pack or its projected files,
-   which live under dot folders the index refuses, so pack notes link to the manifest.
+   pack manifest (#142). Projected pack files live under dot folders the index refuses,
+   so a note names a pack by a `pack` source instead (#248): each pack row then has a
+   **Related knowledge** child listing the notes that declare its exact reference, and
+   **Validate catalog selection** offers the same for the selected catalog entry.
 7. **Search Knowledge Note Text** (Workstation → Knowledge → **Search note text**, shown
    while connected) asks for 2 to 100 characters, indexes on demand, then re-reads each
    indexed note through the same scoped, bounded read and matches its title or body
@@ -126,6 +130,8 @@ code_conductor:
       id: owner/repository#7
     - kind: run
       id: CC-example
+    - kind: pack
+      id: hybridcloudworks/Proj-AgentPacks/example-pack#0000000000000000000000000000000000000000
   edges:
     - kind: decided_by
       target: project-overview
@@ -139,6 +145,11 @@ if it contains only digits so YAML keeps it a string. GitHub identity must match
 the selected repository's official GitHub `origin`; issue/PR existence/status
 remains unverified. Missing or unsupported origins cannot establish association.
 Run IDs remain unverified navigation references and are never treated as readiness.
+A `pack` source names one pack by its package reference,
+`hybridcloudworks/Proj-AgentPacks/<pack>#<40-hex-commit>`, exactly as `apm.yml` declares
+it or the catalog reports it ([ADR 0029](adr/0029-pack-knowledge-sources.md), Proposed).
+It is always `unverified`: nothing is read or fetched for it, and it does not show that
+the pack is installed, locked, audited or allowed to run.
 
 Node kinds: project, repository, decision, issue, pr, agent, skill, pack, task, run,
 evidence and lesson. Edge kinds: depends_on, uses, implements, decided_by,

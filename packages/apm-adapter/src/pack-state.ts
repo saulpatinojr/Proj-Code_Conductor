@@ -5,6 +5,7 @@ import { parseDocument } from 'yaml';
 import { conductorHome } from '@code-conductor/core/home';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
 import { SUPPORTED_APM_VERSION, readableLockFormat } from './pins.js';
+import { parsePackReference } from './pack-reference.js';
 
 export interface PackRecord { reference: string; name: string; commit?: string; version?: string; state: 'declared' | 'locked' | 'mismatch' | 'unsupported'; projections: string[]; fileHashes?: Record<string, string> }
 export interface PackInventory { manifestSha256?: string; lockSha256?: string; apmVersion?: string; targets: string[]; packs: PackRecord[]; diagnostics: string[] }
@@ -39,7 +40,8 @@ export function packInventory(root: string): PackInventory {
     const locked = lock?.value.dependencies;
     if (locked !== undefined && (!Array.isArray(locked) || locked.length > 1000 || !locked.every(object))) throw new Error('Unsupported lock dependency list.');
     for (const reference of strings(declared)) {
-      const match = /^hybridcloudworks\/Proj-AgentPacks\/([a-z0-9-]+)#([a-f0-9]{40})$/i.exec(reference);
+      const parsed = parsePackReference(reference);
+      const match = parsed ? [reference, parsed.name, parsed.commit] as const : undefined;
       if (!match) { result.packs.push({ reference: 'Unsupported reference (inspect apm.yml)', name: 'Unsupported package reference', state: 'unsupported', projections: [] }); continue; }
       const candidates = (locked as Record<string, unknown>[] | undefined)?.filter((item) => item.virtual_path === match[1]) ?? [];
       if (candidates.length > 1) throw new Error('Ambiguous lock association.');
