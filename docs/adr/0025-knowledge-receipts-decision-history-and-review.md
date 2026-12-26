@@ -155,7 +155,8 @@ automatically logged decisions rather than human-recorded ones.
 - Run decisions stay in the run store. A person who wants a decision note for a run writes
   one and cites the run.
 - Windows, macOS and remote hosts remain refused for indexing, and therefore for the review
-  and cited results, as under ADR 0016.
+  and cited results, as under ADR 0016 (since [ADR 0032](0032-remote-wsl-knowledge-and-windows-ci.md),
+  a Remote - WSL window whose extension host is Linux is supported).
 
 ## Validation
 

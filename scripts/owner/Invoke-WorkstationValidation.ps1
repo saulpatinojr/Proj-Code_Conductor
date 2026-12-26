@@ -174,7 +174,8 @@ if ($PackageDirectory) {
         $path = Join-Path $PackageDirectory $file
         $hashOk = (Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash -eq $expected
         $lines.Add("sha256 $file : $(if ($hashOk) { 'OK' } else { 'FAILED' })")
-        if ($file -notmatch '^code-conductor-(?<version>\d+\.\d+\.\d+)(\.vsix|\.cdx\.json)$') { $ok = $false; $lines.Add("attestation $file : not a release file name"); continue }
+        # The package, its SBOM and (from ADR 0034) the standalone CLI asset.
+        if ($file -notmatch '^code-conductor-(?:(?<version>\d+\.\d+\.\d+)(?:\.vsix|\.cdx\.json)|ccon-(?<version>\d+\.\d+\.\d+)\.tar\.gz)$') { $ok = $false; $lines.Add("attestation $file : not a release file name"); continue }
         $tag = "v$($Matches.version)"
         $verify = Invoke-Native -FilePath 'gh' -ArgumentList @('attestation', 'verify', $path, '--repo', $GitHubRepository,
             '--cert-identity', "https://github.com/$GitHubRepository/.github/workflows/release.yml@refs/tags/$tag",

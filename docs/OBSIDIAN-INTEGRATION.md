@@ -20,8 +20,8 @@ To create the layer in a new vault:
    which must be on your PATH. Start Obsidian and leave it running. The CLI would start
    it, but Code Conductor ends each CLI command's process group when the command exits,
    which could close an Obsidian started that way.
-2. In a trusted local Linux workspace (not a remote window, so not VS Code's Remote - WSL
-   window), run **Set Up Knowledge Vault** (or Workstation →
+2. In a trusted Linux workspace, either local or VS Code's Remote - WSL window
+   ([ADR 0032](adr/0032-remote-wsl-knowledge-and-windows-ci.md)), run **Set Up Knowledge Vault** (or Workstation →
    Knowledge → **Set up an empty vault**) and choose that folder. It must be outside the
    repository and hold nothing but `.obsidian`.
 3. Read the preview: the full text of `Project overview.md`, `Decisions.md` and
@@ -42,7 +42,7 @@ rather than the VS Code command; see the [dogfood walkthrough](KNOWLEDGE-WALKTHR
 
 ## Connect and browse
 
-1. In a trusted local Linux workspace, run **Connect Knowledge Vault**.
+1. In a trusted local Linux workspace or Remote - WSL window, run **Connect Knowledge Vault**.
 2. Select an existing vault and a contained non-hidden folder for this repository.
    Connection stores only paths in VS Code workspace state and performs no scan.
 3. Run **Browse Knowledge** or click **Knowledge** in Workstation. Indexing is
@@ -105,9 +105,23 @@ resource. GitHub references may trigger one safe local Git origin query, limited
 to two seconds and 4 KiB, only during explicit browsing. Git/GitHub, approved ADRs,
 runtime evidence and APM remain authoritative; notes cannot change their state.
 
-Existing-note updates are not available. [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
-proposes review and confirmation of updates to one managed block. It is pending
-owner confirmation and verification that a competing editor cannot be overwritten.
+### Review an update to an existing note
+
+**Review Managed Knowledge Update** is registered in the Command Palette when
+knowledge is enabled and the selected repository is connected in a trusted,
+local Linux workspace. **It does not write on current hosts.** It refuses
+before reading or previewing a note because the extension cannot exclude
+competing saves from editors or sync clients and verify metadata preservation.
+
+The accepted design in [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
+requires a note with one deliberately enrolled managed block. On a host with
+verified writer exclusion, place the replacement body in an untitled Plain
+Text editor (empty or ending in a newline), run the command and select the
+indexed note. Review the exact path, literal removed and added lines, and
+SHA-256 in the plain-text preview, then explicitly confirm. Only that block
+changes; annotations, frontmatter and receipts are preserved. Declining or
+changing the note after preview prevents replacement. No Obsidian CLI command
+is run.
 
 ### Related knowledge for a named specialist
 
@@ -157,7 +171,7 @@ remains unverified. Missing or unsupported origins cannot establish association.
 Run IDs remain unverified navigation references and are never treated as readiness.
 A `pack` source names one pack by its package reference,
 `hybridcloudworks/Proj-AgentPacks/<pack>#<40-hex-commit>`, exactly as `apm.yml` declares
-it or the catalog reports it ([ADR 0029](adr/0029-pack-knowledge-sources.md), Proposed).
+it or the catalog reports it ([ADR 0029](adr/0029-pack-knowledge-sources.md), Accepted).
 It is always `unverified`: nothing is read or fetched for it, and it does not show that
 the pack is installed, locked, audited or allowed to run.
 
@@ -282,8 +296,18 @@ Limits: 200 Markdown files, 400 traversed entries, depth 8, 64 KiB per read,
 Directory iteration is bounded. Failed/invalid UTF-8 reads reserve their allowance
 rather than bypassing the budget. Repeated source reads share a per-scan hash cache.
 
-Windows, macOS and remote/virtual indexing fail explicitly. URI serialization and
-Windows path encoding have unit coverage, run on Windows on 2026-12-13. They have no
+Supported hosts ([ADR 0032](adr/0032-remote-wsl-knowledge-and-windows-ci.md)): a trusted
+workspace whose extension host is Linux, in a local window or a Remote - WSL window. In WSL
+the same descriptor-checked reads and symlink, hard-link, traversal, credential and
+dot-folder checks apply; a vault under `/mnt/c` is read with them too, and refused where
+the mount cannot satisfy one. Setup in WSL needs an `obsidian` on the WSL `PATH` that passes
+the same ownership checks. SSH, Dev Containers, Codespaces, tunnels and any other remote,
+native Windows and macOS are refused, and the warning names the reason. WSL support is
+implemented and unit-tested but not yet walked through in a real Remote - WSL window.
+
+Windows and macOS indexing fail explicitly. URI serialization and
+Windows path encoding have unit coverage, run on Windows on 2026-12-13 and in the
+`knowledge-windows` CI job since ADR 0032. They have no
 installed-client evidence on Windows. On Linux, a real Obsidian 1.15.1 opened the exact note from the
 URI, after VS Code's opener re-encoding ([walkthrough](KNOWLEDGE-WALKTHROUGH.md)). Because
 indexing is refused on Windows, the editor fallback for an absent Obsidian cannot be reached

@@ -70,8 +70,13 @@ export interface ManagedKnowledgeWriteHost {
   currentConnection(): VaultConnection | undefined;
   /** Present the exact diff as inert text and return its digest only after a fresh, explicit human confirmation. */
   previewAndConfirm(preview: ManagedKnowledgePreview): Promise<string | undefined>;
-  /** Hold exclusive access against all note/path writers, including external editors, until commit returns. */
+  /** Exclude all note/path writers until commit returns; refuse unless filesystem metadata can be preserved. */
   withExclusiveWriter?(absolutePath: string, commit: () => void): void;
+}
+
+export function managedKnowledgeWriter(): ManagedKnowledgeWriteHost['withExclusiveWriter'] {
+  // The VS Code host cannot exclude Obsidian and sync clients or verify metadata preservation.
+  return undefined;
 }
 
 const sameConnection = (a: VaultConnection, b: VaultConnection) =>
@@ -149,7 +154,7 @@ function replaceNote(before: ReturnType<typeof snapshot>, after: string, recheck
   } finally { closeSync(dir); }
 }
 
-/** Proposed in ADR 0030; no product caller or Obsidian CLI write. */
+/** ADR 0030: preview and replace only one enrolled block, without using the Obsidian CLI. */
 export async function reviewManagedKnowledgeUpdate(
   host: ManagedKnowledgeWriteHost, selected: Pick<KnowledgeNote, 'path' | 'sha256'>, replacement: string,
 ): Promise<'updated' | 'declined' | 'unchanged'> {

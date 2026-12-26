@@ -333,7 +333,8 @@ Customer-facing distribution targets:
 - Marketplace pre-release channel for beta/RC testing;
 - VSIX for offline/enterprise/manual installation;
 - GitHub Releases for auditable release history/artifacts;
-- optional `ccon` CLI distribution under the same version/release policy.
+- optional `ccon` CLI distribution under the same version/release policy, as a GitHub
+  release asset only (ADR 0034).
 
 Production artifacts must be CI-built and traceable to source/release provenance before public release.
 

@@ -127,6 +127,10 @@
         "title": "Architect Code Conductor: Review Knowledge"
       },
       {
+        "command": "codeConductor.updateManagedKnowledge",
+        "title": "Architect Code Conductor: Review Managed Knowledge Update"
+      },
+      {
         "command": "codeConductor.knowledgeBySource",
         "title": "Architect Code Conductor: Find Knowledge by Source"
       },
@@ -326,6 +330,10 @@
         {
           "command": "codeConductor.reviewKnowledge",
           "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.updateManagedKnowledge",
+          "when": "config.codeConductor.knowledge.enabled && isWorkspaceTrusted && codeConductor.canReviewManagedKnowledgeUpdate"
         },
         {
           "command": "codeConductor.knowledgeBySource",

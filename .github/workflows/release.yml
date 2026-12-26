@@ -1,8 +1,11 @@
 name: Release
 
 # Builds, tests and attests a release candidate from a version tag on main, and drafts a
-# GitHub release for a person to review and publish. Nothing is published to the
-# Marketplace here; see docs/RELEASE.md. Each job holds only the access it needs: the
+# GitHub release for a person to review and publish. An odd minor version (0.3.*) is a
+# Marketplace pre-release, an even one (0.2.*) a release; the candidate job derives the
+# channel once and the later jobs only read it. Nothing is published to the Marketplace
+# without the `marketplace` environment's approval; see docs/RELEASE.md. The standalone
+# `ccon` CLI is a release asset only. Each job holds only the access it needs: the
 # build, which runs dependency code, cannot sign; the signer runs no repository code; and
 # the draft job checks the signature before it writes anything.
 on:
@@ -23,6 +26,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      # The release channel, derived once from apps/vscode/package.json (scripts/release-channel.mjs):
+      # an odd minor version is a Marketplace pre-release, an even one a release.
+      version: ${{ steps.channel.outputs.version }}
+      prerelease: ${{ steps.channel.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +62,12 @@ jobs:
             echo "::error::Set the VSCE_PUBLISHER repository variable to the Marketplace publisher ID (docs/RELEASE.md)."
             exit 1
           fi
+      - name: Derive the release channel from the extension version
+        id: channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release-channel.mjs | tee -a "$GITHUB_OUTPUT"
       - uses: microsoft/apm-action@64544310be26812256300543071bfbaa8bc93aad # v1.12.0
         with:
           apm-version: '0.40.0'
@@ -66,9 +80,18 @@ jobs:
       - run: npm test
       - run: node packages/cli/dist/index.js validate .
       - name: Package the extension
-        run: npm run package:vscode
+        shell: bash
         env:
           VSCE_PUBLISHER: ${{ vars.VSCE_PUBLISHER }}
+          PRERELEASE: ${{ steps.channel.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # package-vscode.mjs refuses a flag that disagrees with the version's channel.
+          if [ "$PRERELEASE" = true ]; then
+            npm run package:vscode -- --pre-release
+          else
+            npm run package:vscode
+          fi
       - name: Install the package outside the checkout and run it against an unrelated folder
         shell: bash
         run: |
@@ -77,29 +100,62 @@ jobs:
           mkdir -p "$install"
           unzip -q release/code-conductor-*.vsix -d "$install"
           node scripts/smoke-vscode-bundle.mjs --extension "$install/extension"
+      - name: Build the standalone CLI asset from that package and run it outside the checkout
+        shell: bash
+        env:
+          VERSION: ${{ steps.channel.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The CLI is the ccon runtime from the package just tested, not a second build.
+          stage="$RUNNER_TEMP/cli-stage"
+          mkdir -p "$stage" "$RUNNER_TEMP/cli-asset"
+          node scripts/package-cli.mjs --extension "$RUNNER_TEMP/vsix-install/extension" --out "$stage"
+          name="code-conductor-ccon-$VERSION"
+          # Reproducible archive: sorted names, fixed owner, the commit's time, no gzip timestamp.
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct "$GITHUB_SHA")" \
+            -C "$stage" -cf - "$name" | gzip -n > "$RUNNER_TEMP/cli-asset/$name.tar.gz"
+          check="$RUNNER_TEMP/cli-check"
+          mkdir -p "$check"
+          tar -xzf "$RUNNER_TEMP/cli-asset/$name.tar.gz" -C "$check"
+          node scripts/smoke-vscode-bundle.mjs --cli "$check/$name" --expect-version "$VERSION"
+          reported="$(cd "$check" && node "$name/dist/ccon.js" version)"
+          if [ "$reported" != "$VERSION" ]; then
+            echo "::error::The CLI asset reports version $reported, but apps/vscode/package.json is $VERSION."
+            exit 1
+          fi
       - name: Write the SBOM, checksums and release notes
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
+          PRERELEASE: ${{ steps.channel.outputs.prerelease }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/release-candidate"
           mkdir -p "$out"
           cp release/code-conductor-*.vsix "$out/"
+          cp "$RUNNER_TEMP"/cli-asset/code-conductor-ccon-*.tar.gz "$out/"
           node scripts/release-sbom.mjs "$out/code-conductor-${TAG#v}.cdx.json"
           cd "$out"
           sha256sum code-conductor-* > SHA256SUMS
           {
             echo "Release candidate for $TAG, built and tested from $GITHUB_SHA by the Release workflow."
             echo
+            if [ "$PRERELEASE" = true ]; then
+              echo 'This is a **pre-release** (odd minor version). In VS Code, choose **Switch to Pre-Release Version** on the extension to opt in, and **Switch to Release Version** to leave (docs/RELEASE.md).'
+              echo
+            fi
+            echo "Files: the extension package (code-conductor-${TAG#v}.vsix), the standalone \`ccon\` CLI (code-conductor-ccon-${TAG#v}.tar.gz, run with Node 22 or newer: \`node code-conductor-ccon-${TAG#v}/dist/ccon.js version\`) and the SBOM."
+            echo
             echo 'Verify before installing (docs/RELEASE.md):'
             echo
             echo '```sh'
             echo 'sha256sum -c SHA256SUMS'
-            echo "gh attestation verify code-conductor-${TAG#v}.vsix --repo $REPOSITORY \\"
-            echo "  --cert-identity $GITHUB_SERVER_URL/$REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG \\"
-            echo "  --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA --deny-self-hosted-runners"
+            for file in "code-conductor-${TAG#v}.vsix" "code-conductor-ccon-${TAG#v}.tar.gz"; do
+              echo "gh attestation verify $file --repo $REPOSITORY \\"
+              echo "  --cert-identity $GITHUB_SERVER_URL/$REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG \\"
+              echo "  --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA --deny-self-hosted-runners"
+            done
             echo '```'
           } > NOTES.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -131,10 +187,11 @@ jobs:
           subject-path: |
             candidate/code-conductor-*.vsix
             candidate/code-conductor-*.cdx.json
+            candidate/code-conductor-ccon-*.tar.gz
 
   draft:
     name: Draft GitHub release
-    needs: attest
+    needs: [candidate, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -152,9 +209,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.candidate.outputs.prerelease }}
         run: |
           set -euo pipefail
+          case "$PRERELEASE" in
+            true) channel=(--prerelease) ;;
+            false) channel=() ;;
+            *) echo "::error::The candidate job reported no release channel ($PRERELEASE)."; exit 1 ;;
+          esac
           sha256sum -c SHA256SUMS
+          # Exactly the files this release ships: one package, one CLI asset, one SBOM.
+          test -f "code-conductor-${TAG#v}.vsix"
+          test -f "code-conductor-ccon-${TAG#v}.tar.gz"
+          test -f "code-conductor-${TAG#v}.cdx.json"
+          files=(code-conductor-*)
+          test "${#files[@]}" -eq 3
           # A draft attaches to wherever the tag points when it is published, so the tag
           # must still name the commit that was built and attested.
           read -r type tagged < <(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')
@@ -173,7 +242,8 @@ jobs:
               --cert-identity "$GITHUB_SERVER_URL/$GH_REPO/.github/workflows/release.yml@refs/tags/$TAG" \
               --source-ref "refs/tags/$TAG" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
-          gh release create "$TAG" --draft --verify-tag --title "Code Conductor $TAG" --notes-file NOTES.md code-conductor-* SHA256SUMS
+          # Marked as a GitHub pre-release for an odd minor version (the candidate job's channel).
+          gh release create "$TAG" --draft "${channel[@]}" --verify-tag --title "Code Conductor $TAG" --notes-file NOTES.md code-conductor-* SHA256SUMS
 
   publish:
     name: Publish to the Marketplace
@@ -184,7 +254,7 @@ jobs:
     # The environment's required reviewer is the human approval before this external
     # side effect (D-022); the job waits there.
     if: vars.MARKETPLACE_PUBLISH == 'true'
-    needs: draft
+    needs: [candidate, draft]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -242,8 +312,16 @@ jobs:
           allow-no-subscriptions: true
       - name: Publish the verified package
         shell: bash
+        env:
+          PRERELEASE: ${{ needs.candidate.outputs.prerelease }}
         run: |
           set -euo pipefail
+          # An odd minor version was packaged as a pre-release and is published to that channel.
+          case "$PRERELEASE" in
+            true) channel=(--pre-release) ;;
+            false) channel=() ;;
+            *) echo "::error::The candidate job reported no release channel ($PRERELEASE)."; exit 1 ;;
+          esac
           # The locked vsce from node_modules, never a download; the package is published as
           # built, with the publisher the candidate job stamped into it.
-          npx --no-install vsce publish --azure-credential --packagePath candidate/code-conductor-*.vsix
+          npx --no-install vsce publish --azure-credential "${channel[@]}" --packagePath candidate/code-conductor-*.vsix

@@ -50,3 +50,47 @@ jobs:
         run: |
           test -f package-lock.json
           test -f apm.lock.yaml
+
+  # Windows runs only the knowledge and URI suites (#256, ADR 0032): the full suite exhausts memory on Windows.
+  # Linux-only knowledge tests stay skipped here and are reported as skipped; on Windows the refusal paths run instead.
+  knowledge-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Keep repository line endings
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck and build
+        run: npm run typecheck
+
+      - name: Knowledge and URI tests
+        run: >-
+          npx vitest run --reporter=verbose
+          tests/vscode/knowledge.test.ts
+          tests/vscode/knowledge-cache.test.ts
+          tests/vscode/knowledge-receipts.test.ts
+          tests/vscode/knowledge-review.test.ts
+          tests/vscode/knowledge-setup.test.ts
+          tests/vscode/knowledge-write.test.ts
+          tests/vscode/pack-knowledge.test.ts
+          tests/cli/knowledge.test.ts
+
+      # The cockpit's knowledge navigation, external-opener and remote-host refusal tests live in this
+      # large mocked-extension file; a separate process keeps the job's memory bounded.
+      - name: Knowledge navigation, URI opener and host refusal tests
+        run: npx vitest run --reporter=verbose tests/vscode/extension-events.test.ts

@@ -60,6 +60,10 @@ branch's, and a category a pull request skips leaves its `CodeQL` check neutral
 | `dependency-review` | Dependency review |
 | `Analyze javascript-typescript`, `Analyze actions` | CodeQL |
 
+The same `Code Conductor CI` workflow also runs `knowledge-windows`: the knowledge and URI
+suites on Windows (ADR 0032). It reports on every pull request, so it can be made required;
+whether to require it is the owner's decision once it has run green.
+
 Dependency review and CodeQL run for pull requests into `main` only. A stacked pull
 request that is retargeted to `main` gets them on its next push. Requiring branches to be
 up to date usually forces that push anyway.

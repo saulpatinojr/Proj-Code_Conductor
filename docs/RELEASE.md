@@ -1,10 +1,14 @@
 # Releases
 
-Implements #14. Decision: D-067. A release is one VS Code extension package (`.vsix`, see
-[`INSTALL.md`](INSTALL.md)). It is built from a version tag on `main`, tested, given a
-software bill of materials (SBOM) and a signed build-provenance attestation, and left as
-a **draft** GitHub release for a person to review and publish. Nothing is published to
-the Visual Studio Marketplace automatically.
+Implements #14 and #267. Decisions: D-067, D-093 ([ADR 0034](adr/0034-pre-release-channel-and-cli-asset.md)).
+A release is one VS Code extension package (`.vsix`, see [`INSTALL.md`](INSTALL.md)) and,
+beside it, the same build's `ccon` runtime as a standalone CLI archive. It is built from a
+version tag on `main`, tested, given a software bill of materials (SBOM) and a signed
+build-provenance attestation, and left as a **draft** GitHub release for a person to
+review and publish. An even minor version (`0.2.*`) is a release and an odd minor version
+(`0.3.*`) a Marketplace **pre-release** ([Versions](#versions)). Nothing is published to
+the Visual Studio Marketplace without a person's approval, and the CLI is published
+nowhere but the GitHub release.
 
 ## Prerequisites (repository settings)
 
@@ -32,24 +36,34 @@ sign nor write:
    - the tagged commit is on `main` (`refs/remotes/origin/main`, by its full name, so
      that a tag cannot impersonate the branch);
    - the `VSCE_PUBLISHER` repository variable names the Marketplace publisher.
+
+   It then derives the release channel from that version, once, with
+   `scripts/release-channel.mjs` (odd minor: pre-release). The later jobs only read the
+   result; none of them looks at the version again.
 2. It sets up the pinned APM CLI and audits the committed package, lockfile, policy and
    projections. It then installs the locked npm dependencies (`npm ci --ignore-scripts`,
    no dependency cache) and runs the dependency audit, typecheck, tests and repository
    validation.
-3. It packages the `.vsix` and runs the same installed-package smoke test as the release
-   preflight on every pull request (see [`INSTALL.md`](INSTALL.md#validation)).
-4. It writes:
+3. It packages the `.vsix`, with `vsce package --pre-release` for a pre-release
+   (`scripts/package-vscode.mjs` refuses a flag that disagrees with the version), and runs
+   the same installed-package smoke test as the release preflight on every pull request
+   (see [`INSTALL.md`](INSTALL.md#validation)).
+4. It builds the standalone CLI archive from that installed package, not from a second
+   build ([Standalone `ccon` CLI](#standalone-ccon-cli)), extracts it outside the
+   checkout and runs it against an unrelated folder. The job fails unless
+   `node <asset>/dist/ccon.js version` prints the version in `apps/vscode/package.json`.
+5. It writes:
    - the CycloneDX SBOM (`code-conductor-<version>.cdx.json`). This is npm's dependency
      graph of the two bundled workspaces, the extension and the `ccon` runtime, with
      development dependencies marked. The workflow fails if the SBOM does not list
      every package esbuild put in a bundle;
-   - `SHA256SUMS` for the package and the SBOM.
+   - `SHA256SUMS` for the package, the CLI archive and the SBOM.
 
 **Attest.** This job runs no repository code. It holds the signing permissions
 (`id-token`, `attestations: write`). It creates a
 [build-provenance attestation](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds)
-for the package and the SBOM with `actions/attest`, signed with a short-lived Sigstore
-certificate tied to this workflow run.
+for the package, the CLI archive and the SBOM with `actions/attest`, signed with a
+short-lived Sigstore certificate tied to this workflow run.
 
 **Draft.** This job also runs no repository or dependency code: only the pinned
 artifact download, the runner's `gh` and `sha256sum`. Its `contents: write` permission
@@ -57,10 +71,12 @@ could do more than create a release, which is why it runs nothing else. It:
 
 1. confirms the tag still points at the commit that was built, because a draft attaches
    to wherever the tag points when it is published;
-2. verifies each file's attestation against this workflow, this tag and this commit
+2. checks that the candidate holds exactly the package, the CLI archive and the SBOM,
+   and verifies each file's attestation against this workflow, this tag and this commit
    (below);
-3. creates a draft release holding the package, the SBOM, `SHA256SUMS` and verification
-   notes.
+3. creates a draft release holding the package, the CLI archive, the SBOM, `SHA256SUMS`
+   and verification notes. For an odd minor version the draft is marked as a GitHub
+   **pre-release**.
 
 The candidate files are also kept as a workflow artifact for 7 days. A file that carries
 an attestation has not been approved: install only what a person published as a
@@ -69,8 +85,13 @@ release.
 ## Cutting a release
 
 1. **Prepare the release in a pull request:**
+   - choose the version by channel: an **even** minor for a release (`0.2.2`, `0.4.0`),
+     an **odd** minor for a pre-release (`0.3.0`, `0.3.1`). A pre-release must be higher
+     than the latest release, and the next release higher than the latest pre-release,
+     because VS Code moves users to the highest version in their channel;
    - set `version` in `apps/vscode/package.json`, `packages/cli/package.json` and the `VERSION` constant in `packages/cli/src/index.ts` (the bundle smoke checks that `ccon version` equals the package version);
-   - move the `CHANGELOG.md` entries from **Unreleased** to a section for that version.
+   - move the `CHANGELOG.md` entries from **Unreleased** to a section for that version,
+     marked "(pre-release)" for an odd minor.
 2. Merge it after review and CI.
 3. Tag the merged commit on `main` and push the tag:
 
@@ -83,7 +104,8 @@ release.
 
 4. **Review the draft release:**
    - check the workflow run and its attestation;
-   - download the package and verify it as below;
+   - check the draft is marked **pre-release** exactly when the minor version is odd;
+   - download the package and the CLI archive and verify them as below;
    - install it on a clean machine ([`WORKSTATION-VALIDATION.md`](WORKSTATION-VALIDATION.md)).
 
    Then, just before you publish, confirm the tag still names the commit in the release
@@ -104,9 +126,49 @@ Extension versions are `MAJOR.MINOR.PATCH`. The Marketplace does not support sem
 pre-release suffixes, and VS Code updates users to the highest version available. The
 VS Code publishing guide therefore recommends an even minor number for releases and an
 odd one for pre-releases (for example `0.2.*` and `0.3.*`). Architect Code Conductor follows that
-convention. Pre-release packages (`vsce package --pre-release`) are not built yet
+convention: the Release workflow packages and publishes an odd minor version with
+`--pre-release` and marks its GitHub release as a pre-release
 ([publishing extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension),
-"Pre-release extensions").
+"Pre-release extensions"; checked 2026-12-26). `vsce publish --pre-release` also refuses a
+package that was not packaged as a pre-release.
+
+## Pre-release channel (testers)
+
+Pre-releases go to the same Marketplace listing as releases. A tester opts in per
+machine, in VS Code:
+
+1. Open the Extensions view and select Architect Code Conductor.
+2. Choose **Switch to Pre-Release Version**. VS Code installs the newest pre-release and
+   keeps that installation on the pre-release channel; it still updates to a higher
+   release if one appears.
+3. To leave, choose **Switch to Release Version** on the same page. VS Code installs the
+   newest release.
+
+From the command line, `code --install-extension <publisher>.code-conductor-vscode --pre-release`
+installs the pre-release. A pre-release `.vsix` from a GitHub release is installed and
+verified like any other package. Local evidence and settings are not version-specific
+([`INSTALL.md`](INSTALL.md#update)), so switching in either direction needs no migration.
+
+## Standalone `ccon` CLI
+
+Each GitHub release also carries `code-conductor-ccon-<version>.tar.gz`: the `ccon`
+runtime from that release's `.vsix`, for use without VS Code. It is a release asset only;
+it is not published to npm or any other registry. It holds one folder,
+`code-conductor-ccon-<version>/`, with `dist/ccon.js`, the packaged defaults and schema it
+reads from beside `dist/`, the license and a private `package.json` (ES module, the same
+version). It needs Node.js 22 or newer and no `npm install`:
+
+```sh
+sha256sum -c SHA256SUMS
+gh attestation verify code-conductor-ccon-<version>.tar.gz --repo saulpatinojr/Proj-Code_Conductor \
+  --cert-identity https://github.com/saulpatinojr/Proj-Code_Conductor/.github/workflows/release.yml@refs/tags/v<version> \
+  --source-ref refs/tags/v<version> --source-digest <commit> --deny-self-hosted-runners
+tar -xzf code-conductor-ccon-<version>.tar.gz
+node code-conductor-ccon-<version>/dist/ccon.js version   # prints <version>
+```
+
+Keep the folder together: the runtime finds its defaults and schema relative to
+`dist/ccon.js`. Its version is always the extension's; there is no separate CLI version.
 
 `engines.vscode` is the oldest VS Code the extension supports. `@types/vscode` is kept at
 that same version, so the extension cannot compile against newer APIs. Packaging (vsce)
@@ -194,7 +256,8 @@ external side effect. It checks the candidate again (checksums, the attestation 
 this workflow, tag and commit, and that the tag still names the built commit), signs in
 to Entra ID with `azure/login`, and publishes the verified `.vsix` with the repository's
 locked `@vscode/vsce` (`vsce publish --azure-credential --packagePath`, via
-`npx --no-install`). It runs no repository script. Approve it only after reviewing the
+`npx --no-install`, with `--pre-release` for an odd minor version). It runs no
+repository script. The CLI archive is never published here. Approve it only after reviewing the
 draft release as described above; declining leaves the draft and the attestation in
 place and publishes nothing. There is no personal access token anywhere in this flow;
 Azure DevOps retires global personal access tokens on December 1, 2026.

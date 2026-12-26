@@ -1,6 +1,6 @@
 # ADR 0029 - Notes can declare a pack by its package reference
 
-- **Status:** Proposed, pending owner confirmation. The owner asked for issue #248 and was unavailable to approve this knowledge-model change; the coordinating session proceeded on its recommendation (yes, as navigation only). Confirm or reject before release.
+- **Status:** Accepted (owner-confirmed 2026-12-26)
 - **Date:** 2026-12-26
 - **Scope:** optional knowledge layer; Packs view and catalog selection in the VS Code cockpit
 - **Amends:** ADR 0016 (items 4, 5 and 7, and the source limits)

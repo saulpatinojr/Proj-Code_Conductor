@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { extensionVersion, isPreRelease } from './release-channel.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const appRoot = join(root, 'apps', 'vscode');
@@ -10,6 +11,18 @@ const publisher = process.env.VSCE_PUBLISHER?.trim();
 
 if (!publisher) throw new Error('VSCE_PUBLISHER is required. Configure the intended Marketplace publisher ID before packaging.');
 if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(publisher)) throw new Error(`VSCE_PUBLISHER contains unsupported characters: ${publisher}`);
+
+// `--pre-release` must agree with the version's channel (scripts/release-channel.mjs), so a
+// release is never packaged as a pre-release or the other way round.
+const unknown = process.argv.slice(2).filter((argument) => argument !== '--pre-release');
+if (unknown.length > 0) throw new Error(`Unsupported argument(s): ${unknown.join(' ')}. The only option is --pre-release.`);
+const preRelease = process.argv.includes('--pre-release');
+const version = extensionVersion(root);
+if (preRelease !== isPreRelease(version)) {
+  throw new Error(preRelease
+    ? `--pre-release was given, but ${version} has an even minor version, which is a release (docs/RELEASE.md).`
+    : `${version} has an odd minor version, which is a pre-release: pass --pre-release (docs/RELEASE.md).`);
+}
 
 for (const file of ['dist/extension.js', 'dist/ccon.js', 'media/conductor.svg', 'media/icon.png']) {
   if (!existsSync(join(appRoot, file))) throw new Error(`Missing VS Code release input ${file}. Run npm run build first.`);
@@ -42,7 +55,7 @@ try {
   // refuses to spawn without a shell on Windows (and this repository never uses one, D-061).
   const vsce = join(root, 'node_modules', '@vscode', 'vsce', 'vsce');
   if (!existsSync(vsce)) throw new Error(`The locked @vscode/vsce is not installed at ${vsce}. Run npm ci first.`);
-  const result = spawnSync(process.execPath, [vsce, 'package', '--no-dependencies', '--out', out], {
+  const result = spawnSync(process.execPath, [vsce, 'package', '--no-dependencies', ...(preRelease ? ['--pre-release'] : []), '--out', out], {
     cwd: stage,
     stdio: 'inherit',
     shell: false,

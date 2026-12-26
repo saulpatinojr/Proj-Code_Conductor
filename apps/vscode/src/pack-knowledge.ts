@@ -1,12 +1,10 @@
 import { CATALOG_MIRROR, isCatalogVersionId } from '@code-conductor/apm-adapter';
 import { parsePackReference } from '@code-conductor/apm-adapter/pack-reference';
 import { knowledgeSourceKey } from './knowledge.js';
+import { knowledgeHostSupported, type KnowledgeHost } from './knowledge-host.js';
 
-/** Where the cockpit runs. Knowledge is offered only when it is on and the host can index it (ADR 0023). */
-export interface KnowledgeHost { enabled: boolean; trusted: boolean; remote: boolean; platform: string }
-export function knowledgeHostSupported(host: KnowledgeHost): boolean {
-  return host.enabled && host.trusted && !host.remote && host.platform === 'linux';
-}
+// Knowledge is offered only when it is on and the host can index it (ADR 0023, ADR 0032).
+export { knowledgeHostSupported, type KnowledgeHost };
 
 /** The knowledge source key for a declared package reference, or undefined when it is not a supported reference (ADR 0029). */
 export function packKnowledgeKey(reference: unknown): string | undefined {

@@ -4,6 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Add a Marketplace pre-release channel and a standalone `ccon` release asset (#267, ADR 0034). A tag with an odd minor version (for example `v0.3.0`) is now packaged and published as a pre-release (`vsce package`/`publish --pre-release`) and its GitHub draft release is marked as a pre-release, with the same checks, SBOM, checksums, attestation and `marketplace` approval as a release; testers opt in with **Switch to Pre-Release Version** and leave with **Switch to Release Version**. Each release also carries `code-conductor-ccon-<version>.tar.gz`, the tested `.vsix`'s `ccon` runtime for use without VS Code (Node.js 22 or newer), checksummed and attested; it is not published to npm or any registry. `docs/RELEASE.md` shows how to verify and run it.
 - Add `ccon knowledge` (#255, ADR 0028): a read-only report of a knowledge vault folder's connection, the index limits and the scan diagnostics, with `--review` for the knowledge review checklist and `--json`. Name the vault with `--vault` and `--folder`; it reads and saves no connection, writes nothing, starts no background process and needs no Obsidian. Notes are read only on Linux (including WSL). The index and its safety checks moved unchanged into the shared `@code-conductor/knowledge` package, which the extension and the CLI both use.
 
 ## 0.2.1 (2026-12-26)

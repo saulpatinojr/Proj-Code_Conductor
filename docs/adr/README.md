@@ -42,7 +42,9 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0026 — Durable repository identity for VS Code runs](0026-durable-repository-identity.md).
 - [ADR 0027 — The official Perplexity CLI as the subscription research lane](0027-perplexity-cli-subscription-research-lane.md).
 - [ADR 0028 — One shared knowledge index and read-only `ccon knowledge` diagnostics](0028-shared-knowledge-index-and-cli-diagnostics.md) (Proposed).
-- [ADR 0029 — Notes can declare a pack by its package reference](0029-pack-knowledge-sources.md) (Proposed, pending owner confirmation).
-- [ADR 0030 — Reviewed managed-block updates for existing knowledge notes](0030-reviewed-managed-knowledge-writes.md) (Proposed, pending owner confirmation).
+- [ADR 0029 — Notes can declare a pack by its package reference](0029-pack-knowledge-sources.md) (Accepted).
+- [ADR 0030 — Reviewed managed-block updates for existing knowledge notes](0030-reviewed-managed-knowledge-writes.md) (Accepted).
 - [ADR 0031 — Related knowledge from a named specialist](0031-agent-related-knowledge.md).
+- [ADR 0032 — Knowledge in a Remote - WSL window, and Windows CI for the knowledge tests](0032-remote-wsl-knowledge-and-windows-ci.md).
 - [ADR 0033 — Reviewed pack presets](0033-reviewed-pack-presets.md).
+- [ADR 0034 — A Marketplace pre-release channel and a standalone `ccon` release asset](0034-pre-release-channel-and-cli-asset.md).
