@@ -79,17 +79,16 @@ They run in this order and the first failure ends them. None of them sends a pro
 | 3 | `perplexity account status --json` and `perplexity computer status --json` | both exit 0 and are recognised |
 | 4 | `perplexity login --status` | exit **3** *and* `{"state":"sign_in_required"}`: this computer is not signed in as a device |
 | 5 | `perplexity device list --json` | no saved or running connection |
-| 6 | `connectors list` and `credentials list` | both empty |
-| 7 | `perplexity computer skills` | only Perplexity's built-in skills, or exactly the skills the owner accepted earlier (B03) |
-| 8 | The owner's account confirmation | given in the last 30 days (below) |
+| 6 | The owner's account confirmation | given in the last 30 days (below) |
 
-An answer that is not understood, looks cut short or offers another page counts as a failure. The message gives the reason and next step, and how many connectors or credentials were found, never which.
+An answer that is not understood, looks cut short or offers another page counts as a failure. The message gives the reason and next step.
+
+**Linked services are the customer's choice.** Services, saved logins and skills on the Perplexity account do not block a run. The approval says that Perplexity can use them, and the documentation explains when that matters.
 
 **The account confirmation (B01, B11).** Some things can be seen only on Perplexity's website. A person confirms them at the terminal, and the confirmation expires:
 
 - every device on the account, including the Perplexity desktop app, is set to **Never**, or there are no devices;
-- automatic credit purchases are off, or the cost is accepted;
-- no unexpected plugin is installed.
+- automatic credit purchases are off, or the cost is accepted.
 
 It is a person's statement, and the run record says so. It is not proof.
 
@@ -242,13 +241,12 @@ These tests prove that Code Conductor reacts correctly to the *documented* behav
 |---|---|
 | A1 | Every device on the account, including the desktop app, is known and set to Never |
 | A2 | Billing: automatic purchases, spending limits and the credit balance |
-| A3 | Connectors, credentials, skills and plugins on the account, and whether the CLI's lists are complete |
-| A4 | The JSON shape of the commands in checks 3 and 5 to 7, which is not documented |
+| A4 | The JSON shape of the commands in checks 3 and 5, which is not documented |
 | A5 | That `perplexity login --account-only` leaves `perplexity login --status` at exit 3 |
 | A6 | Where the program is installed, and that its digest changes when it is updated |
 | A7 | The account and any organisation privacy settings |
 
-Uninstalling a plugin does not disconnect its connector, so A3 looks at the connectors themselves. First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, credential vault empty, no added skills, one device, services installed.
+First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, one device.
 
 **Group B: uses credits. One at a time, each with a fresh approval and a harmless public question.**
 
@@ -291,7 +289,7 @@ Code Conductor keeps its own digest-protected copy of the answer and sources, so
 
 | Question | Answer |
 |---|---|
-| Linked services and saved credentials | Refuse the CLI lane while any exist. Check A3 on 2026-12-26 found services installed in the owner's account, and the owner uses some of them. So the CLI lane stays refused for this account, and research stays manual, unless the owner later disconnects them or uses a separate account |
+| Linked services and saved credentials | The customer decides. They are explained in the documentation and named in the approval, and they do not block a run. This replaces the earlier answer to refuse. For the first test, linked services are assumed not to be connected |
 | Start the build? | Yes, against a pretend client only (step 2 in section 18) |
 
 **Still the owner's: spending.** No limit per run is documented. Recommended: accept that for a few approved test runs after check A2, then decide on routine use from real figures.
@@ -302,7 +300,7 @@ Code Conductor keeps its own digest-protected copy of the answer and sources, so
 |---|---|---|
 | B01 other devices | **Accepted.** No documented command lists every device, so an expiring confirmation is required | 5, 6 |
 | B02 web actions continue | **Accepted** | 6 |
-| B03 skills and plugins | **Accepted.** The CLI lists skills. No shell command for plugins is documented, so those are part of the confirmation. The owner may accept named skills; connectors stay refused | 5 |
+| B03 skills and plugins | **Accepted by the review, then changed by the owner:** explained to the customer instead of refused, together with connectors and saved logins. The remaining risk is that a hostile web page could try to use them | 5, 16 |
 | B04 authority | **Accepted.** Inputs are restricted by code. Whether a question is confidential stays a person's judgement | 3 |
 | B05 uncertain start | **Accepted; the first draft was wrong.** The fix is stricter than asked: no fallback after launch at all | 8, 9 |
 | B06 crash | **Accepted** | 8 |

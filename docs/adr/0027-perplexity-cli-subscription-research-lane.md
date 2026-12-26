@@ -24,7 +24,7 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 
 1. **The official `perplexity` CLI becomes the main Perplexity lane.** Manual handoff stays as the fallback. The separately billed MCP/API lane is unchanged: off by default and listed only with `--allow-api`. `pplx`, the API-key tool, is not used.
 2. **Research runs in Perplexity's cloud only.** `--device cloud` is necessary but not sufficient. This computer must not be connected as a Perplexity device, the owner must confirm the account's other devices, the session must report `target: "cloud"`, and the client starts in an empty temporary folder. The lane is never described as a guarantee, because Code Conductor cannot see a move during a run.
-3. **The lane is refused while the account has connectors or saved credentials**, or skills the owner has not accepted.
+3. **Linked services are the customer's choice.** Connectors, saved credentials and skills on the Perplexity account do not block a run. The approval and the documentation say that Perplexity can use them. The owner chose this over refusing the lane.
 4. **It has its own command, `ccon research`, with narrower authority than `ccon run`.** It takes a public question and nothing from a repository or another run. It cannot be ready, satisfy an R3 role or feed another agent. The R3 and R4 refusals stay.
 5. **No file from a session is saved or applied.** Text and source links are untrusted discovery evidence. A person moves a point into other work after checking it (D-025).
 6. **A prompt is submitted at most once.** A record is written before the client starts. After that there is no automatic retry or fallback, and an unfinished submission is shown before another can begin.
@@ -41,9 +41,9 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 ## Consequences
 
 - **Positive:** research no longer needs copying by hand; it uses the subscription the owner already pays for; each run leaves sources, credits and a protected copy of the answer behind.
-- **Negative:** the client is closed source, so its behaviour can be tested but not inspected. Perplexity can change what a session may do on its side without a new client version. Refusing connectors and device sign-in may be inconvenient if the owner uses them elsewhere.
+- **Negative:** the client is closed source, so its behaviour can be tested but not inspected. Perplexity can change what a session may do on its side without a new client version. A device sign-in on this computer blocks the lane.
 - **Cost:** Computer credits are shared with the owner's other Perplexity use. No limit per run is documented, and the cost of a typical run is not known until it is measured.
-- **Security:** web pages can carry hidden instructions. The controls above limit what a misled session can reach. They do not make its answer trustworthy.
+- **Security:** web pages can carry hidden instructions. The controls above keep a misled session away from the owner's computer. If services are linked, it could still try to use those. The controls do not make its answer trustworthy.
 - **Compatibility:** the shared result contract gains one optional field, so the Code Workflow fixture must be refreshed (ADR 0011). Older run records stay valid.
 - **Migration:** none for existing runs. Without the CLI, research stays manual, as today.
 - **Rollback:** set the preferred surface back to `manual`. Recorded runs stay readable.
@@ -53,7 +53,7 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 Not verified against the real client. Acceptance requires:
 
 1. the devil's-advocate review, with each objection answered (done; design section 17);
-2. the owner's decision on spending in design section 16 (linked services: decided, refuse);
+2. the owner's decision on spending in design section 16 (linked services: decided, the customer's choice);
 3. the automated tests listed in the design;
 4. the checks on the owner's signed-in computer listed in the design.
 
