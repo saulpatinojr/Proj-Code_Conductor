@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A pretend Perplexity CLI. It replays documented events and exit codes, and appends every
 // call to calls.jsonl beside itself. Its behaviour comes from scenario.json beside itself.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
