@@ -40,6 +40,11 @@ function report(outcome: ResearchOutcome): number {
     ...(outcome.answerPath ? { answerPath: outcome.answerPath } : {}),
     ...(outcome.result.research?.started === 'no' && assignment.surface === 'manual' ? { next: `ccon handoff --run ${outcome.manifest.runId} --assignment ${assignment.id}` } : {}),
   }));
+  // A person at a terminal wants the answer, not a path. A quarantined one is never shown.
+  if (process.stdout.isTTY && outcome.answer && !outcome.result.research?.quarantined) {
+    const text = outcome.answer.slice(0, outcome.answer.includes('CC_RESULT_JSON:') ? outcome.answer.lastIndexOf('CC_RESULT_JSON:') : undefined).trim();
+    console.log(`\n--- Answer from Perplexity (unchecked) ---\n\n${terminalText(text).text}\n\n--- End of answer. Check important points against an official source. ---`);
+  }
   return outcome.result.status === 'completed' || assignment.surface === 'manual' ? 0 : 1;
 }
 

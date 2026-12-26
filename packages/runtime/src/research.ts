@@ -29,6 +29,8 @@ export interface ResearchOptions {
 }
 export interface ResearchOutcome {
   manifest: RunManifest; manifestPath: string; result: AgentResult; answerPath?: string;
+  /** The answer as received: unchecked text from public pages. */
+  answer?: string;
   /** The program ran in the cloud and ended normally, whatever its answer looked like. */
   ranCleanly?: boolean;
 }
@@ -257,7 +259,7 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
       const resolved = execution.started === 'no' || (events.terminal !== undefined && !events.containment);
       store.updateResearchSubmission({ ...submission, state: resolved ? 'finished' : 'unresolved' });
       event('research.finished', assignment.id, `${ending.status}; started ${execution.started}; stop ${execution.stop}`);
-      return { ...finish(assignment, result, gate, answerPath), ranCleanly: ending.status === 'completed' };
+      return { ...finish(assignment, result, gate, answerPath), ...(events.answer ? { answer: events.answer } : {}), ranCleanly: ending.status === 'completed' };
     } catch (error) {
       // The claim stays unresolved, so the next run names this one.
       const result: AgentResult = { ...externalAwaitingResult(assignment, `Code Conductor could not finish recording this research (${printable(error instanceof Error ? error.message : String(error), 200)}). It may have started: look for the session before trying again.`), status: 'failed', research: { started: 'unknown', ...(submission.sessionId ? { sessionId: submission.sessionId } : {}), ...(submission.sessionUrl ? { sessionUrl: submission.sessionUrl } : {}) } };

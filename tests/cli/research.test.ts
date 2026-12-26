@@ -98,6 +98,7 @@ describe.skipIf(!hasScript)('ccon research --setup in a terminal', () => {
       expect(doctor.stdout).toContain('OK research-lane perplexity: cli-subscription');
       const run = await terminal('research --execute', [[/nothing confidential\): $/, 'What is Node.js?'], [/Type [0-9a-f]{6} to approve these 2 action\(s\); anything else denies: /, code]]);
       expect(run.text).toMatch(/"lane": "cli"[\s\S]*"status": "completed"/);
+      expect(run.text).toMatch(/--- Answer from Perplexity \(unchecked\) ---\s+Node\.js 24\.\s+--- End of answer/);
       expect(readFileSync(join(bin, 'calls.jsonl'), 'utf8').split('\n').filter((line) => line.includes('"exec"'))).toHaveLength(2);
     } finally { rmSync(home, { recursive: true, force: true }); }
   }, 60_000);
