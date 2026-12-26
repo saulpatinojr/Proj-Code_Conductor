@@ -4,8 +4,15 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-26)
 
+Highlights: research with your Perplexity subscription, protected paths for high-risk (R3) and destructive (R4) work, GitHub review evidence recorded with a run, and a rebuilt sidebar with pack installs and optional knowledge.
+
+- Run high-risk (R3) work through one protected path, `ccon r3-run` (#287–#296, #301–#304, #307–#314, #322). It runs one fixed offline operation on a reviewed assignment's exact committed snapshot, in a Windows Sandbox guest without network, after a terminal approval and a fresh Windows Hello signature. `ccon prepare-assignment` reviews the assignment first. The synthetic check and the offline `build` were verified by the owner on Windows; the offline `test` operation is included but not owner-verified. `ccon run` still refuses R3.
+- Run destructive (R4) actions through one protected path, `ccon r4-run` (#305, ADR 0024). One declared action is planned with no side effect, then run once after its plan digest matches, a terminal approval and a fresh Windows Hello signature. Only a local marker file can be changed today: cloud targets are refused. `ccon run` still refuses R4.
+- Record GitHub review evidence with a run (#283, #320). `ccon github-gate --run <id>` reads the run's own pull request and stores states and counts, never text from the pull request. Runs shows the newest record. It is history, not approval.
+- Recognize a repository by its Git history instead of its folder path in the VS Code Runs view (#321, ADR 0026). Runs recorded for the same history in another folder, and older runs matched by path alone, are shown read-only.
+- Fix a security advisory in a packaging dependency by moving `parse5` to 8.1.1 (GHSA-wp8c-jm64-5g84, #306), and update `@agentclientprotocol/sdk` to 2.15.0, `minimatch` to 11.0.18 and TypeScript (#298–#300).
 - Add `ccon research` for one research question (#323). By default it records the question for you to paste into Perplexity. After `ccon research --setup`, Perplexity's official program can answer it on your subscription, in Perplexity's cloud. Setup needs one approved test question, and every later question needs your approval too. A question is sent at most once and recorded first, never retried, and an answer is quarantined when a session does something the lane does not allow. Services linked to your Perplexity account are your choice; `docs/AUTHENTICATION.md` explains when they matter. Results gain an optional runtime-only `research` record, which `ccon import` drops; the Code Workflow contract fixture needs a refresh before that field is used there.
 - Preserve a manual handoff when a high-risk assignment has no ready provider. The handoff distinguishes recorded roles from current policy-required and missing roles, and shows approval and dependency state without starting a provider.
 - Known limitation: APM's Codex and Kiro projections do not preserve all source-agent tool restrictions or user-invocability metadata. Do not rely on the translated agent prose as an equivalent permission control.
