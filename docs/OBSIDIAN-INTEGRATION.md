@@ -101,6 +101,10 @@ resource. GitHub references may trigger one safe local Git origin query, limited
 to two seconds and 4 KiB, only during explicit browsing. Git/GitHub, approved ADRs,
 runtime evidence and APM remain authoritative; notes cannot change their state.
 
+Existing-note updates are not available. [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
+proposes review and confirmation of updates to one managed block. It is pending
+owner confirmation and verification that a competing editor cannot be overwritten.
+
 ## Supported metadata
 
 Only explicit `code_conductor` frontmatter version 1 or 2 is indexed. Ordinary prose,

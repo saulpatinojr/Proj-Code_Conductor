@@ -99,6 +99,12 @@ This file is the durable record of user-approved architectural decisions. It exi
 | D-085 | The VS Code cockpit scopes new run records by the nonempty, sorted set of Git root commits reachable from `HEAD`. The normalized, credential-stripped `origin` is informational only. Matching history at a different checkout path and legacy path-only matches are read-only; a newly recorded unavailable identity never falls back to path matching. No repository-local identity file is written. See ADR 0026. | LOCKED |
 | D-086 | Gatekeeper evidence is recorded with a run as a `gatekeeper.observed` event in its `events.jsonl`, never in the manifest, and only by `ccon github-gate --run <id>`, which reads the run's own recorded pull request (`pull_request.created`) read-only with `gh pr view`. A record holds the source, time, repository, number, the head commit GitHub reported and whether it is the commit the run pushed, GitHub enumerations (state, review decision, merge state), a draft flag, counts and the result; no PR-chosen text (title, body, branch, check or reviewer names). Nothing is recorded for another pull request or without a head commit. The Runs view and summary show only the newest valid record for the run's recorded pull request, or say none is recorded; they never read GitHub, and a record is history, not current state, approval or merge authority. The pull request and Gatekeeper readers live in `@code-conductor/runtime/run-records`. See docs/GITHUB.md. | LOCKED |
 
+## Proposed decisions (not authority)
+
+| ID | Proposal | Status |
+|---|---|---|
+| D-088 | For an existing connected knowledge note, review and explicitly confirm a digest-bound update to exactly one enrolled managed block. Preserve all other bytes and refuse conflicts; commit atomically only when the trusted host can exclude external writers. ADR 0023 remains the only product vault write; the proposed implementation is unregistered. See [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md). | PROPOSED — pending owner confirmation |
+
 ## Validated implementation facts
 
 | ID | Fact | Evidence/status |

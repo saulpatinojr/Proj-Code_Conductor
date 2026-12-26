@@ -54,6 +54,13 @@ function canonical(path: string): string {
 }
 const directoryId = (path: string) => { const stat = lstatSync(path); return `${stat.dev}:${stat.ino}`; };
 
+/** Shared write boundary: never store vault notes in the repository or Code Conductor state. */
+export function assertSeparateKnowledgeVault(vault: string, repository: string): void {
+  if (within(repository, vault) || within(vault, repository)) throw new Error('Choose a vault outside the repository, so its notes are not committed with the code.');
+  const home = resolve(process.env.CODE_CONDUCTOR_HOME || join(homedir(), '.code-conductor'));
+  if ([home, canonical(home)].some((root) => within(root, vault) || within(vault, root))) throw new Error('Code Conductor\'s private state is not a vault.');
+}
+
 /** The vault, canonical, when it is a real local directory holding nothing but Obsidian's own `.obsidian` folder. */
 export function emptyVault(path: string, repository: string): string {
   if (!isAbsolute(path)) throw new Error('Choose a local folder.');
@@ -62,10 +69,7 @@ export function emptyVault(path: string, repository: string): string {
   const vault = realpathSync(path); const repo = realpathSync(repository);
   if (vault.split(sep).some((part) => part.startsWith('.') && part.length > 1)) throw new Error('Choose a vault outside hidden folders.');
   if (/[\u0000-\u001f\u007f=]/.test(basename(vault))) throw new Error('The vault folder\'s name contains `=` or a control character, which the Obsidian CLI cannot take as a vault name.');
-  if (within(repo, vault) || within(vault, repo)) throw new Error('Choose a vault outside the repository, so its notes are not committed with the code.');
-  // The private home may itself be a symlink: compare against both its lexical and its canonical path, both ways.
-  const home = resolve(process.env.CODE_CONDUCTOR_HOME || join(homedir(), '.code-conductor'));
-  if ([home, canonical(home)].some((root) => within(root, vault) || within(vault, root))) throw new Error('Code Conductor\'s private state is not a vault.');
+  assertSeparateKnowledgeVault(vault, repo);
   for (const entry of readdirSync(vault, { withFileTypes: true })) {
     if (entry.name === OBSIDIAN_CONFIG && entry.isDirectory()) continue;
     throw new Error('The vault is not empty. Choose an empty folder you have opened as a vault in Obsidian.');
