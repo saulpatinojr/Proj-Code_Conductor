@@ -1,9 +1,9 @@
 # ADR 0027 — The official Perplexity CLI as the subscription research lane
 
-- **Status:** Proposed. The devil's-advocate review that [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323) requires was received on 2026-12-26 with the verdict "build after changes". The design is revised. The owner has approved a first build against a pretend client only, in a separate pull request.
+- **Status:** Accepted. The devil's-advocate review was received and answered on 2026-12-26, the owner decided the open questions the same day, and the first real runs passed on the owner's computer.
 - **Date:** 2026-12-26
 - **Scope:** how a researcher assignment runs on the owner's Perplexity subscription without a person doing the research by hand
-- **Amends on acceptance:** D-017
+- **Amends:** D-017
 - **Related:** D-010, D-011, D-018, D-019, D-024, D-025, D-041, D-059, D-075; ADR 0001, ADR 0009, ADR 0011; closed issue #17
 - **Design:** [`docs/proposals/323-perplexity-cli-research-lane.md`](../proposals/323-perplexity-cli-research-lane.md)
 
@@ -32,17 +32,17 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 8. **Sessions are incognito.** This keeps account memory out and leaves no local transcript. Code Conductor keeps its own copy of the evidence, because Perplexity deletes the session after a day.
 9. **A person approves each start (D-059).** The approval binds the program's digest, profile, settings and check results as well as the command and prompt. "Unattended" means nobody has to do the research, not that nobody approves it.
 10. **Sign-in stays in Perplexity's client (D-019).** The documented command is `perplexity login --account-only`.
-11. **The lane is off by default** until the owner's checks pass. Routine use is a separate owner decision after measured test runs.
+11. **The lane is off by default** until a person sets it up on their computer. Each question then needs its own approval.
 
-### Proposed D-017 text
+### D-017 text
 
-> Perplexity is the primary Research Captain for discovery and synthesis. Its main lane is the official `perplexity` CLI on the owner's subscription, started in Perplexity's cloud only, for public questions, with a time limit, recorded credits, at most one submission and no file returned to the owner's computer. Manual research is the fallback when the CLI is not ready. Automated official MCP/API research stays optional and requires explicit separately billed API enablement. See ADR 0027.
+The amended decision is in [`docs/DECISIONS.md`](../DECISIONS.md).
 
 ## Consequences
 
 - **Positive:** research no longer needs copying by hand; it uses the subscription the owner already pays for; each run leaves sources, credits and a protected copy of the answer behind.
 - **Negative:** the client is closed source, so its behaviour can be tested but not inspected. Perplexity can change what a session may do on its side without a new client version. A device sign-in on this computer blocks the lane.
-- **Cost:** Computer credits are shared with the owner's other Perplexity use. No limit per run is documented, and the cost of a typical run is not known until it is measured.
+- **Cost:** Computer credits are shared with the owner's other Perplexity use. No limit per run is documented, and longer research will cost more than the short first runs (see Validation).
 - **Security:** web pages can carry hidden instructions. The controls above keep a misled session away from the owner's computer. If services are linked, it could still try to use those. The controls do not make its answer trustworthy.
 - **Compatibility:** the shared result contract gains one optional field, so the Code Workflow fixture must be refreshed (ADR 0011). Older run records stay valid.
 - **Migration:** none for existing runs. Without the CLI, research stays manual, as today.
@@ -50,15 +50,21 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 
 ## Validation
 
-Not verified against the real client. Acceptance requires:
+Done:
 
-1. the devil's-advocate review, with each objection answered (done; design section 17);
-2. the owner's decision on spending in design section 16 (linked services: decided, the customer's choice);
-3. the automated tests listed in the design;
-4. the checks on the owner's signed-in computer listed in the design.
+- The devil's-advocate review, with each objection answered (design section 17).
+- Automated tests against a pretend client, listed in the design. They are skipped on Windows.
+- Three approved runs on the owner's Windows computer on 2026-12-26 with client 2026.12.25. Each started in the cloud, ran incognito and ended normally. Setup and one question completed.
 
-On acceptance, the same pull request updates D-017, adds the next free decision entry and lists this record in the ADR index. Those two files are left alone now because open pull request #317 changes both. The number 0027 follows 0026; #317 holds 0025.
+- First cost figure: the account's free usage counter went from 44 to 78 credits across those three runs, about 11 each. They were short questions, and usage may still have been settling.
+
+Not verified with the real client:
+
+- credits in the run record: every run reported 0, marked by Perplexity as not final, so the usage page is the figure to trust;
+- the time limit, Ctrl+C, running out of credits, and whether agents a session started also stop.
+
+If one of these happens, a person looks at the Perplexity session before asking again.
 
 ## Supersedes / Superseded by
 
-On acceptance, amends D-017 and the Perplexity line in ADR 0001. Supersedes no ADR.
+Amends D-017 and the Perplexity line in ADR 0001. Supersedes no ADR.

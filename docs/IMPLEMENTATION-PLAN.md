@@ -166,7 +166,7 @@ Neutral coordinator. Assigns work, composes the task DAG, enforces policy, and e
 Primary requirements/specification/design/task-planning role for substantial feature work. Kiro is preferred, especially for AWS/Kiro-native workflows.
 
 ### Research Captain
-Primary external research discovery role. Perplexity is preferred. In subscription-only mode, research is human-in-the-loop through the Pro client. Automated research requires the official MCP/API lane and explicit spend policy.
+Primary external research discovery role. Perplexity is preferred. Research is by hand by default, or through the official CLI on the subscription after `ccon research --setup` (ADR 0027). The official MCP/API lane requires explicit spend policy.
 
 ### Builder
 Implementation role. Provider selection is based on specialization and capability. Claude is preferred for large/refactoring-heavy codebase work; Codex for implementation/debugging/testing/repository execution; Kiro for AWS/spec-driven work; Antigravity for Google/GCP work after authority validation.

@@ -190,7 +190,7 @@ harnesses:
     provider: perplexity
     auth_boundary: perplexity-pro-client
     sign_in:
-      instructions: Sign in to Perplexity in its own app or browser; research handoffs stay manual.
+      instructions: Sign in to Perplexity in its own app or browser. For automatic research, sign in with perplexity login --account-only and run ccon research --setup.
     subscription: perplexity-pro
     strengths: [web_research, source_discovery, research_synthesis]
     primary_specializations: [external_research]

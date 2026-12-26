@@ -1,7 +1,7 @@
 # Design: the Perplexity CLI research lane
 
-**Status:** Revised after the devil's-advocate review of 2026-12-26. The owner's decisions are in section 16; spending is still open. The build is a separate pull request (#325), off until a person sets it up.
-**Ticket:** [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323). **Decision record:** [ADR 0027](../adr/0027-perplexity-cli-subscription-research-lane.md), Proposed.
+**Status:** Accepted and built (#325). Sections 14 and 16 list what is still unverified or undecided.
+**Ticket:** [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323). **Decision record:** [ADR 0027](../adr/0027-perplexity-cli-subscription-research-lane.md).
 **Baseline:** this repository at `6bf30ce`; Perplexity's documentation at `perplexityai/perplexity` commit `5957a8f`, read 2026-12-26.
 
 Statements marked **[doc]** come from Perplexity's documentation and have not been tried. The CLI was first run on 2026-12-26; section 14 says what that showed. Codes such as B05 refer to the review; section 17 answers each one.
@@ -260,7 +260,7 @@ First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, o
 | B6 | Finding a session again after the local program is closed |
 | B7 | Standard input, special characters and stopping on Windows ARM64 |
 
-First results, 2026-12-26, Windows, client 2026.12.25: three approved runs started in the cloud, ran incognito and ended normally, so standard input and the event stream work (part of B1 and B7). Sources were listed. Every run reported 0 credits with `stable: false`, so B4 is still open, as are B2, B3, B5 and B6.
+First results, 2026-12-26, Windows, client 2026.12.25: three approved runs started in the cloud, ran incognito and ended normally, so standard input and the event stream work (part of B1 and B7). Sources were listed. Every run reported 0 credits with `stable: false`, while the account's usage page rose by 34 credits across the three (B4: the record cannot be trusted for cost right after a run). Still open: B2, B3, B5 and B6.
 
 Exits 6, 8 and 9, and an action to finish on the web, may never be seen on a healthy account. Until they are, they stay tested against the fake only.
 

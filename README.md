@@ -177,7 +177,7 @@ Architect Code Conductor separates **provider, model, harness, surface, billing 
 | **Claude Code** | large-codebase engineering, refactoring, deep codebase reasoning |
 | **Codex** | implementation, debugging, testing, repository execution |
 | **GitHub Copilot / GitHub** | GitHub-native Gatekeeper for PR review/re-review, Actions/PR state, repository/merge context |
-| **Perplexity** | external research discovery/synthesis; Pro subscription mode remains human-in-the-loop unless separately billed official MCP/API automation is explicitly enabled |
+| **Perplexity** | external research discovery/synthesis; by hand by default, or automatic on your subscription after `ccon research --setup`; separately billed MCP/API automation only when explicitly enabled |
 | **Google Antigravity** | Google/GCP specialist and alternate independent worker/reviewer; unattended execution remains gated by validated authority/sandbox behavior |
 | **Architect Code Conductor** | orchestration, risk, routing, authority, evidence, gates, arbitration; it coordinates rather than competes with the specialists |
 

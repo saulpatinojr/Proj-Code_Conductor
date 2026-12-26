@@ -15,18 +15,18 @@ Separately billed model APIs are disabled by default. Prefer each user's existin
 | Codex | ChatGPT sign-in in Codex | ChatGPT Business | Use official Codex CLI/client. Do not assume ChatGPT subscription grants general OpenAI API billing. |
 | Kiro CLI | Kiro official authentication | Kiro Pro | Use Kiro CLI as Spec Lead and supported headless worker lane. Validate exact installed CLI auth/headless behavior before unattended use. |
 | Google / Antigravity | Google official sign-in/keyring | Google AI Pro | Use official Google execution lane. Do not reuse browser cookies or export consumer session credentials. |
-| Perplexity Pro | Perplexity consumer sign-in | Perplexity Pro | Human-in-the-loop research only. |
+| Perplexity Pro | Perplexity consumer sign-in | Perplexity Pro | Research by hand, or with the official `perplexity` CLI after `ccon research --setup`. |
 | Perplexity MCP/API | Official API key | separately billed API | Disabled by default; enable only with your own key and an explicit `--allow-api` (below). |
 | Azure MCP/CLI | Microsoft Entra/Azure Identity | cloud account/IAM | Use user/service identity and RBAC; cloud writes remain policy-gated. |
 | AWS MCP/CLI | Official AWS identity/OAuth/IAM | cloud account/IAM | Use AWS permissions as source of authority; cloud writes remain policy-gated. |
 | Google Cloud MCP/CLI | Google Cloud IAM | cloud account/IAM | Use IAM as authority; enable only project-required toolsets. |
 
-**Moving Perplexity from manual to automated research** is an explicit, separately
+**Using Perplexity's paid API for research** is an explicit, separately
 billed step that you take in your own client. No repository policy key enables it:
 `allow_separately_billed_api` stays `false`, and the policy validator refuses `true`.
 
 1. Create a Perplexity API key in Perplexity's own console. Your Pro sign-in is never
-   used for automation.
+   used for this paid lane.
 2. List the server with `ccon mcp --profiles research-automated --allow-api`. The explicit
    `--allow-api` flag is the consent; without it, separately billed servers are left out.
 3. Configure that server in your native client by following its `source` documentation,
@@ -58,7 +58,8 @@ never an API key. To set it up:
 Setup lasts 30 days, or until the program or account changes. No sign-in, password or email
 address is stored. You approve every question before it is sent. A question is sent at most once:
 if something goes wrong, you are told to look at the Perplexity session, never to pay twice.
-There is a time limit (20 minutes unless you choose another) but no spending limit for one
+Credits shown right after a run can read 0 because Perplexity has not finished counting; its **Usage
+and credits** page has the real figure. There is a time limit (20 minutes unless you choose another) but no spending limit for one
 question, so keep auto-refill off in Perplexity if you do not want to be charged.
 
 #### Services linked to your Perplexity account
@@ -107,7 +108,7 @@ Claude Code          subscription / api-key-conflict / unavailable
 Codex                subscription / api / unavailable
 Kiro                 subscription / headless-ready / unavailable
 Antigravity          authenticated / unavailable / unknown
-Perplexity           manual-pro / paid-api-enabled / disabled
+Perplexity           manual-pro / cli-subscription / paid-api-enabled / disabled
 Azure                authenticated / unavailable
 AWS                  authenticated / unavailable
 GCP                  authenticated / unavailable
