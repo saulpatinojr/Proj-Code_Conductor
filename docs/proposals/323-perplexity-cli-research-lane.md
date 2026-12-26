@@ -139,6 +139,8 @@ So the lane is described as "started in the cloud, with every known route to a d
 
 **Stopping.** Closing the local program does not end a session **[doc]**. If no final event arrived and the ID is known, the adapter runs `perplexity computer session stop <id> -y` once. Stopping is documented for the running turn. Agents that the session started may continue (B07), so the record says "stop requested" or "turn stopped", and never that spending has ended.
 
+**Out of credits is a pause.** Perplexity's help pages say that a task which runs out of credits pauses and can be resumed when credits are available. A run that ended with exit 9 may therefore continue later if credits are added, so its session should be looked at or deleted first. This is documented, not tried.
+
 ## 9. How each ending is handled
 
 One function in the adapter classifies endings, and everything else uses its answer. All rows are after the `exec` launch, so none falls back or retries.
@@ -246,6 +248,8 @@ These tests prove that Code Conductor reacts correctly to the *documented* behav
 | A6 | Where the program is installed, and that its digest changes when it is updated |
 | A7 | The account and any organisation privacy settings |
 
+Uninstalling a plugin does not disconnect its connector, so A3 looks at the connectors themselves. First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, credential vault empty, no added skills, one device, services installed.
+
 **Group B: uses credits. One at a time, each with a fresh approval and a harmless public question.**
 
 | # | To check |
@@ -287,7 +291,7 @@ Code Conductor keeps its own digest-protected copy of the answer and sources, so
 
 | Question | Answer |
 |---|---|
-| Linked services and saved credentials | Refuse the CLI lane while any exist. The owner reports that nothing is linked today; check A3 confirms it before the first paid test |
+| Linked services and saved credentials | Refuse the CLI lane while any exist. Check A3 on 2026-12-26 found services installed in the owner's account, and the owner uses some of them. So the CLI lane stays refused for this account, and research stays manual, unless the owner later disconnects them or uses a separate account |
 | Start the build? | Yes, against a pretend client only (step 2 in section 18) |
 
 **Still the owner's: spending.** No limit per run is documented. Recommended: accept that for a few approved test runs after check A2, then decide on routine use from real figures.
