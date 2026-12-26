@@ -12,21 +12,21 @@ backend: everything runs, and is stored, on the machine where your workspace liv
 
 ## Get the beta
 
-The current release is 0.2.0. Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode), or from the command line:
+The current release is 0.2.1. Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode), or from the command line:
 
 ```bash
 code --install-extension hybridcloudworks.code-conductor-vscode
 ```
 
-To verify the package yourself first, download `code-conductor-0.2.0.vsix` and `SHA256SUMS` from the [v0.2.0 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0), then:
+To verify the package yourself first, download `code-conductor-0.2.1.vsix` and `SHA256SUMS` from the [v0.2.1 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.1), then:
 
 ```bash
 sha256sum -c SHA256SUMS
-gh attestation verify code-conductor-0.2.0.vsix --repo saulpatinojr/Proj-Code_Conductor
-code --install-extension code-conductor-0.2.0.vsix
+gh attestation verify code-conductor-0.2.1.vsix --repo saulpatinojr/Proj-Code_Conductor
+code --install-extension code-conductor-0.2.1.vsix
 ```
 
-`sha256sum` does not exist in Windows PowerShell. There, run `Get-FileHash .\code-conductor-0.2.0.vsix -Algorithm SHA256` and `Get-Content .\SHA256SUMS`, and check that the hash printed by the first command matches the `.vsix` line in the second. The release notes carry the full, exact `gh attestation verify` command, and [`RELEASE.md`](RELEASE.md) explains it.
+`sha256sum` does not exist in Windows PowerShell. There, run `Get-FileHash .\code-conductor-0.2.1.vsix -Algorithm SHA256` and `Get-Content .\SHA256SUMS`, and check that the hash printed by the first command matches the `.vsix` line in the second. The release notes carry the full, exact `gh attestation verify` command, and [`RELEASE.md`](RELEASE.md) explains it.
 
 The extension does not put `ccon` on `PATH`; run the bundled runtime by path. In PowerShell, this uses the newest installed version, so it keeps working after an update:
 

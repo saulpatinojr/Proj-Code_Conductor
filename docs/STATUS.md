@@ -1,6 +1,6 @@
 # Architect Code Conductor working status
 
-Release status checked 2026-11-10 (UTC); earlier feature validation dates remain
+Release status checked 2026-12-26 (UTC); earlier feature validation dates remain
 as recorded below. This document distinguishes merged development work,
 prepared changes and released/workstation evidence. GitHub and executable
 validation remain authoritative; issue scope alone is not completion.
@@ -16,13 +16,14 @@ architect-prioritized [open-issue assessment](ARCHITECT-ISSUE-PRIORITIES.md)
 records which open work is feasible now. The historical 0.1.3 release and
 validation evidence below retain their original compatibility identity.
 
-**0.2.0 is published on the Visual Studio Marketplace and attached to its GitHub release. Reliability, stored execution monitoring, optional
+**0.2.1 is published on the Visual Studio Marketplace and attached to its GitHub release. Reliability, stored execution monitoring, optional
 pack provenance/audit and read-only local knowledge navigation are merged on
 main. The full workstreams and release validation are not complete.**
 
 | Area | Evidence-backed status |
 |---|---|
-| Published release | [v0.2.0](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0) from `31e367b`, with VSIX, SBOM, checksums and build-provenance attestation. [Release run 48488772378](https://github.com/saulpatinojr/Proj-Code_Conductor/actions/runs/48488772378): candidate, attestation and draft passed; the Marketplace publish passed on attempt 2 (2026-12-10) and logged `Published hybridcloudworks.code-conductor-vscode v0.2.0`. The public gallery query returned display name Architect Code Conductor, version 0.2.0, flag `public`. Earlier: [v0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3), GitHub only. |
+| Published release | [v0.2.1](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.1) from `a632f58` (2026-12-26), with VSIX, SBOM, checksums and build-provenance attestation. [Release run 51909095482](https://github.com/saulpatinojr/Proj-Code_Conductor/actions/runs/51909095482): candidate, attestation, draft and Marketplace publish all passed; the publish logged `Published hybridcloudworks.code-conductor-vscode v0.2.1`. The release files' checksums match and the packaged `ccon version` prints 0.2.1. The public gallery listing and a Marketplace install of 0.2.1 were not checked. |
+| Previous releases | [v0.2.0](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0) from `31e367b`, with VSIX, SBOM, checksums and build-provenance attestation. [Release run 48488772378](https://github.com/saulpatinojr/Proj-Code_Conductor/actions/runs/48488772378): candidate, attestation and draft passed; the Marketplace publish passed on attempt 2 (2026-12-10) and logged `Published hybridcloudworks.code-conductor-vscode v0.2.0`. The public gallery query returned display name Architect Code Conductor, version 0.2.0, flag `public`. Earlier: [v0.1.3](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.1.3), GitHub only. |
 | Dependency remediation | [#136](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/136) merged at `f9130e8`: ACP 2.0.1 and dependency fixes. Local/CI validation is recorded in that PR. |
 | Initial cockpit reliability | [#143](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/143) merged at `e3a145c`: task-end refresh, repository-scoped runs, multi-root selection and effective read-only configuration. |
 | Stored execution overview | [#144](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/144) merged at `04ad126`: approved start observations, dependency/provider/authority details, evidence refresh, one-shot stale expiry and inert summary text. No new scheduler. |
