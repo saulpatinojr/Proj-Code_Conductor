@@ -1,29 +1,29 @@
 # ADR 0030 — Reviewed managed-block updates for existing knowledge notes
 
-- **Status:** Proposed, pending owner confirmation
+- **Status:** Accepted (owner-confirmed 2026-12-26)
 - **Date:** 2026-12-26
 - **Owner:** Repository owner
 - **Scope:** One existing note in an explicitly connected local Obsidian vault ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258))
-- **Related:** D-059, D-060, D-078, D-082, D-084, proposed D-088; ADRs 0016, 0023 and 0025
+- **Related:** D-059, D-060, D-078, D-082, D-084, D-088; ADRs 0016, 0023 and 0025
 
 ## Context
 
 ADR 0023 authorizes creating the first notes in an empty vault, not editing
 existing notes. Once people have added annotations, Code Conductor needs a
 narrow way to propose an update without taking ownership of a page or treating
-its content as authority. The owner has not approved a write model. This
-proposal and its unregistered implementation grant no new product authority.
+its content as authority. The owner accepted the managed-block design for
+issue #258. Acceptance does not establish that a live host can safely commit.
 
 ## Decision
 
-1. **One enrolled block, one explicitly selected note.** A future interactive
-   VS Code command would require user-scoped knowledge opt-in, a trusted local
+1. **One enrolled block, one explicitly selected note.** The interactive
+   VS Code command requires user-scoped knowledge opt-in, a trusted local
    Linux workspace, and the repository's explicit saved connection. The note
    must be inside the connected folder; vaults overlapping the repository or
    private state, symlinks, hard links, and sensitive or oversized text are
    refused. Notes and replacements are inert data, not instructions. There is
    no background write, provider disclosure, settings bypass, or bulk update.
-2. **Byte ownership.** The owner would deliberately enroll a block outside
+2. **Byte ownership.** The owner deliberately enrolls a block outside
    frontmatter using a line `<!-- code-conductor:managed sha256=<64 lowercase hex digits> -->`
    and a later line `<!-- code-conductor:managed-end -->`. The SHA-256 is of the
    exact UTF-8 bytes between the lines, including any line endings of the body,
@@ -54,15 +54,17 @@ proposal and its unregistered implementation grant no new product authority.
 
    A digest recheck followed by Node's rename is not a compare-and-swap: an
    Obsidian editor, sync client, or another writer could save between the two.
-   The unregistered module requires a trusted host to exclude external writes
-   and path replacement for the commit, and refuses without that capability.
+   The command requires a trusted host to exclude external writes and path
+   replacement for the commit, and refuses without that capability.
    A Code Conductor mutex or a lock Obsidian ignores is not sufficient. No live
-   host currently provides that guarantee. Do not register the command, add a
-   configuration toggle, or amend D-060/D-082 until the owner accepts this
-   decision and the host demonstrates the guarantee (or a verified atomic
-   conditional replace). The live host must also verify metadata preservation
-   (including ACLs, extended attributes and labels) or refuse notes for which
-   it cannot establish it.
+   host currently provides that guarantee. Registration exposes the guarded
+   entry point, not live write authority: it refuses before reading or
+   previewing a note without the required capability. Do not enable a live
+   writer, add a configuration toggle, or amend D-060/D-082 until the host
+   demonstrates the guarantee (or a verified atomic conditional replace).
+   The live host must also verify metadata preservation (including ACLs,
+   extended attributes and labels) or refuse notes for which it cannot
+   establish it.
 
 ## Options considered
 
@@ -80,7 +82,7 @@ proposal and its unregistered implementation grant no new product authority.
 
 ## Consequences and rollback
 
-Existing notes remain read-only in the product. If an owner-reviewed workflow
+Existing notes remain read-only on current hosts. If a verified writer
 is enabled later, keep a local backup or native version history before applying
 an update. To revert, use the prior managed body as a new reviewed replacement
 against the current note, or manually restore only the prior block and its
@@ -98,7 +100,6 @@ automatic rollback is added.
   authority, confirmation refusal, changes after preview and interruption
   after staging on a disposable filesystem. It does not claim to exclude a
   running Obsidian editor or to exercise host crashes.
-- Before activation, the owner must review the enrollment and recovery model,
-  validate the commit boundary against competing edits (including unsaved
-  buffers and a sync client), and verify refusal and recovery through an
-  installed Linux VSIX.
+- Before enabling live writes, validate the commit boundary against competing
+  edits (including unsaved buffers and a sync client), verify metadata
+  preservation, and verify refusal and recovery through an installed Linux VSIX.

@@ -10,6 +10,7 @@ const host = vi.hoisted(() => ({
   knowledgeSetting: true as boolean | undefined, knowledgeWorkspaceSetting: undefined as boolean | undefined,
   // VS Code's effective value, when it differs from what inspect() reports (for example in a non-default profile).
   knowledgeEffective: undefined as boolean | undefined,
+  contextKeys: new Map<string, unknown>(),
   watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, taskExitCode: 0, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[], activeEditor: undefined as any,
 }));
 vi.mock('vscode', async () => {
@@ -29,7 +30,7 @@ vi.mock('vscode', async () => {
       get isTrusted() { return host.trusted; }, get textDocuments() { return [...host.documents.values()]; }, get workspaceFolders() { return host.folders; },
       registerTextDocumentContentProvider: (scheme: string, provider: any) => { host.providers.set(scheme, provider); return provider.onDidChange?.((uri: any) => { const doc = host.documents.get(uri.toString()); if (doc) doc.text = provider.provideTextDocumentContent(uri); }) ?? disposable(); },
       openTextDocument: async (uri: any) => {
-        if (uri && typeof uri.content === 'string') { host.previews.push(uri.content); return { uri, text: uri.content, getText() { return uri.content; } }; }
+        if (uri && typeof uri.content === 'string') { host.previews.push(uri.content); return { uri, isClosed: false, text: uri.content, getText() { return uri.content; } }; }
         host.opened.push(uri); const key = uri.toString();
         if (uri.scheme === 'file') {
           // A file document holds the bytes on disk at the moment it is opened, as VS Code reads them.
@@ -59,7 +60,7 @@ vi.mock('vscode', async () => {
     },
     commands: {
       registerCommand: (name: string, fn: any) => { host.commands.set(name, fn); return disposable(); },
-      executeCommand: async (name: string, ...args: any[]) => { if (name === 'vscode.open') { host.opened.push(args[0]); return undefined; } return host.commands.get(name)?.(...args); },
+      executeCommand: async (name: string, ...args: any[]) => { if (name === 'vscode.open') { host.opened.push(args[0]); return undefined; } if (name === 'setContext') { host.contextKeys.set(args[0], args[1]); return undefined; } return host.commands.get(name)?.(...args); },
     },
     tasks: {
       onDidStartTask: listen('start'), onDidEndTaskProcess: listen('processEnd'), onDidEndTask: listen('end'),
@@ -90,6 +91,7 @@ vi.mock('@code-conductor/git', async (original) => {
 });
 import { readRepositoryRoots } from '@code-conductor/git';
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
+import * as knowledgeWrite from '../../apps/vscode/src/knowledge-write.js';
 import { agentNoteId } from '../../apps/vscode/src/agent-knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
 import { startupSnapshot } from '../../apps/vscode/src/startup.js';
@@ -102,6 +104,7 @@ afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
+  host.contextKeys.clear();
   host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = []; host.activeEditor = undefined;
   host.cloneTaskExecutions = false; host.taskExitCode = 0; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
   vi.restoreAllMocks();
@@ -117,7 +120,7 @@ async function setup(withStart: boolean, beforeActivate?: (repository: string) =
   const run = { runId, task: { id: 'T', objective: 'Test execution overview', repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, repositoryIdentity: fixtureIdentity(repository), assignments: [{ id: 'A', taskId: 'T', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', authority: ['observe'], dependsOn: [] }], results: [], gates: [] };
   writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));
   if (withStart) writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ runId, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
-  host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
+  host.folders = [{ uri: { scheme: 'file', fsPath: repository }, name: 'repository' }];
   beforeActivate?.(repository);
   const state = new Map<string, unknown>(Object.entries(initialState?.(repository, temp) ?? {}));
   await activate({ subscriptions, extensionPath: extension, workspaceState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { if (value === undefined) state.delete(key); else state.set(key, value); } } } as any);
@@ -806,7 +809,7 @@ describe('extension task, evidence and knowledge events', () => {
     const saved = { vault: temp, folder: 'notes', repository: host.folders[0].uri.fsPath };
     setupState.state.set(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`, saved);
     const info = vi.mocked(vscode.window.showInformationMessage);
-    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.reviewKnowledge', 'codeConductor.knowledgeBySource', 'codeConductor.knowledgeForActiveFile', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
+    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.reviewKnowledge', 'codeConductor.updateManagedKnowledge', 'codeConductor.knowledgeBySource', 'codeConductor.knowledgeForActiveFile', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
       const before = info.mock.calls.length;
       await host.commands.get(command)!();
       // Each command says the layer is off, by itself, and does nothing else.
@@ -814,6 +817,7 @@ describe('extension task, evidence and knowledge events', () => {
     }
     expect(host.prompts).toBe(0);
     expect(scan).not.toHaveBeenCalled();
+    expect(host.contextKeys.get('codeConductor.canReviewManagedKnowledgeUpdate')).toBe(false);
     expect(setupState.state.get(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`)).toEqual(saved);
     setupState.state.delete(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`);
     // Turning it on in user settings shows the rows without a reload: the settings listener redraws by itself.
@@ -837,6 +841,87 @@ describe('extension task, evidence and knowledge events', () => {
     host.knowledgeWorkspaceSetting = true;
     await toggle(undefined);
     expect(runChildren()).not.toContain('Related knowledge');
+  });
+  it('contributes the managed update command but gates the palette and direct invocation on a trusted local Linux host', async () => {
+    const command = 'codeConductor.updateManagedKnowledge';
+    const { contributes } = JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8'));
+    expect(contributes.commands).toContainEqual(expect.objectContaining({ command }));
+    expect(contributes.menus.commandPalette).toContainEqual({
+      command, when: 'config.codeConductor.knowledge.enabled && isWorkspaceTrusted && codeConductor.canReviewManagedKnowledgeUpdate',
+    });
+    const { run, state } = await setup(false);
+    const repository = run.task.repository;
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault: join(temp, 'vault'), folder: 'notes', repository });
+    const warn = vi.mocked((await import('vscode')).window.showWarningMessage);
+    const scan = vi.spyOn(knowledge, 'indexVault');
+    const originalPlatform = process.platform;
+    try {
+      for (const [trusted, remote, platform] of [[false, undefined, 'linux'], [true, 'ssh-remote', 'linux'], [true, undefined, 'win32']] as const) {
+        host.trusted = trusted; host.remoteName = remote;
+        Object.defineProperty(process, 'platform', { value: platform });
+        await host.commands.get('codeConductor.refreshRuns')!();
+        expect(host.contextKeys.get('codeConductor.canReviewManagedKnowledgeUpdate')).toBe(false);
+        await host.commands.get(command)!();
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('trusted local Linux workspace'));
+      }
+    } finally { Object.defineProperty(process, 'platform', { value: originalPlatform }); }
+    expect(host.pickOptions).toEqual([]);
+    expect(host.previews).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+  });
+  it.skipIf(process.platform !== 'linux')('refuses without a verified writer and honours a declined exact managed-block preview', async () => {
+    const { run, state } = await setup(false);
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    const command = host.commands.get('codeConductor.updateManagedKnowledge')!;
+    const repository = realpathSync(run.task.repository);
+    const vault = join(realpathSync(temp), 'vault');
+    const folder = join(vault, 'notes'); mkdirSync(folder, { recursive: true });
+    const note = join(folder, 'example.md');
+    const body = 'Old text.\n';
+    const replacement = 'New text.\n';
+    const before = `---\n${JSON.stringify({ code_conductor: { version: 1, id: 'example', kind: 'lesson', repository, sources: [], edges: [] } })}\n---\nHuman annotation.\n<!-- code-conductor:managed sha256=${createHash('sha256').update(body).digest('hex')} -->\n${body}<!-- code-conductor:managed-end -->\n`;
+    writeFileSync(note, before, { mode: 0o600 });
+    const contextKey = 'codeConductor.canReviewManagedKnowledgeUpdate';
+    expect(host.contextKeys.get(contextKey)).toBe(false);
+    await command();
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('connect its knowledge vault'));
+    state.set(`codeConductor.knowledge.${encodeURIComponent(run.task.repository)}`, { vault, folder: 'notes', repository });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(host.contextKeys.get(contextKey)).toBe(true);
+    const scan = vi.spyOn(knowledge, 'indexVault');
+    await command();
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('cannot exclude changes'));
+    expect(scan).not.toHaveBeenCalled();
+    expect(host.pickOptions).toEqual([]);
+    expect(host.previews).toEqual([]);
+    expect(readFileSync(note, 'utf8')).toBe(before);
+
+    // The fixture controls all writers; this does not assert exclusion on a real VS Code host.
+    const writer = vi.fn<NonNullable<knowledgeWrite.ManagedKnowledgeWriteHost['withExclusiveWriter']>>();
+    vi.spyOn(knowledgeWrite, 'managedKnowledgeWriter').mockReturnValue(writer);
+    host.activeEditor = { document: {
+      uri: { scheme: 'untitled' }, languageId: 'plaintext', lineCount: 2,
+      lineAt: () => ({ range: { end: {} } }), offsetAt: () => replacement.length, getText: () => replacement,
+    } };
+    host.picks = ['first'];
+    warn.mockResolvedValueOnce(undefined);
+    const open = vi.spyOn(vscode.workspace, 'openTextDocument');
+    await command();
+    expect(open).toHaveBeenCalledWith({ language: 'plaintext', content: expect.any(String) });
+    expect(host.previews).toHaveLength(1);
+    const [preview] = host.previews;
+    expect(preview).toContain(`Note: ${JSON.stringify(note)}`);
+    expect(preview).toContain('- "Old text.\\n"');
+    expect(preview).toContain('+ "New text.\\n"');
+    expect(preview).not.toContain('Human annotation.');
+    const digest = preview?.match(/SHA-256: ([a-f0-9]{64})/)?.[1];
+    expect(digest).toBeDefined();
+    expect(warn).toHaveBeenLastCalledWith('Apply the previewed managed block update?', { modal: true, detail: expect.stringContaining(`SHA-256: ${digest}`) }, 'Update managed block');
+    expect(vscode.window.showInformationMessage).toHaveBeenLastCalledWith('Managed note update cancelled. Nothing was written.');
+    expect(writer).not.toHaveBeenCalled();
+    expect(readFileSync(note, 'utf8')).toBe(before);
+    expect(readdirSync(folder)).toEqual(['example.md']);
   });
   it.skipIf(process.platform !== 'linux')('sets up an empty vault through the Obsidian CLI only after its preview is approved, then connects it', async () => {
     const { run, state } = await setup(false);

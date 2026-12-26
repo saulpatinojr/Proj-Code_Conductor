@@ -3,8 +3,9 @@ import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
 import { agentNoteId, notesForAgent } from './agent-knowledge.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
-import { KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeNote, type KnowledgeRelation, type KnowledgeSource, type VaultConnection } from './knowledge.js';
+import { KNOWLEDGE_SOURCE_BYTES, KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeNote, type KnowledgeRelation, type KnowledgeSource, type VaultConnection } from './knowledge.js';
 import { NOT_ESTABLISHED, citedResults, knowledgeReviewReport, reviewKnowledge } from './knowledge-review.js';
+import { managedKnowledgeWriter, reviewManagedKnowledgeUpdate } from './knowledge-write.js';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type VerifiedInstall } from './pack-inventory.js';
 import { runScope, sameRepository, type RunScope } from './run-scope.js';
@@ -1036,10 +1037,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return root();
   };
   const knowledgeCache = new KnowledgeIndexCache();
-  context.subscriptions.push({ dispose: () => knowledgeCache.clear() });
+  let knowledgeScopeRevision = 0;
+  const invalidateKnowledgeScope = (): void => { knowledgeScopeRevision++; knowledgeCache.clear(); };
+  context.subscriptions.push({ dispose: invalidateKnowledgeScope });
   const knowledgeKey = (r: string): string => `codeConductor.knowledge.${encodeURIComponent(r)}`;
   const connectionFor = (r: string | undefined): VaultConnection | undefined => r ? context.workspaceState.get<VaultConnection>(knowledgeKey(r)) : undefined;
   const knowledgeAvailable = (): boolean => vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux';
+  const managedKnowledgeConnection = (r: string | undefined): VaultConnection | undefined => {
+    if (!knowledgeAvailable() || !knowledgeEnabled() || !vscode.workspace.workspaceFolders?.some(({ uri }) => uri.scheme === 'file' && uri.fsPath === r)) return undefined;
+    const connection = connectionFor(r);
+    return connection && sameRepository(connection.repository, r) ? connection : undefined;
+  };
 
   let startupStatus = await initializeStartup(context);
   context.subscriptions.push({ dispose: () => startupStatus.dispose() });
@@ -1134,6 +1142,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     evidence.refresh();
     Object.values(providers).forEach((provider) => provider.refresh());
     await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some(isRunRow));
+    await vscode.commands.executeCommand('setContext', 'codeConductor.canReviewManagedKnowledgeUpdate', !!managedKnowledgeConnection(root()));
   };
   // Watch local Git identity and APM metadata changes outside VS Code as well.
   let apmWatchers: vscode.Disposable[] = [];
@@ -1202,19 +1211,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     const picked = await vscode.window.showQuickPick(folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath })), { placeHolder: 'Select the repository for Architect Code Conductor', ignoreFocusOut: true });
     if (!picked) return;
-    knowledgeCache.clear();
+    invalidateKnowledgeScope();
     selectedWorkspace = picked.description;
     await vscode.commands.executeCommand('codeConductor.refresh');
   }));
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
     // A removed folder stops being the selected repository; adding it back later must not select it silently.
     if (!vscode.workspace.workspaceFolders?.some((folder) => folder.uri.fsPath === selectedWorkspace)) selectedWorkspace = undefined;
-    knowledgeCache.clear(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh');
+    invalidateKnowledgeScope(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh');
   }));
   // Turning the knowledge layer on or off shows or hides its rows at once; turning it off also drops any index.
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (!event.affectsConfiguration(`${KNOWLEDGE_SETTING_SECTION}.${KNOWLEDGE_SETTING_KEY}`)) return;
-    knowledgeCache.clear(); void refreshViews();
+    invalidateKnowledgeScope(); void refreshViews();
   }));
   /** Today's local calendar date, `YYYY-MM-DD`, for comparing human-attested check dates. */
   const localToday = (): string => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; };
@@ -1244,7 +1253,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!folder?.[0] || folder[0].scheme !== 'file' || r !== root() || !knowledgeAvailable() || !knowledgeEnabled()) return;
     try {
       const connection = validateConnection({ vault: vault[0].fsPath, folder: relative(vault[0].fsPath, folder[0].fsPath).split('\\').join('/'), repository: r });
-      knowledgeCache.clear();
+      invalidateKnowledgeScope();
       await context.workspaceState.update(knowledgeKey(r), connection);
       await refreshViews();
       await vscode.window.showInformationMessage('Knowledge connected. Browse to index explicitly. No notes were created or uploaded.');
@@ -1253,7 +1262,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.disconnectKnowledge', async () => {
     if (await knowledgeOff()) return;
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
-    knowledgeCache.clear();
+    invalidateKnowledgeScope();
     await context.workspaceState.update(knowledgeKey(r), undefined);
     await refreshViews();
     await vscode.window.showInformationMessage('Knowledge disconnected. No notes were deleted.');
@@ -1306,7 +1315,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!stillAllowed() || !vaultUnchanged(plan)) { await vscode.window.showWarningMessage(`Created ${result.created.length} notes in "${plan.vaultName}", but knowledge was turned off, the workspace changed or the vault folder was replaced, so the vault was not connected.`); return; }
     try {
       const connection = validateConnection({ vault: plan.vault, folder: plan.folder, repository: r });
-      knowledgeCache.clear();
+      invalidateKnowledgeScope();
       await context.workspaceState.update(knowledgeKey(r), connection);
     } catch (error) {
       await refreshViews();
@@ -1361,6 +1370,60 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const count = (priority: string) => review.findings.filter((finding) => finding.priority === priority).length;
       await vscode.window.showInformationMessage(`Knowledge review of ${review.noteCount} notes: ${count('high')} high, ${count('medium')} medium, ${count('low')} low. The checklist is open in an unsaved document; nothing was edited, fetched or sent.`);
     } catch { await vscode.window.showWarningMessage('Knowledge review is unavailable. Refresh knowledge and try again. No note was changed or uploaded.'); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.updateManagedKnowledge', async () => {
+    if (await knowledgeOff()) return;
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Managed note updates require a trusted local Linux workspace. Nothing was written.'); return; }
+    const r = root();
+    const connection = managedKnowledgeConnection(r);
+    if (!connection) { await vscode.window.showWarningMessage('Select a repository and connect its knowledge vault first. Nothing was written.'); return; }
+    const withExclusiveWriter = managedKnowledgeWriter();
+    if (!withExclusiveWriter) { await vscode.window.showWarningMessage('This host cannot exclude changes from other editors or sync clients, or verify that file metadata will be preserved. Nothing was written.'); return; }
+    const draft = vscode.window.activeTextEditor?.document;
+    if (draft?.uri.scheme !== 'untitled' || draft.languageId !== 'plaintext') {
+      await vscode.window.showInformationMessage('Open an untitled Plain Text editor with the replacement block body, then run this command. Nothing was written.'); return;
+    }
+    if (draft.offsetAt(draft.lineAt(draft.lineCount - 1).range.end) > KNOWLEDGE_SOURCE_BYTES) {
+      await vscode.window.showWarningMessage('The replacement exceeds the 64 KiB knowledge note limit. Nothing was written.'); return;
+    }
+    const replacement = draft.getText();
+    const revision = knowledgeScopeRevision;
+    const scope = JSON.stringify(connection);
+    const currentConnection = (): VaultConnection | undefined => {
+      if (revision !== knowledgeScopeRevision || r !== root()) return undefined;
+      const current = managedKnowledgeConnection(r);
+      return JSON.stringify(current) === scope ? current : undefined;
+    };
+    let result: Awaited<ReturnType<typeof reviewManagedKnowledgeUpdate>>;
+    try {
+      const notes = indexVault(connection, knowledgeCache).notes;
+      if (!notes.length) { await vscode.window.showInformationMessage('No indexed note is available for a managed block update. Nothing was written.'); return; }
+      const picked = await vscode.window.showQuickPick(notes.map((note) => ({ label: note.path, description: printable(note.title, 100, false), note })), {
+        placeHolder: 'Select one indexed note with an enrolled managed block',
+      });
+      if (!picked) return;
+      result = await reviewManagedKnowledgeUpdate({
+        currentConnection,
+        withExclusiveWriter,
+        previewAndConfirm: async (preview) => {
+          const path = JSON.stringify(preview.absolutePath).replace(/[\u202a-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`);
+          const content = `Note: ${path}\nSHA-256: ${preview.digest}\n\n${preview.diff}`;
+          const document = await vscode.workspace.openTextDocument({ language: 'plaintext', content });
+          const previewUsable = () => !!currentConnection() && !document.isClosed && document.getText() === content;
+          if (!previewUsable()) return undefined;
+          await vscode.window.showTextDocument(document, { preview: true });
+          if (!previewUsable()) return undefined;
+          const approve = 'Update managed block';
+          const choice = await vscode.window.showWarningMessage('Apply the previewed managed block update?', { modal: true, detail: `Note: ${path}\nSHA-256: ${preview.digest}\nOnly the managed block will change.` }, approve);
+          return choice === approve && previewUsable() ? preview.digest : undefined;
+        },
+      }, picked.note, replacement);
+    } catch (error) {
+      await vscode.window.showWarningMessage(`Managed note update stopped: ${error instanceof Error ? error.message : 'the update could not be verified.'}`);
+      return;
+    }
+    if (result === 'updated') { knowledgeCache.clear(); await vscode.window.showInformationMessage('The managed block was updated and verified.'); return; }
+    await vscode.window.showInformationMessage(result === 'declined' ? 'Managed note update cancelled. Nothing was written.' : 'The managed block already matches the replacement. Nothing was written.');
   }));
   /** A short receipt label for a picker: status and human-attested check date. */
   const receiptSummary = (note: KnowledgeNote): string => note.receipt ? ` · ${note.receipt.status}${note.receipt.checked ? ` ${note.receipt.checked} (attested)` : ''}` : '';

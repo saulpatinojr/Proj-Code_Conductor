@@ -4,7 +4,7 @@
 - **Date:** 2026-10-28
 - **Scope:** owner-approved local-first Obsidian workstream, issue #141
 - **Related:** ADR 0007, ADR 0013, ADR 0015; D-059, D-060, D-063, D-072
-- **Amended by:** ADR 0029 / D-089 (`pack` source kind; Proposed, pending owner confirmation)
+- **Amended by:** ADR 0029 / D-089 (`pack` source kind; Accepted)
 
 ## Context
 

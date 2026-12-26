@@ -327,8 +327,10 @@ ordinary workspaces without an accepted receipt continue on the generic lanes.
   2026-12-13; its remaining scope moved to follow-ups: a live VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)),
   CLI diagnostics ([#255](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/255); implemented as the read-only `ccon knowledge` over a shared `@code-conductor/knowledge` package, [ADR 0028](adr/0028-shared-knowledge-index-and-cli-diagnostics.md) proposed, awaiting review and a Linux test run), Windows CI and a decision on Windows, macOS and Remote - WSL
   indexing ([#256](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/256)), an Agent entry point ([#257](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/257)), and a reviewed write workflow for
-  existing notes ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258)), which ADR 0023 leaves to its own reviewed slice. No automatic
-  vault write is authorized by connection.
+  existing notes ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258)). The
+  guarded VS Code command is registered under accepted [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
+  but refuses on current hosts: writer exclusion and metadata preservation
+  are not verified. No automatic vault write is authorized by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
   owner confirmed it was never Code Conductor scope, so #138's Second Brain item is out
   of scope. The optional local knowledge navigation (#141) is unaffected.

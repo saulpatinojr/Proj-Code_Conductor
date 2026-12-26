@@ -105,9 +105,23 @@ resource. GitHub references may trigger one safe local Git origin query, limited
 to two seconds and 4 KiB, only during explicit browsing. Git/GitHub, approved ADRs,
 runtime evidence and APM remain authoritative; notes cannot change their state.
 
-Existing-note updates are not available. [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
-proposes review and confirmation of updates to one managed block. It is pending
-owner confirmation and verification that a competing editor cannot be overwritten.
+### Review an update to an existing note
+
+**Review Managed Knowledge Update** is registered in the Command Palette when
+knowledge is enabled and the selected repository is connected in a trusted,
+local Linux workspace. **It does not write on current hosts.** It refuses
+before reading or previewing a note because the extension cannot exclude
+competing saves from editors or sync clients and verify metadata preservation.
+
+The accepted design in [ADR 0030](adr/0030-reviewed-managed-knowledge-writes.md)
+requires a note with one deliberately enrolled managed block. On a host with
+verified writer exclusion, place the replacement body in an untitled Plain
+Text editor (empty or ending in a newline), run the command and select the
+indexed note. Review the exact path, literal removed and added lines, and
+SHA-256 in the plain-text preview, then explicitly confirm. Only that block
+changes; annotations, frontmatter and receipts are preserved. Declining or
+changing the note after preview prevents replacement. No Obsidian CLI command
+is run.
 
 ### Related knowledge for a named specialist
 
@@ -157,7 +171,7 @@ remains unverified. Missing or unsupported origins cannot establish association.
 Run IDs remain unverified navigation references and are never treated as readiness.
 A `pack` source names one pack by its package reference,
 `hybridcloudworks/Proj-AgentPacks/<pack>#<40-hex-commit>`, exactly as `apm.yml` declares
-it or the catalog reports it ([ADR 0029](adr/0029-pack-knowledge-sources.md), Proposed).
+it or the catalog reports it ([ADR 0029](adr/0029-pack-knowledge-sources.md), Accepted).
 It is always `unverified`: nothing is read or fetched for it, and it does not show that
 the pack is installed, locked, audited or allowed to run.
 
