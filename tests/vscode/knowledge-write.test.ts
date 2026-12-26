@@ -92,8 +92,11 @@ describe.skipIf(process.platform !== 'linux')('managed knowledge file transactio
         return preview.digest;
       })).resolves.toBe('updated');
       expect(fs.readFileSync(old, 'utf8')).toBe(before);
-      expect(fs.readFileSync(note, 'utf8')).toBe(after);
-      expect(fs.statSync(note).mode & 0o777).toBe(0o640);
+      const current = fs.openSync(note, 'r');
+      try {
+        expect(fs.readFileSync(current, 'utf8')).toBe(after);
+        expect(fs.fstatSync(current).mode & 0o777).toBe(0o640);
+      } finally { fs.closeSync(current); }
       expect(fs.readdirSync(folder)).toEqual(['example.md']);
     } finally { fs.closeSync(old); }
   });
@@ -130,10 +133,9 @@ describe.skipIf(process.platform !== 'linux')('managed knowledge file transactio
 
   it('leaves the original and cleans up if the write is interrupted after staging bytes', async () => {
     const { note, folder, run } = fixture();
-    vi.mocked(fs.fsyncSync).mockImplementationOnce(() => {
-      const scratch = fs.readdirSync(folder).find((name) => name.endsWith('.tmp'));
-      if (!scratch) throw new Error('Expected staged bytes.');
-      expect(fs.readFileSync(join(folder, scratch), 'utf8')).toBe(after);
+    vi.mocked(fs.fsyncSync).mockImplementationOnce((fd) => {
+      // The staged descriptor is write-only; reopen its inode for reading without looking up the temporary name.
+      expect(fs.readFileSync(`/proc/self/fd/${fd}`, 'utf8')).toBe(after);
       throw new Error('Simulated interruption before rename.');
     });
     await expect(run(async ({ digest }) => digest)).rejects.toThrow(/interruption/);
