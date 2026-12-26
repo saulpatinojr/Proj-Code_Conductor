@@ -98,12 +98,13 @@ describe.skipIf(process.platform !== 'linux')('managed knowledge file transactio
         return preview.digest;
       })).resolves.toBe('updated');
       expect(fs.readFileSync(`/proc/self/fd/${old}`, 'utf8')).toBe(before);
-      const current = fs.openSync(note, 'r');
+      const entries = fs.readdirSync(folder);
+      expect(entries).toEqual(['example.md']);
+      const current = fs.openSync(join(folder, entries[0]!), 'r');
       try {
         expect(fs.readFileSync(current, 'utf8')).toBe(after);
         expect(fs.fstatSync(current).mode & 0o777).toBe(0o640);
       } finally { fs.closeSync(current); }
-      expect(fs.readdirSync(folder)).toEqual(['example.md']);
     } finally { fs.closeSync(old); }
   });
 
