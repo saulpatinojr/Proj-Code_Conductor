@@ -28,7 +28,7 @@ See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub iss
 
 The GitHub repository remains `Proj-Code_Conductor`, and the immutable VS Code
 extension/package identifier remains `code-conductor-vscode`. Current-source
-builds and releases from 0.2.0 use the display name **Architect Code Conductor**;
+builds and the released 0.2.0 use the display name **Architect Code Conductor**;
 v0.1.3 and earlier remain branded **Code Conductor** and expose **Code Conductor: Doctor**.
 The `ccon` command, public contracts, package IDs, configuration, and local
 state paths are not renamed. Exact historical release records and accepted
