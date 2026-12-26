@@ -1,6 +1,6 @@
 # Design: the Perplexity CLI research lane
 
-**Status:** Revised after the devil's-advocate review of 2026-12-26. Waiting for the owner's decisions in section 16. Nothing here is implemented.
+**Status:** Revised after the devil's-advocate review of 2026-12-26. The owner's decisions are in section 16; spending is still open. The first build step is a separate pull request and is switched off.
 **Ticket:** [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323). **Decision record:** [ADR 0027](../adr/0027-perplexity-cli-subscription-research-lane.md), Proposed.
 **Baseline:** this repository at `6bf30ce`; Perplexity's documentation at `perplexityai/perplexity` commit `5957a8f`, read 2026-12-26.
 
@@ -283,10 +283,14 @@ Code Conductor keeps its own digest-protected copy of the answer and sources, so
 | Regular or incognito? | Incognito |
 | Does running out of credits offer manual automatically? | No |
 
-**Still the owner's**
+**Decided by the owner on 2026-12-26**
 
-1. **Linked services and saved credentials.** Recommended: refuse the CLI lane while any exist. The consequence is that services such as GitHub must be unlinked from the Perplexity account, or research stays manual.
-2. **Spending.** No limit per run is documented. Recommended: accept that for a few approved test runs after check A2, then decide on routine use from real figures.
+| Question | Answer |
+|---|---|
+| Linked services and saved credentials | Refuse the CLI lane while any exist. The owner reports that nothing is linked today; check A3 confirms it before the first paid test |
+| Start the build? | Yes, against a pretend client only (step 2 in section 18) |
+
+**Still the owner's: spending.** No limit per run is documented. Recommended: accept that for a few approved test runs after check A2, then decide on routine use from real figures.
 
 ## 17. Answers to the review
 
@@ -309,7 +313,7 @@ Code Conductor keeps its own digest-protected copy of the answer and sources, so
 
 ## 18. Build order
 
-1. The owner answers section 16.
+1. The owner answers section 16 (done, except spending).
 2. Build the adapter, checks, record and command against the fake client. The lane is **off by default** and cannot start the real program.
 3. The owner completes group A; the undocumented shapes are added to the fake with private details removed.
 4. The owner allows the real program, runs the smoke test, then group B.

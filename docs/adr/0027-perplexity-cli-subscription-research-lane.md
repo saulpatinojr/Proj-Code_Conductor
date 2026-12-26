@@ -1,6 +1,6 @@
 # ADR 0027 — The official Perplexity CLI as the subscription research lane
 
-- **Status:** Proposed. The devil's-advocate review that [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323) requires was received on 2026-12-26 with the verdict "build after changes". The design is revised and waits for the owner's decisions. Nothing here is implemented.
+- **Status:** Proposed. The devil's-advocate review that [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323) requires was received on 2026-12-26 with the verdict "build after changes". The design is revised. The owner has approved a first build against a pretend client only, in a separate pull request.
 - **Date:** 2026-12-26
 - **Scope:** how a researcher assignment runs on the owner's Perplexity subscription without a person doing the research by hand
 - **Amends on acceptance:** D-017
@@ -50,10 +50,10 @@ Four facts shape the decision. The first three come from Perplexity's documentat
 
 ## Validation
 
-Not implemented and not verified. Acceptance requires:
+Not verified against the real client. Acceptance requires:
 
 1. the devil's-advocate review, with each objection answered (done; design section 17);
-2. the owner's two decisions in design section 16;
+2. the owner's decision on spending in design section 16 (linked services: decided, refuse);
 3. the automated tests listed in the design;
 4. the checks on the owner's signed-in computer listed in the design.
 
