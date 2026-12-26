@@ -1,6 +1,6 @@
 # Design: the Perplexity CLI research lane
 
-**Status:** Revised after the devil's-advocate review of 2026-12-26. The owner's decisions are in section 16; spending is still open. The first build step is a separate pull request and is switched off.
+**Status:** Revised after the devil's-advocate review of 2026-12-26. The owner's decisions are in section 16; spending is still open. The build is a separate pull request (#325), off until a person sets it up.
 **Ticket:** [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323). **Decision record:** [ADR 0027](../adr/0027-perplexity-cli-subscription-research-lane.md), Proposed.
 **Baseline:** this repository at `6bf30ce`; Perplexity's documentation at `perplexityai/perplexity` commit `5957a8f`, read 2026-12-26.
 
@@ -200,7 +200,7 @@ Doctor prints one lane and its reason, spends no credits, and does not run the p
 | `paid-api-enabled` | As today, shown beside the main lane |
 | `disabled` | The owner's configuration turns Perplexity off |
 
-`ccon harness-smoke perplexity --mode research --ack-credits` sends one tiny public question and spends credits. A file with a random marker sits in a sibling temporary folder. It passes when the session starts in the cloud, the marker is not in the answer, both folders are unchanged and the events are understood. Missing sources or credit figures are reported as quality warnings, not failures.
+`ccon research --setup` does this. It runs the free checks, asks the person for the account confirmation, and sends one tiny public question after the usual approval. It passes when the session starts in the cloud and the run completes with nothing quarantined. Only then is the setup recorded. An earlier draft also placed a marker file; that was dropped because its absence from the answer proves nothing.
 
 It is a regression test. It shows that the client still behaves as this design expects. **It does not prove isolation** (N16). A change of program, version or account, or 30 days, ends its validity.
 
@@ -246,7 +246,7 @@ These tests prove that Code Conductor reacts correctly to the *documented* behav
 | A6 | Where the program is installed, and that its digest changes when it is updated |
 | A7 | The account and any organisation privacy settings |
 
-First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, one device.
+First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, one device. The status commands of client 2026.12.25 on Windows gave the shapes that checks 3 to 5 now expect; `computer status` also shows where a session would start, so check 3 requires `cloud` under this lane's own settings.
 
 **Group B: uses credits. One at a time, each with a fresh approval and a harmless public question.**
 
