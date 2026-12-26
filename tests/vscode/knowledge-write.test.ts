@@ -61,7 +61,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
+function emptyFixture() {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'ccon-managed-note-')));
   roots.push(root);
   const repository = join(root, 'repo');
@@ -70,7 +70,6 @@ function fixture() {
   const note = join(folder, 'example.md');
   fs.mkdirSync(repository);
   fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(note, before, { mode: 0o640 });
   const connection = { vault, folder: 'notes', repository };
   const selected = { path: 'notes/example.md', sha256: sha(before) };
   // All fixture writers are controlled by the test; this is not an Obsidian lock.
@@ -80,18 +79,25 @@ function fixture() {
   return { note, folder, connection, run, withExclusiveWriter };
 }
 
+function fixture() {
+  const state = emptyFixture();
+  fs.writeFileSync(state.note, before, { mode: 0o640 });
+  return state;
+}
+
 describe.skipIf(process.platform !== 'linux')('managed knowledge file transaction', () => {
   it('replaces only the approved bytes, atomically and without loosening the file mode', async () => {
-    const { note, folder, run } = fixture();
-    const old = fs.openSync(note, 'r');
+    const { note, folder, run } = emptyFixture();
+    const old = fs.openSync(note, 'wx', 0o640);
     try {
+      fs.writeFileSync(old, before);
       await expect(run(async (preview) => {
         expect(preview.absolutePath).toBe(note);
         expect(preview.digest).toMatch(/^[a-f0-9]{64}$/);
-        expect(fs.readFileSync(note, 'utf8')).toBe(before);
+        expect(fs.readFileSync(`/proc/self/fd/${old}`, 'utf8')).toBe(before);
         return preview.digest;
       })).resolves.toBe('updated');
-      expect(fs.readFileSync(old, 'utf8')).toBe(before);
+      expect(fs.readFileSync(`/proc/self/fd/${old}`, 'utf8')).toBe(before);
       const current = fs.openSync(note, 'r');
       try {
         expect(fs.readFileSync(current, 'utf8')).toBe(after);
