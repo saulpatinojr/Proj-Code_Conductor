@@ -364,6 +364,33 @@ audit, trust, installation or runtime eligibility. A missing bundled CLI runtime
 is reported visibly without a fallback. Neither action runs during activation or
 changes APM files, installs packages, or starts providers, MCP servers or hooks.
 
+### Optional suggested packs
+
+In a trusted local Linux or WSL workspace with APM discovered, choose
+**Suggested packs…** inside **Plan pack install**. This fetches Agent Packs'
+reviewed `pack-presets.yml` from the same immutable mirror commit as the catalog.
+Matching uses only local filenames, not file contents; no path is sent to GitHub.
+The picker shows the reason and up to three example paths for each match.
+It skips symbolic links, `node_modules` and dot-folders other than `.github`,
+does not descend beyond 12 directory levels, and stops without suggestions if
+the scan exceeds 10,000 entries.
+
+A missing preset file or no matching signal produces no suggestions. Invalid
+preset data (including files over 64 KiB) is rejected as a whole, and packs
+without a discovered catalog version are omitted with a diagnostic. The manual
+picker still works without a catalog request. Press Esc to decline; no plan is
+created. Suggestions do not extend the fixed reviewed install allowlist:
+unreviewed matches are catalog candidates only. Choosing an eligible pack
+starts the normal read-only add or update plan. Review and explicit terminal
+approval are still required to apply it; nothing is installed globally or
+silently.
+
+`ccon apm-catalog --repo /absolute/repository --suggest` lists the catalog commit,
+matches and diagnostics without starting APM, saving a plan or writing project
+files. It is an explicit alternative to `--select`, not an install command.
+
+### Inventory evidence
+
 Inventory states mean only:
 
 | State | Evidence |

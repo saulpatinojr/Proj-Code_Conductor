@@ -86,12 +86,14 @@ read local files and ask whether commands are on your `PATH`.
 
 **What can reach the network, and only after you start it:**
 
-- **The pack catalog.** **Discover APM Pack Catalog** and **Validate APM Catalog
-  Selection** (`ccon apm-catalog`) read the public catalog from the GitHub REST API
+- **The pack catalog.** **Discover APM Pack Catalog**, **Validate APM Catalog
+  Selection**, and the optional **Suggested packs** step (`ccon apm-catalog`)
+  read public catalog metadata from the GitHub REST API
   (`api.github.com`, repository `hybridcloudworks/Proj-AgentPacks`). These are
   unauthenticated `GET` requests with a `Code-Conductor` user agent. GitHub sees your IP
   address, or your proxy's: they honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. This is
-  the only network request Code Conductor's own code makes.
+  the   only network request Code Conductor's own code makes. Preset matching reads
+  filenames locally and sends neither paths nor file contents to GitHub.
 - **Programs on your machine**, run with your own environment and sign-in:
   - **Provider clients.** When a run executes, the clients you have installed and enabled
     (for example Claude Code or Codex) receive the task prompt, which can include handoff

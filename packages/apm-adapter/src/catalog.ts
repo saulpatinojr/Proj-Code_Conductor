@@ -12,9 +12,11 @@ export const CATALOG_MIRROR = 'hybridcloudworks/Proj-AgentPacks';
 export const CATALOG_SOURCE = 'saulpatinojr/Proj-Agent_Packs';
 const API = `https://api.github.com/repos/${CATALOG_MIRROR}`;
 const SHA = /^[a-f0-9]{40}$/;
-const PACK = /^[a-z0-9][a-z0-9-]{0,99}-pack$/;
+export const CATALOG_PACK_NAME = /^[a-z0-9][a-z0-9-]{0,99}-pack$/;
 const MAX_BYTES = 1024 * 1024;
 const MAX_PAGES = 10;
+const PRESET_PATH = 'pack-presets.yml';
+const PRESET_BYTES = 64 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const version = (value: unknown): value is string => typeof value === 'string' && value.length <= 80 && /^[0-9]/.test(value) && value.trim() === value && !!valid(value);
@@ -50,14 +52,18 @@ export interface CatalogSelection extends CatalogVersion {
   /** Publisher-declared targets are not proof of native runtime binding or authority. */
   runtimeEligibility: 'unverified';
 }
+/** The request resolves to undefined only for a 404 on the optional preset document. */
 export type CatalogRequest = (path: string, signal: AbortSignal) => Promise<unknown>;
 export interface CatalogOptions { signal?: AbortSignal; request?: CatalogRequest; now?: () => Date }
 export class CatalogError extends Error {}
+export class PackPresetDocumentError extends CatalogError {
+  constructor() { super('Invalid pack-presets.yml. No suggestions were used.'); }
+}
 const invalid = () => new CatalogError('Canonical catalog metadata is unsupported or inconsistent. No package was installed.');
 
 /** Compound identity: multiple independent packs can share one release commit. */
 export function catalogVersionId(value: InstalledCatalogVersion): string {
-  if (!object(value) || typeof value.mirror !== 'string' || value.mirror.toLowerCase() !== CATALOG_MIRROR.toLowerCase() || typeof value.path !== 'string' || !PACK.test(value.path) || !version(value.version) || typeof value.commit !== 'string' || !SHA.test(value.commit)) throw invalid();
+  if (!object(value) || typeof value.mirror !== 'string' || value.mirror.toLowerCase() !== CATALOG_MIRROR.toLowerCase() || typeof value.path !== 'string' || !CATALOG_PACK_NAME.test(value.path) || !version(value.version) || typeof value.commit !== 'string' || !SHA.test(value.commit)) throw invalid();
   return `${CATALOG_MIRROR.toLowerCase()}/${value.path}@${value.version}#${value.commit}`;
 }
 export function isCatalogVersionId(value: unknown): value is string {
@@ -71,17 +77,20 @@ export function isCatalogVersionId(value: unknown): value is string {
     throw error;
   }
 }
-function document(text: string): Record<string, unknown> {
+function parseYaml(text: string, mapAsMap = false): unknown {
   if (Buffer.byteLength(text) > MAX_BYTES) throw invalid();
   const parsed = parseDocument(text, { logLevel: 'silent' });
   if (parsed.errors.length || parsed.warnings.length) throw invalid();
-  const value: unknown = parsed.toJS({ maxAliasCount: 10 });
+  return parsed.toJS({ maxAliasCount: 10, mapAsMap });
+}
+function document(text: string): Record<string, unknown> {
+  const value = parseYaml(text);
   if (!object(value)) throw invalid();
   return value;
 }
 /** Verify the GitHub content envelope and Git blob identity before interpreting YAML. */
-function content(value: unknown, path: string): { text: string; blob: string; sha256: string } {
-  if (!object(value) || value.type !== 'file' || value.path !== path || value.encoding !== 'base64' || typeof value.content !== 'string' || value.content.length > 2 * MAX_BYTES || typeof value.sha !== 'string' || !SHA.test(value.sha) || !Number.isSafeInteger(value.size) || (value.size as number) > MAX_BYTES || (value.size as number) < 0) throw invalid();
+function content(value: unknown, path: string, maxBytes = MAX_BYTES): { text: string; blob: string; sha256: string } {
+  if (!object(value) || value.type !== 'file' || value.path !== path || value.encoding !== 'base64' || typeof value.content !== 'string' || value.content.length > 2 * maxBytes || typeof value.sha !== 'string' || !SHA.test(value.sha) || typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size > maxBytes || value.size < 0) throw invalid();
   const encoded = value.content.replace(/[\r\n]/g, '');
   const bytes = Buffer.from(encoded, 'base64');
   if (bytes.length !== value.size || bytes.toString('base64') !== encoded || createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== value.sha) throw invalid();
@@ -96,7 +105,7 @@ function catalogPaths(text: string): Set<string> {
     const prefix = `${CATALOG_MIRROR}/`;
     if (ref.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) throw invalid();
     const [path, target, ...extra] = ref.slice(prefix.length).split('#');
-    if (!path || !PACK.test(path) || !target || extra.length || paths.has(path)) throw invalid();
+    if (!path || !CATALOG_PACK_NAME.test(path) || !target || extra.length || paths.has(path)) throw invalid();
     const tagPrefix = path.slice(0, -5) + '-v';
     if (!SHA.test(target) && (!target.startsWith(tagPrefix) || !version(target.slice(tagPrefix.length)))) throw invalid();
     paths.add(path);
@@ -128,6 +137,7 @@ function publicTransport(): { request: CatalogRequest; close(): Promise<void> } 
         const response = await request(API + path, { dispatcher, signal, method: 'GET', headersTimeout: 15000, bodyTimeout: 15000, headers: { accept: 'application/vnd.github+json', 'user-agent': 'Code-Conductor/0.2.0', 'x-github-api-version': '2022-11-28' } });
         if (response.statusCode !== 200) {
           discard(response.body);
+          if (response.statusCode === 404 && path.startsWith(`/contents/${PRESET_PATH}?ref=`)) return undefined;
           if (response.statusCode === 403 || response.statusCode === 429) throw new CatalogError('Catalog access is limited or unavailable. Retry later; no package was installed.');
           throw new CatalogError('Canonical catalog could not be fetched. No package was installed.');
         }
@@ -215,6 +225,20 @@ export async function fetchPackCatalog(installed: readonly InstalledCatalogVersi
   });
 }
 
+/** Read optional data using the same transport, deadline, and immutable ref as discovery. */
+export async function fetchPackPresetSource(options: CatalogOptions): Promise<{ catalog: PackCatalog; document?: unknown }> {
+  return withRequest(options, async (get, signal) => {
+    const catalog = await fetchPackCatalog([], { ...options, request: get, signal });
+    const response = await get(`/contents/${PRESET_PATH}?ref=${catalog.catalogCommit}`, signal);
+    if (response === undefined) return { catalog };
+    try {
+      return { catalog, document: parseYaml(content(response, PRESET_PATH, PRESET_BYTES).text, true) };
+    } catch {
+      throw new PackPresetDocumentError();
+    }
+  });
+}
+
 /** Verify selected version metadata at the exact tag-resolved commit, without installing it. */
 async function resolveCatalogSelection(catalog: PackCatalog, id: string, options: CatalogOptions = {}): Promise<CatalogSelection> {
   if (catalog.version !== 1 || catalog.mirror !== CATALOG_MIRROR || !SHA.test(catalog.catalogCommit) || !/^[a-f0-9]{64}$/.test(catalog.manifestSha256)) throw invalid();
@@ -255,7 +279,7 @@ export function locallyPresentCatalogVersions(root: string): { versions: Install
   try { canonical = realpathSync(root); } catch { return { versions, diagnostics: [] }; }
   for (const pack of inventory.packs) {
     const files = pack.projections;
-    if (pack.state !== 'locked' || !PACK.test(pack.name) || !pack.commit || !version(pack.version) || !files.length || !Object.keys(pack.fileHashes ?? {}).length) continue;
+    if (pack.state !== 'locked' || !CATALOG_PACK_NAME.test(pack.name) || !pack.commit || !version(pack.version) || !files.length || !Object.keys(pack.fileHashes ?? {}).length) continue;
     let present = true;
     for (const path of files) {
       if (--budget < 0) { present = false; break; }

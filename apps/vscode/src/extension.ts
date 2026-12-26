@@ -19,7 +19,7 @@ import { nextActions, printable, type NextAction } from '@code-conductor/runtime
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
-import { declaredPacks, manifestTargets, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
+import { CatalogError, declaredPacks, fetchPackSuggestions, manifestTargets, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
 import { runStartedAt, runSummaryMarkdown, runTitle, type RunGitHubRecords } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -983,17 +983,18 @@ async function openPlanReview(root: string, digest: string): Promise<void> {
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true });
 }
 type ReviewedPackName = keyof typeof REVIEWED_PACK_PINS;
+type PackPlanChoice = { label: string; description: string; pack: ReviewedPackName; action: InstallAction };
 const isReviewedPack = (name: string): name is ReviewedPackName => Object.hasOwn(REVIEWED_PACK_PINS, name);
 const ACTION_VERB: Record<InstallAction, string> = { add: 'Add', update: 'Update', remove: 'Remove' };
 /** The plan actions that fit what the repository's apm.yml declares now, or the reason none can be planned. */
-function packPlanChoices(root: string): { choices: { label: string; description: string; pack: ReviewedPackName; action: InstallAction }[] } | { refusal: string } {
+function packPlanChoices(root: string): { choices: PackPlanChoice[] } | { refusal: string } {
   let declared: ReturnType<typeof declaredPacks>; let targets: string;
   try {
     const manifest = readMetadata(realpathSync(root))['apm.yml'];
     declared = declaredPacks(manifest); targets = manifestTargets(manifest).join(', ');
   }
   catch (error) { return { refusal: error instanceof Error ? error.message : 'apm.yml cannot be read.' }; }
-  const choices: { label: string; description: string; pack: ReviewedPackName; action: InstallAction }[] = [];
+  const choices: PackPlanChoice[] = [];
   // Matches the planner: while any pack is declared at an older commit, only that pack can change.
   const stale = declared.filter((item) => !item.reviewed).map((item) => item.pack);
   for (const pack of Object.keys(REVIEWED_PACK_PINS) as ReviewedPackName[]) {
@@ -1007,6 +1008,58 @@ function packPlanChoices(root: string): { choices: { label: string; description:
     }
   }
   return { choices };
+}
+
+async function chooseSuggestedPack(root: string, inScope: () => boolean): Promise<PackPlanChoice | undefined> {
+  const safe = (text: string, limit: number) => printable(text.replaceAll('$(', '$ ('), limit, false);
+  try {
+    const result = await vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification, title: 'Finding suggested packs', cancellable: true,
+    }, async (_progress, token) => {
+      const abort = new AbortController();
+      if (token.isCancellationRequested) return undefined;
+      const listener = token.onCancellationRequested(() => abort.abort());
+      try {
+        const suggestions = await fetchPackSuggestions(root, { signal: abort.signal });
+        return abort.signal.aborted ? undefined : suggestions;
+      } catch (error) {
+        if (!abort.signal.aborted) throw error;
+        return undefined;
+      } finally { listener.dispose(); }
+    });
+    if (!result || !inScope()) return undefined;
+    const diagnostic = result.diagnostics[0];
+    const notice = diagnostic ? `${diagnostic}${result.diagnostics.length > 1 ? ` (${result.diagnostics.length - 1} more; see ccon apm-catalog --suggest.)` : ''}` : '';
+    if (!result.suggestions.length) {
+      if (notice) await vscode.window.showWarningMessage(notice);
+      else await vscode.window.showInformationMessage('No packs were suggested for this repository. You can still choose a reviewed pack manually.');
+      return undefined;
+    }
+    const options = packPlanChoices(root);
+    if ('refusal' in options) {
+      await vscode.window.showWarningMessage(`Cannot plan a pack change for this repository: ${safe(options.refusal, 300)} No repository files were changed.`);
+      return undefined;
+    }
+    const items = result.suggestions.map((suggestion) => {
+      const choice = options.choices.find((item) => item.pack === suggestion.pack && item.action !== 'remove');
+      const status = choice ? `${ACTION_VERB[choice.action]} plan` : isReviewedPack(suggestion.pack) ? 'No add or update available' : 'Catalog candidate only';
+      return {
+        label: suggestion.pack, description: status, choice,
+        detail: `${safe(suggestion.reason, 200)} — Example matches: ${suggestion.matchedPaths.map((path) => safe(path, 160)).join(', ')}`,
+      };
+    });
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Suggested packs · catalog ${result.catalogCommit.slice(0, 12)}`,
+      placeHolder: notice || 'Choose an eligible pack to plan; Esc skips suggestions. Nothing is installed.',
+      matchOnDetail: true, ignoreFocusOut: true,
+    });
+    if (!picked || !inScope()) return undefined;
+    if (!picked.choice) await vscode.window.showInformationMessage(`${picked.label}: ${picked.description}. No plan was created.`);
+    return picked.choice;
+  } catch (error) {
+    if (inScope()) await vscode.window.showWarningMessage(error instanceof CatalogError ? error.message : 'Pack suggestions are unavailable. No plan was created; you can still choose a reviewed pack manually.');
+    return undefined;
+  }
 }
 
 class EvidenceProvider implements vscode.TextDocumentContentProvider {
@@ -1618,10 +1671,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (await apmMissing()) return;
     const options = packPlanChoices(r);
     if ('refusal' in options) { await vscode.window.showWarningMessage(`Cannot plan a pack change for this repository: ${printable(options.refusal, 300, false)} No repository files were changed.`); return; }
-    const picked = await vscode.window.showQuickPick(options.choices, { title: 'Plan adding, updating or removing one reviewed pack; repository files stay unchanged', ignoreFocusOut: true });
-    if (!picked || !sameRepository(root(), r) || !packInstallHost()) return;
+    const browse = { label: 'Suggested packs…', description: 'Optional: match local filenames against the public pack presets', browse: true };
+    const picked = await vscode.window.showQuickPick<PackPlanChoice | typeof browse>([...options.choices, browse],
+      { title: 'Plan adding, updating or removing one reviewed pack; repository files stay unchanged', ignoreFocusOut: true });
+    const inScope = () => sameRepository(packInstallHost(), r)
+      && context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY)?.commands.apm === true;
+    if (!picked || !inScope()) return;
+    const choice = 'browse' in picked ? await chooseSuggestedPack(r, inScope) : picked;
+    if (!choice || !inScope()) return;
     const since = new Date().toISOString();
-    await runCli(context, r, ['apm-install', '--plan', ...(picked.action === 'add' ? [] : [`--${picked.action}`]), '--pack', picked.pack, '--repo', r], 'Architect Code Conductor Pack Install Plan', (launchId) => pendingPlanReviews.set(launchId, { root: r, pack: picked.pack, action: picked.action, since }));
+    await runCli(context, r, ['apm-install', '--plan', ...(choice.action === 'add' ? [] : [`--${choice.action}`]), '--pack', choice.pack, '--repo', r], 'Architect Code Conductor Pack Install Plan', (launchId) => pendingPlanReviews.set(launchId, { root: r, pack: choice.pack, action: choice.action, since }));
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.applyPackInstall', async () => {
     const r = packInstallHost();

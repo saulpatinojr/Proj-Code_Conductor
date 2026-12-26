@@ -14,7 +14,7 @@ import { agentWorktreeRemovalProblem, defaultWorktreeRoot, redactSecrets, remove
 import { assertContract, type HandoffPacket, type RunManifest } from '@code-conductor/schemas';
 import { BILLING_CREDENTIAL_VARIABLES, BILLING_ROUTING_VARIABLES, configurationInsideRepository, createBuiltinAdapters, processSucceeded, providerEnvironment } from '@code-conductor/adapters';
 import { WorkstationStore, type HarnessTrustMode } from '@code-conductor/workstation';
-import { CatalogError, fetchPackCatalog, fetchCatalogSelections, locallyPresentCatalogVersions, PREVIEW_PACKS, previewPacks, planPackInstall, ManifestRefusal, type InstallAction, applyPackInstall, PlanRefusal, savePlan, type PreviewPack, apmAudit, auditRepositoryReadOnly, apmLockPresent, apmTargets, apmVersion, inventoryNativeCustomizations, reportsSupportedApm, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
+import { CatalogError, fetchPackCatalog, fetchCatalogSelections, fetchPackSuggestions, locallyPresentCatalogVersions, PREVIEW_PACKS, previewPacks, planPackInstall, ManifestRefusal, type InstallAction, applyPackInstall, PlanRefusal, savePlan, type PreviewPack, apmAudit, auditRepositoryReadOnly, apmLockPresent, apmTargets, apmVersion, inventoryNativeCustomizations, reportsSupportedApm, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
 import { manualSpecialistProblem } from '@code-conductor/runtime';
 import { detectRepositoryProfiles, loadMcpCatalog, selectMcpServers } from '@code-conductor/mcp';
 import { gh, githubAuthStatus, pullRequestStatus, summarizePullRequest, type PullRequestSummary } from '@code-conductor/github-gate';
@@ -747,11 +747,13 @@ switch (command) {
     try {
       const root = resolve(getOption(args, '--repo') ?? '.');
       const selected = getOption(args, '--select');
-      if (args.includes('--select')) {
+      if (args.includes('--suggest')) {
+        if (args.includes('--select')) throw new CatalogError('Choose either --suggest or --select, not both. No package was installed.');
+        console.log(terminalSafeJson(await fetchPackSuggestions(root)));
+      } else if (args.includes('--select')) {
         if (!selected || selected.startsWith('--')) throw new CatalogError('--select requires a catalog version id.');
         console.log(terminalSafeJson(await fetchCatalogSelections([selected])));
-      }
-      else {
+      } else {
         const local = locallyPresentCatalogVersions(root);
         const catalog = await fetchPackCatalog(local.versions);
         console.log(terminalSafeJson({ ...catalog, diagnostics: [...catalog.diagnostics, ...local.diagnostics] }));

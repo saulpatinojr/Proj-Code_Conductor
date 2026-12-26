@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CATALOG_MIRROR, catalogVersionId, fetchCatalogSelections, fetchPackCatalog, isCatalogVersionId, locallyPresentCatalogVersions, type CatalogRequest } from '../../packages/apm-adapter/src/catalog.js';
+import { fetchPackSuggestions } from '../../packages/apm-adapter/src/presets.js';
 
 const current = 'a'.repeat(40); const old = 'b'.repeat(40); const head = 'c'.repeat(40);
 const typescript = 'typescript-distinguished-engineer-pack'; const github = 'github-expert-engineer-pack';
@@ -127,6 +128,100 @@ describe('on-demand canonical pack/version discovery', () => {
   it('requires the coordinated APM version before offering candidates', async () => {
     const { values, request } = fixture(); values.set(`/contents/tooling/apm-version.txt?ref=${head}`, file('tooling/apm-version.txt', 'future-version'));
     await expect(fetchPackCatalog([], { request })).rejects.toThrow(/incompatible/);
+  });
+});
+
+describe('optional pack presets from the same immutable catalog', () => {
+  const name = 'pack-presets.yml';
+  const key = `/contents/${name}?ref=${head}`;
+  const terraform = { id: 'terraform', packs: [typescript], reason: 'Terraform files were found.', signals: { files: ['**/*.tf'] } };
+  const source = (presets: unknown[]) => stringify({ version: 1, presets });
+  const workspace = () => { const root = mkdtempSync(join(tmpdir(), 'cc-presets-')); roots.push(root); return root; };
+
+  it('matches root, nested, and .github filenames; ignores filtered folders, and drops absent catalog packs', async () => {
+    const root = workspace();
+    for (const dir of ['infra', 'node_modules', '.hidden', '.github/workflows']) mkdirSync(join(root, dir), { recursive: true });
+    for (const path of ['infra/module.tf', 'main.tf', 'node_modules/package.tf', '.hidden/file.tf', '.github/workflows/build-prod-test.yml', '.github/workflows/build-prod-test.yml.bak']) writeFileSync(join(root, path), '');
+    const { values, request, calls } = fixture();
+    values.set(key, file(name, source([
+      { ...terraform, packs: [typescript, 'not-in-catalog-pack'] },
+      { id: 'workflows', packs: [github], reason: 'GitHub Actions workflow files were found.', signals: { files: ['.github/**/build-*-test.yml'] } },
+    ])));
+    await expect(fetchPackSuggestions(root, { request })).resolves.toEqual({
+      catalogCommit: head,
+      suggestions: [
+        { pack: typescript, presetId: 'terraform', reason: terraform.reason, matchedPaths: ['infra/module.tf', 'main.tf'] },
+        { pack: github, presetId: 'workflows', reason: 'GitHub Actions workflow files were found.', matchedPaths: ['.github/workflows/build-prod-test.yml'] },
+      ],
+      diagnostics: [expect.stringContaining('not-in-catalog-pack')],
+    });
+    expect(calls.filter((path) => path.includes(name))).toEqual([key]);
+    expect(calls.filter((path) => path === '/git/ref/heads/main')).toHaveLength(1);
+    expect(calls.some((path) => path.includes('module.tf'))).toBe(false);
+  });
+
+  it('returns nothing when no names match, without using file contents', async () => {
+    const root = workspace();
+    writeFileSync(join(root, 'README.md'), 'main.tf');
+    const { values, request } = fixture();
+    values.set(key, file(name, source([{ ...terraform, packs: ['unlisted-pack'] }])));
+    await expect(fetchPackSuggestions(root, { request })).resolves.toEqual({ catalogCommit: head, suggestions: [], diagnostics: [] });
+  });
+
+  it.skipIf(process.platform === 'win32')('ignores symlinks to matching files and folders', async () => {
+    const root = workspace();
+    const outside = workspace();
+    writeFileSync(join(outside, 'main.tf'), '');
+    symlinkSync(outside, join(root, 'infra'), 'dir');
+    symlinkSync(join(outside, 'main.tf'), join(root, 'linked.tf'), 'file');
+    const { values, request } = fixture();
+    values.set(key, file(name, source([terraform])));
+    await expect(fetchPackSuggestions(root, { request })).resolves.toMatchObject({ suggestions: [], diagnostics: [] });
+  });
+
+  it('treats a missing preset document as no suggestion and does not scan', async () => {
+    const { values, request } = fixture();
+    values.set(key, undefined);
+    await expect(fetchPackSuggestions('not a local path', { request })).resolves.toEqual({ catalogCommit: head, suggestions: [], diagnostics: [] });
+  });
+
+  const invalidSources: Array<[string, string]> = [
+    ['unsupported version', stringify({ version: 2, presets: [terraform] })],
+    ['unexpected top-level key', stringify({ version: 1, presets: [terraform], extra: true })],
+    ['unexpected preset key', source([{ ...terraform, targets: ['copilot'] }])],
+    ['unexpected signal key', source([{ ...terraform, signals: { ...terraform.signals, task: 'Terraform' } }])],
+    ['duplicate preset IDs', source([terraform, terraform])],
+    ['duplicate pack names', source([{ ...terraform, packs: [typescript, typescript] }])],
+    ['invalid pack name', source([{ ...terraform, packs: ['../unlisted-pack'] }])],
+    ['invalid preset ID', source([{ ...terraform, id: 'Terraform' }])],
+    ['non-plain reason', source([{ ...terraform, reason: 'private example\u202e' }])],
+    ['overlong reason', source([{ ...terraform, reason: 'x'.repeat(201) }])],
+    ['too many presets', source(Array.from({ length: 101 }, (_, index) => ({ ...terraform, id: `preset-${index}` })))],
+    ['missing pack names', source([{ ...terraform, packs: [] }])],
+    ['missing file globs', source([{ ...terraform, signals: { files: [] } }])],
+    ['duplicate YAML keys', 'version: 1\nversion: 1\npresets: []'],
+    ['explicit YAML tag', 'version: 1\npresets: !private []'],
+    ...['../main.tf', '/main.tf', 'C:/**/*.tf', 'infra\\*.tf', 'dir//*.tf', 'a**/main.tf', '**/*.{tf,tvars}', '*.[t]f', '*.t?', '!*.tf', 'x'.repeat(101)]
+      .map((glob): [string, string] => [`invalid glob ${glob}`, source([terraform, { ...terraform, id: 'invalid-glob', signals: { files: [glob] } }])]),
+  ];
+  it.each(invalidSources)('rejects the whole file with one diagnostic for %s', async (_case, text) => {
+    const { values, request } = fixture();
+    values.set(key, file(name, text));
+    await expect(fetchPackSuggestions(workspace(), { request })).rejects.toThrow('Invalid pack-presets.yml. No suggestions were used.');
+  });
+
+  it('checks exact UTF-8 bytes against the 64 KiB cap and rejects malformed UTF-8', async () => {
+    const { values, request } = fixture();
+    const text = source([terraform]) + '#';
+    const atLimit = text.padEnd(64 * 1024, 'x');
+    const root = workspace();
+    values.set(key, file(name, atLimit));
+    await expect(fetchPackSuggestions(root, { request })).resolves.toMatchObject({ suggestions: [], diagnostics: [] });
+    values.set(key, file(name, atLimit + 'x'));
+    await expect(fetchPackSuggestions(root, { request })).rejects.toThrow('Invalid pack-presets.yml. No suggestions were used.');
+    const bytes = Buffer.from([0xff]);
+    values.set(key, { ...file(name, 'x'), content: bytes.toString('base64'), sha: createHash('sha1').update('blob 1\0').update(bytes).digest('hex') });
+    await expect(fetchPackSuggestions(root, { request })).rejects.toThrow('Invalid pack-presets.yml. No suggestions were used.');
   });
 });
 

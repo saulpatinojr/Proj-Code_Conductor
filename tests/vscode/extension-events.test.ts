@@ -12,6 +12,10 @@ const host = vi.hoisted(() => ({
   knowledgeEffective: undefined as boolean | undefined,
   watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, taskExitCode: 0, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[], activeEditor: undefined as any,
 }));
+vi.mock('@code-conductor/apm-adapter', async (original) => ({
+  ...await original<typeof import('@code-conductor/apm-adapter')>(),
+  fetchPackSuggestions: vi.fn(),
+}));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
   const disposable = () => ({ dispose() {} });
@@ -21,7 +25,7 @@ vi.mock('vscode', async () => {
     TreeItem: class { constructor(public label: string) {} }, ThemeIcon: class { constructor(public id: string, public color?: unknown) {} }, ThemeColor: class { constructor(public id: string) {} },
     MarkdownString: class { value = ''; appendText(text: string) { this.value += text; return this; } },
     EventEmitter: class { handlers = new Set<(value: any) => void>(); event = (handler: (value: any) => void) => { this.handlers.add(handler); return { dispose: () => this.handlers.delete(handler) }; }; fire(value: any) { host.changes.push(value); for (const handler of this.handlers) handler(value); } },
-    TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 },
+    TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 }, ProgressLocation: { Notification: 15 },
     TaskScope: { Workspace: 1 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
     Task: class { presentationOptions = {}; constructor(public definition: any, public scope?: any, public name?: string, public source?: string, public execution?: any) {} }, ProcessExecution: class { constructor(public process?: string, public args?: string[], public options?: any) {} }, RelativePattern: class { constructor(public base: string, public pattern: string) {} },
     extensions: { getExtension: () => undefined },
@@ -53,6 +57,7 @@ vi.mock('vscode', async () => {
       showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
       showInputBox: async (options?: any) => { host.prompts += 1; host.inputOptions.push(options); return host.inputs.shift(); },
       showQuickPick: async (items: any[], options?: any) => { host.pickOptions.push(options); const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
+      withProgress: async (_options: unknown, task: (progress: unknown, token: object) => unknown) => task({}, { isCancellationRequested: false, onCancellationRequested: disposable }),
       get activeTextEditor() { return host.activeEditor; },
       showTextDocument: async () => {},
       showErrorMessage: vi.fn(), showWarningMessage: vi.fn(), showInformationMessage: vi.fn(),
@@ -89,11 +94,12 @@ vi.mock('@code-conductor/git', async (original) => {
   return { ...await original<typeof import('@code-conductor/git')>(), readRepositoryRoots: readRoots, readRepositoryRootsAsync: async (path: string) => readRoots(path) };
 });
 import { readRepositoryRoots } from '@code-conductor/git';
+import { fetchPackSuggestions } from '@code-conductor/apm-adapter';
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
 import { agentNoteId } from '../../apps/vscode/src/agent-knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
 import { startupSnapshot } from '../../apps/vscode/src/startup.js';
-import { savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
+import { listSavedPlans, savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
 import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
 import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS } from '../../packages/apm-adapter/src/pins.js';
@@ -104,6 +110,7 @@ afterEach(() => {
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = []; host.activeEditor = undefined;
   host.cloneTaskExecutions = false; host.taskExitCode = 0; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
+  vi.mocked(fetchPackSuggestions).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -334,6 +341,55 @@ describe('extension task, evidence and knowledge events', () => {
     expect(text).toContain('# APM install plan');
     expect(text).toContain(second.digest);
     expect(text).toContain('It is not approved yet');
+    expect(fetchPackSuggestions).not.toHaveBeenCalled();
+  });
+  it.skipIf(process.platform !== 'linux')('declining a suggested pack leaves the repository and saved plans unchanged', async () => {
+    const { run, state } = await setup(false); apmFound(state);
+    const repository = run.task.repository;
+    vi.mocked(fetchPackSuggestions).mockResolvedValueOnce({
+      catalogCommit: 'a'.repeat(40), diagnostics: [],
+      suggestions: [{ pack: 'github-expert-engineer-pack', presetId: 'github', reason: 'Workflow files were found.', matchedPaths: ['.github/workflows/ci.yml'] }],
+    });
+    let offered: unknown[] = [];
+    host.picks = [(items: Array<{ label: string }>) => items.find((item) => item.label === 'Suggested packs…'), (items: unknown[]) => {
+      offered = items;
+      return undefined;
+    }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(offered).toEqual([expect.objectContaining({ label: 'github-expert-engineer-pack', detail: expect.stringContaining('Workflow files were found. — Example matches: .github/workflows/ci.yml') })]);
+    expect(fetchPackSuggestions).toHaveBeenCalledWith(repository, { signal: expect.any(AbortSignal) });
+    expect(host.tasks).toHaveLength(0);
+    expect(listSavedPlans(repository)).toEqual([]);
+    expect(existsSync(join(repository, 'apm.yml'))).toBe(false);
+  });
+  it.skipIf(process.platform !== 'linux')('accepting a suggestion launches the existing plan and review; catalog candidates cannot plan', async () => {
+    const { run, state } = await setup(false); apmFound(state);
+    const repository = run.task.repository;
+    const result = {
+      catalogCommit: 'a'.repeat(40), diagnostics: [],
+      suggestions: [
+        { pack: 'terraform-expert-engineer-pack', presetId: 'terraform', reason: 'Terraform files were found.', matchedPaths: ['main.tf'] },
+        { pack: 'github-expert-engineer-pack', presetId: 'github', reason: 'Workflow files were found.', matchedPaths: ['.github/workflows/ci.yml'] },
+      ],
+    };
+    const browse = (items: Array<{ label: string }>) => items.find((item) => item.label === 'Suggested packs…');
+    vi.mocked(fetchPackSuggestions).mockResolvedValue(result);
+    host.picks = [browse, 'first'];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(host.tasks).toHaveLength(0);
+    expect(listSavedPlans(repository)).toEqual([]);
+
+    const plan = installPlan(repository, 'github-expert-engineer-pack', 'suggested');
+    host.picks = [browse, (items: Array<{ label: string }>) => {
+      savePlan(plan);
+      return items.find((item) => item.label === 'github-expert-engineer-pack');
+    }];
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--plan', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
+    expect(host.opened.at(-1).path).toBe(`/${plan.digest}.md`);
+    expect(host.documents.get(host.opened.at(-1).toString()).getText()).toContain('It is not approved yet');
+    expect(existsSync(join(repository, 'apm.yml'))).toBe(false);
   });
   it.skipIf(process.platform !== 'linux')('opens no review when the finished plan task saved no new plan', async () => {
     const { run, state } = await setup(false); apmFound(state);
@@ -391,7 +447,7 @@ describe('extension task, evidence and knowledge events', () => {
     host.picks = [(items: any[]) => { offered = items.map((item) => item.label); descriptions = items.map((item) => item.description); return undefined; }];
     await host.commands.get('codeConductor.planPackInstall')!();
     // An older commit must be updated or removed before anything else can change.
-    expect(offered).toEqual(['Update typescript-distinguished-engineer-pack', 'Remove typescript-distinguished-engineer-pack']);
+    expect(offered).toEqual(['Update typescript-distinguished-engineer-pack', 'Remove typescript-distinguished-engineer-pack', 'Suggested packs…']);
     // Both commits are shown short, without a truncation note.
     expect(descriptions[0]).toBe(`declared ${'b'.repeat(12)} → reviewed ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)}`);
     writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack')));
@@ -405,7 +461,7 @@ describe('extension task, evidence and knowledge events', () => {
       return items.find((item) => item.label === 'Remove github-expert-engineer-pack');
     }];
     await host.commands.get('codeConductor.planPackInstall')!();
-    expect(offered).toEqual(['Add typescript-distinguished-engineer-pack', 'Remove github-expert-engineer-pack']);
+    expect(offered).toEqual(['Add typescript-distinguished-engineer-pack', 'Remove github-expert-engineer-pack', 'Suggested packs…']);
     expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--plan', '--remove', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
     expect(host.opened.at(-1).path).toBe(`/${digest}.md`);
     const vscode = await import('vscode');
@@ -428,7 +484,11 @@ describe('extension task, evidence and knowledge events', () => {
     writeFileSync(join(repository, 'apm.yml'), 'name: r\ntargets: [claude, copilot]\ndependencies:\n  apm: []\ncompilation:\n  source_attribution: true\n');
     host.picks = [(items: any[]) => { offered = items; return undefined; }];
     await host.commands.get('codeConductor.planPackInstall')!();
-    expect(offered.map((item) => item.description)).toEqual(offered.map(() => expect.stringMatching(/^reviewed pin [0-9a-f]{12} · claude, copilot$/)));
+    expect(offered.map((item) => item.description)).toEqual([
+      expect.stringMatching(/^reviewed pin [0-9a-f]{12} · claude, copilot$/),
+      expect.stringMatching(/^reviewed pin [0-9a-f]{12} · claude, copilot$/),
+      'Optional: match local filenames against the public pack presets',
+    ]);
     expect(host.tasks).toHaveLength(0);
   });
   it.skipIf(process.platform !== 'linux')('explains, and starts nothing, when the manifest cannot be planned', async () => {
@@ -476,6 +536,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(warn).toHaveBeenCalledWith(missing);
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
+    expect(fetchPackSuggestions).not.toHaveBeenCalled();
   });
   it.skipIf(process.platform !== 'linux')('counts a plan computed against apm.yml that has since changed as outdated, not applicable, and stops before applying it (#249 F1)', async () => {
     const { run, state } = await setup(false); apmFound(state);
