@@ -15,6 +15,7 @@
     "@code-conductor/evidence": "0.1.0",
     "@code-conductor/git": "0.1.0",
     "@code-conductor/github-gate": "0.1.0",
+    "@code-conductor/knowledge": "0.1.0",
     "@code-conductor/gates": "0.1.0",
     "@code-conductor/mcp": "0.1.0",
     "@code-conductor/policy": "0.1.0",

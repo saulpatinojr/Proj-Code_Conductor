@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Add `ccon knowledge` (#255, ADR 0028): a read-only report of a knowledge vault folder's connection, the index limits and the scan diagnostics, with `--review` for the knowledge review checklist and `--json`. Name the vault with `--vault` and `--folder`; it reads and saves no connection, writes nothing, starts no background process and needs no Obsidian. Notes are read only on Linux (including WSL). The index and its safety checks moved unchanged into the shared `@code-conductor/knowledge` package, which the extension and the CLI both use.
+
 ## 0.2.1 (2026-12-26)
 
 Highlights: research with your Perplexity subscription, protected paths for high-risk (R3) and destructive (R4) work, GitHub review evidence recorded with a run, and a rebuilt sidebar with pack installs and optional knowledge.

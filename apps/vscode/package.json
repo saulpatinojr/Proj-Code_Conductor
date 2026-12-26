@@ -391,6 +391,7 @@
   },
   "dependencies": {
     "@code-conductor/git": "0.1.0",
+    "@code-conductor/knowledge": "0.1.0",
     "@code-conductor/policy": "0.1.0",
     "@code-conductor/runtime": "0.1.0",
     "@code-conductor/schemas": "0.1.0",

@@ -367,5 +367,8 @@ issue or pull request matched to the origin, or a recorded run. It creates no ex
 authority, hosted service or synchronization dependency.
 [ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md) makes the layer opt-in, and
 allows one previewed empty-vault setup through the Obsidian CLI.
+The index and its safety checks live in the shared `@code-conductor/knowledge` package, used
+by the extension and by the read-only `ccon knowledge` diagnostics
+([ADR 0028](adr/0028-shared-knowledge-index-and-cli-diagnostics.md), proposed).
 [Obsidian integration](OBSIDIAN-INTEGRATION.md) records its scope and implementation status.
 No integration is claimed complete.

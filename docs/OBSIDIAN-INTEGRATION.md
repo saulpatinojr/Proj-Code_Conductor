@@ -220,6 +220,28 @@ publishes shares everything in it, including those paths and identifiers. Code
 Conductor does not detect sync folders. Choose a local vault, or accept that what it
 holds is shared. Code Conductor itself sends nothing anywhere.
 
+## Command-line diagnostics
+
+`ccon knowledge` reports on a vault from a terminal, read-only, with the same index and
+safety checks the extension uses (both come from the shared `@code-conductor/knowledge`
+package; [ADR 0028](adr/0028-shared-knowledge-index-and-cli-diagnostics.md)):
+
+```text
+ccon knowledge --vault <dir> --folder <vault-relative folder> [--repo <dir>] [--review [--date YYYY-MM-DD]] [--json]
+```
+
+Name the vault and folder each time: the CLI does not read the connection saved in VS Code
+and saves none of its own. `--repo` defaults to the current directory. The report gives the
+connection status (`connected`, `not_connected` or `unsupported_platform`), the requested and
+resolved paths, the limits below, counts of notes by kind, source states, edges and broken
+edges, receipts, decision records and open actions, whether a limit was reached, and the
+index's own diagnostics (for example, "project/note.md was excluded: …"). It shows no note
+text. `--review` adds the **Review Knowledge** checklist; `--json` prints the same as JSON.
+It scans once with no cache, writes nothing in the vault, the repository or the conductor
+home, starts no background process and does not need Obsidian. Exit 0 means the folder was
+indexed, 1 that it was not, 2 a usage error. Off Linux it touches no path and reports the
+platform as unsupported.
+
 ## Safety, bounds and host support
 
 Reads reuse the established descriptor-bound reader: regular single-link files,
@@ -234,7 +256,8 @@ credential-shaped content, and malformed or tagged YAML are excluded with generi
 diagnostics. No parser snippets or credential values are logged. Click-time changes require refreshing the selection.
 
 Limits: 200 Markdown files, 400 traversed entries, depth 8, 64 KiB per read,
-4 MiB total charged read budget, 8 KiB frontmatter, and 32 sources/edges per note.
+4 MiB total charged read budget, 8 KiB frontmatter, and 32 sources/edges per note
+(`KNOWLEDGE_INDEX_LIMITS`, shared by the extension and `ccon knowledge`).
 Directory iteration is bounded. Failed/invalid UTF-8 reads reserve their allowance
 rather than bypassing the budget. Repeated source reads share a per-scan hash cache.
 
