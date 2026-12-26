@@ -10,9 +10,6 @@ if [ ! -e "$here/probes" ]; then
     'computer status --json') out='{"access":true}' ;;
     'login --status') out='{"state":"sign_in_required","code":"sign_in_required"}'; code=3 ;;
     'device list --json') out='{"devices":[]}' ;;
-    'computer connectors list --json') out='{"connectors":[]}' ;;
-    'computer credentials list --json') out='{"credentials":[]}' ;;
-    'computer skills --json') out='{"skills":[{"name":"skill:research"}]}' ;;
     *) exec node "$here/fake-perplexity.mjs" "$@" ;;
   esac
   printf '{"args":["%s"]}\n' "$*" >> "$here/calls.jsonl"

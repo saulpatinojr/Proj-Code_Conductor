@@ -46,6 +46,22 @@ off**. Its code has been tested only against a pretend program, and nothing in t
 for or starts the real one. Do not install or sign in to the Perplexity CLI for Code Conductor
 yet. ADR 0027 (Proposed, pull request #324) describes the lane and the checks that come first.
 
+#### Services linked to your Perplexity account
+
+You can link services such as Notion or GitHub to your Perplexity account. Perplexity calls them
+connectors. A service that shows **Connected** can be used by Perplexity while it works for you.
+One that is installed but shows **Connect** cannot.
+
+| How you do research | When it matters |
+|---|---|
+| **You paste the question into Perplexity** | A little. Perplexity may use a connected service, but you are there to see it and stop it. |
+| **Automatic research** (switched off today) | More. Nobody is watching while it runs. A harmful web page could try to trick Perplexity into reading or changing something in a connected service. |
+
+**The choice is yours.** Keep services connected if you want Perplexity to use them in its answers. It is told not to change anything in them, but that is an instruction, not a lock.
+Disconnect them if research should see only public web pages. Architect Code Conductor does not
+check or change them. To see or change them, open **Plugins**, then **Installed**, in Perplexity.
+Uninstalling a plugin does not disconnect its service; use **Disconnect** on the service's own page.
+
 ## Credential storage
 
 Architect Code Conductor MAY store:

@@ -95,7 +95,9 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     const [start, disclose] = asked[0]!;
     expect(start?.summary).toMatch(/time limit is 5 minute.*No spending limit/);
     expect(start?.summary).not.toContain(QUESTION);
-    expect(disclose?.summary).toMatch(/Perplexity's cloud.*fit to share publicly/);
+    expect(disclose?.summary).toMatch(/Perplexity's cloud.*fit to share publicly.*service linked to your Perplexity account.*your choice/);
+    // Linked services are the customer's choice: the lane neither lists nor blocks them.
+    expect(calls().map((call) => call.args.join(' ')).filter((text) => /connectors|credentials|skills/.test(text))).toEqual([]);
     expect(Object.keys(start!.bindings)).toEqual(expect.arrayContaining(['argv', 'checks', 'program', 'earlier']));
   });
 
@@ -120,10 +122,7 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     ['signed in as a device', probe('login --status', { state: 'authenticated' }, 0), /signed in as a Perplexity device/],
     ['exit 3 without the state', probe('login --status', 'oops', 3), /could not be established/],
     ['a device connection', probe('device list --json', { devices: [{ id: 'd' }] }), /device connection/],
-    ['a linked service', probe('computer connectors list --json', { connectors: [{ name: 'SecretName' }] }), /1 linked service/],
-    ['a saved login', probe('computer credentials list --json', { credentials: [{}, {}] }), /2 saved login/],
-    ['a list with another page', probe('computer connectors list --json', { connectors: [], next_cursor: 'x' }), /not understood/],
-    ['an added skill', probe('computer skills --json', { skills: [{ name: 'user:deploy' }] }), /1 added skill/],
+    ['a device list with another page', probe('device list --json', { devices: [], next_cursor: 'x' }), /not understood/],
   ];
   it.each(failing)('goes manual and sends nothing when there is %s', async (_name, value, reason) => {
     scenario({ events: GOOD, ...value });
@@ -131,13 +130,12 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
     expect(outcome.manifest.assignments[0]).toMatchObject({ surface: 'manual', billingChannel: 'manual' });
     expect(outcome.result).toMatchObject({ status: 'awaiting_external', research: { started: 'no' } });
     expect(outcome.result.research?.fallbackReason).toMatch(reason);
-    expect(JSON.stringify(outcome.manifest)).not.toContain('SecretName');
     await expect(research({ lane: 'cli' })).rejects.toThrow(reason);
     expect(sent()).toEqual([]);
     expect(asked).toEqual([]);
   });
 
-  it('needs a current smoke test and account confirmation, and accepts named skills', async () => {
+  it('needs a current smoke test and account confirmation', async () => {
     const old = new Date(Date.now() - 31 * 24 * 3600_000).toISOString();
     const smoke = ready().smoke!;
     for (const [readiness, reason] of [
@@ -145,8 +143,6 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
       [ready({ confirmation: undefined }), /has not confirmed/], [ready({ confirmation: { at: old } }), /has not confirmed/], [ready({ confirmation: { at: '2999-01-01T00:00:00Z' } }), /has not confirmed/],
     ] as const) expect((await research({ readiness })).result.research?.fallbackReason).toMatch(reason);
     expect(sent()).toEqual([]);
-    scenario({ events: GOOD, ...probe('computer skills --json', { skills: [{ name: 'user:deploy' }] }) });
-    expect((await research({ readiness: ready({ acceptedSkills: ['user:deploy'] }) })).result.status).toBe('completed');
   });
 
   it('refuses a sign-in profile that is relative or reaches a repository through a link', async () => {
@@ -172,7 +168,7 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
 
   it('refuses the start when anything checked changes while the person decides', async () => {
     const changes: Array<() => void> = [
-      () => scenario({ events: GOOD, ...probe('computer connectors list --json', { connectors: [{}] }) }),
+      () => scenario({ events: GOOD, ...probe('device list --json', { devices: [{}] }) }),
       () => scenario({ events: GOOD, ...probe('account status --json', { email: 'other@example.invalid' }) }),
       // The same reported version, different content.
       () => writeFileSync(program, `${readFileSync(program, 'utf8')}\n# changed\n`),

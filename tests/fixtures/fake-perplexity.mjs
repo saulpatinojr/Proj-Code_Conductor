@@ -21,9 +21,6 @@ if (!line.startsWith('computer exec')) {
   else if (line === 'computer status --json') reply({ access: true });
   else if (line === 'login --status') reply({ state: 'sign_in_required', code: 'sign_in_required' }, 3);
   else if (line === 'device list --json') reply({ devices: [] });
-  else if (line === 'computer connectors list --json') reply({ connectors: [] });
-  else if (line === 'computer credentials list --json') reply({ credentials: [] });
-  else if (line === 'computer skills --json') reply({ skills: [{ name: 'skill:research' }] });
   else if (line.startsWith('computer session stop ')) reply('', scenario.stopCode ?? 0);
   else reply('', 2);
 } else {

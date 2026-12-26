@@ -126,9 +126,8 @@ export function researchWorkspace(env: NodeJS.ProcessEnv = process.env): Researc
 /** What earlier owner steps established. Recording it belongs to a later step; here it is only judged. */
 export interface ResearchReadiness {
   smoke?: { sha256: string; version: string; accountDigest: string; salt: string; at: string };
-  /** The owner's statement about other devices, purchases and plugins. A statement, not proof. */
+  /** The owner's statement about other devices and purchases. A statement, not proof. */
   confirmation?: { at: string };
-  acceptedSkills?: readonly string[];
 }
 
 export interface ResearchChecks {
@@ -137,7 +136,7 @@ export interface ResearchChecks {
   digest: string;
 }
 
-/** A failed check. `reason` is safe to show and never names a connector, credential or account. */
+/** A failed check. `reason` is safe to show and never names an account. */
 export class ResearchNotReady extends Error {}
 
 export const accountDigest = (identity: string, salt: string): string => sha256(`${salt}\n${identity}`);
@@ -211,21 +210,11 @@ export async function checkResearchReadiness(executable: string, workspace: Rese
   if (!devices) return fail('The list of Perplexity device connections was not understood.');
   if (devices.length) fail('This computer has a saved Perplexity device connection. Run `perplexity device forget`.');
 
-  for (const [command, label] of [['connectors', 'linked service(s)'], ['credentials', 'saved login(s)']] as const) {
-    const items = listFrom(await json(['computer', command, 'list']), command);
-    if (!items) return fail(`The list of Perplexity ${label} was not understood.`);
-    if (items.length) fail(`The Perplexity account has ${items.length} ${label}. A research session could use them, so research stays manual while they exist.`);
-  }
-  const skills = listFrom(await json(['computer', 'skills']), 'skills')?.map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined));
-  if (!skills || skills.some((name) => name === undefined)) return fail('The list of Perplexity skills was not understood.');
-  const accepted = new Set(readiness.acceptedSkills ?? []);
-  const added = skills.filter((name) => !name!.startsWith('skill:') && !accepted.has(name!));
-  if (added.length) fail(`The Perplexity account has ${added.length} added skill(s) that the owner has not accepted.`);
-  if (!readiness.confirmation || !fresh(readiness.confirmation.at, now)) fail('The owner has not confirmed the Perplexity account\'s devices, purchases and plugins in the last 30 days.');
+  if (!readiness.confirmation || !fresh(readiness.confirmation.at, now)) fail('The owner has not confirmed the Perplexity account\'s devices and purchases in the last 30 days.');
 
   return {
     client: { path, version, sha256: digest },
-    digest: sha256(JSON.stringify([path, version, digest, smoke.accountDigest, workspace.env.PPLX_HOME ?? '', sha256(readFileSync(workspace.settings)), [...skills].sort(), readiness.confirmation!.at])),
+    digest: sha256(JSON.stringify([path, version, digest, smoke.accountDigest, workspace.env.PPLX_HOME ?? '', sha256(readFileSync(workspace.settings)), readiness.confirmation!.at])),
   };
 }
 
