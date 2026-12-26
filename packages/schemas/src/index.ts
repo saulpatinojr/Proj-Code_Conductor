@@ -3,7 +3,8 @@ export type RiskClass = 'R0' | 'R1' | 'R2' | 'R3' | 'R4';
 export type BillingChannel = 'subscription' | 'api' | 'manual' | 'local';
 
 export interface TaskEnvelope { id: string; objective: string; repository?: string; acceptanceCriteria: string[]; risk: RiskClass; constraints: string[]; specializations?: string[]; createdAt: string }
-export interface AgentAssignment { id: string; taskId: string; agentId: string; role: string; stance: Stance; provider: string; harness: string; surface?: string; billingChannel: BillingChannel; authority: string[]; dependsOn: string[] }
+export interface ManualSpecialist { id: string; pack: string; sourceDigest: string; templateDigest: string }
+export interface AgentAssignment { id: string; taskId: string; agentId: string; role: string; stance: Stance; provider: string; harness: string; surface?: string; billingChannel: BillingChannel; authority: string[]; dependsOn: string[]; manualSpecialist?: ManualSpecialist }
 export interface Evidence { id: string; kind: 'repository' | 'test' | 'documentation' | 'tool' | 'human' | 'agent_output' | 'other'; source: string; summary: string; uri?: string; sha256?: string }
 export interface Finding { id: string; severity: 'info' | 'low' | 'medium' | 'high' | 'critical'; summary: string; evidenceIds: string[]; blocking: boolean }
 export interface GateResult { blocking?: boolean; gate: string; status: 'passed' | 'failed' | 'skipped'; evidenceIds: string[]; summary?: string }
@@ -64,8 +65,10 @@ export interface WorktreeRecord { assignmentId: string; path: string; branch: st
   /** The tip of `branch` when the runtime last checked its history. Absent in older runs and before the check. */
   headSha?: string }
 /** Historical read-only planning observations; never execution or approval authority. */
+export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 export interface PlanReviewSnapshot {
   version: 1; capturedAt: string;
+  blueprint?: BlueprintStatus;
   specializations: { source: 'requested' | 'objective_signals' | 'none'; values: string[] };
   providers: Array<{ harness: string; provider: string; surface: string; localClientRequired: boolean; inventory: 'present' | 'absent' | 'not_checked' }>;
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };

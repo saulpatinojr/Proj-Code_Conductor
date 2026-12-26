@@ -15,6 +15,7 @@ import { assertContract, type HandoffPacket, type RunManifest } from '@code-cond
 import { BILLING_CREDENTIAL_VARIABLES, BILLING_ROUTING_VARIABLES, configurationInsideRepository, createBuiltinAdapters, processSucceeded, providerEnvironment } from '@code-conductor/adapters';
 import { WorkstationStore, type HarnessTrustMode } from '@code-conductor/workstation';
 import { CatalogError, fetchPackCatalog, fetchCatalogSelections, locallyPresentCatalogVersions, PREVIEW_PACKS, previewPacks, planPackInstall, ManifestRefusal, type InstallAction, applyPackInstall, PlanRefusal, savePlan, type PreviewPack, apmAudit, auditRepositoryReadOnly, apmLockPresent, apmTargets, apmVersion, inventoryNativeCustomizations, reportsSupportedApm, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
+import { manualSpecialistProblem } from '@code-conductor/runtime';
 import { detectRepositoryProfiles, loadMcpCatalog, selectMcpServers } from '@code-conductor/mcp';
 import { gh, githubAuthStatus, pullRequestStatus, summarizePullRequest, type PullRequestSummary } from '@code-conductor/github-gate';
 import { ContextOptimizer } from '@code-conductor/context-optimizer';
@@ -250,7 +251,7 @@ async function run(args: string[]): Promise<number> {
   if (approvalTtlMinutes !== undefined && (!Number.isInteger(approvalTtlMinutes) || approvalTtlMinutes < 1 || approvalTtlMinutes > 24 * 60)) { console.error('ERROR run.approval_ttl_invalid: --approval-ttl takes a whole number of minutes from 1 to 1440.'); return 2; }
   const task = createTask(objective, risk, root, listOption(args, '--specializations'));
   const outcome = await executeTask(root, task, { execute, keepWorktrees: !hasFlag(args, '--cleanup-worktrees', RUN_VALUE_OPTIONS), isHarnessTrusted: (harness, mode, surface, clientVersion) => workstation.isTrusted(harness, mode, surface ?? 'cli', clientVersion), approver: new TerminalApprover(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(toolOutput ? { toolOutput: toolOutput as ToolOutputMode } : {}), ...(approvalTtlMinutes !== undefined ? { approvalTtlMs: approvalTtlMinutes * 60_000 } : {}) });
-  console.log(JSON.stringify({ runId: outcome.plan.runId, execute, manifestPath: outcome.manifestPath, mergeDecision: outcome.manifest.mergeDecision, assignments: outcome.plan.assignments.map((a) => ({ role: a.role, harness: a.harness, surface: a.surface, stance: a.stance, authority: a.authority })), approvals: (outcome.manifest.approvals ?? []).map((a) => ({ action: a.action, recipient: a.recipient, status: a.status, requestDigest: a.requestDigest })), nextActions: nextActions(outcome.manifest, { worktreeRoot: defaultWorktreeRoot() }).map(presentAction), pendingExternal: outcome.pendingExternal.map((a) => a.id), worktrees: outcome.worktrees.map((w) => ({ path: w.path, branch: w.branch, baseSha: w.baseSha })) }, null, 2));
+  console.log(JSON.stringify({ runId: outcome.plan.runId, execute, manifestPath: outcome.manifestPath, mergeDecision: outcome.manifest.mergeDecision, blueprint: outcome.plan.planReview.blueprint, assignments: outcome.plan.assignments.map((a) => ({ role: a.role, harness: a.harness, surface: a.surface, stance: a.stance, authority: a.authority, routing: a.manualSpecialist ? 'manual_referral' : 'generic', manualSpecialist: a.manualSpecialist })), approvals: (outcome.manifest.approvals ?? []).map((a) => ({ action: a.action, recipient: a.recipient, status: a.status, requestDigest: a.requestDigest })), nextActions: nextActions(outcome.manifest, { worktreeRoot: defaultWorktreeRoot() }).map(presentAction), pendingExternal: outcome.pendingExternal.map((a) => a.id), worktrees: outcome.worktrees.map((w) => ({ path: w.path, branch: w.branch, baseSha: w.baseSha })) }, null, 2));
   return outcome.manifest.mergeDecision && outcome.manifest.mergeDecision.decision !== 'ready' ? 1 : 0;
 }
 
@@ -497,6 +498,8 @@ function handoff(args: string[]): number {
     const manifest = storedManifest(new RunStore(), runId);
     const assignment = manifest.assignments.find((item) => item.id === assignmentId);
     if (!assignment) { console.error(`ERROR handoff.unknown_assignment: ${assignmentId} is not part of ${runId}.`); return 1; }
+    const specialistProblem = manualSpecialistProblem(resolve(manifest.task.repository ?? '.'), assignment);
+    if (specialistProblem) { console.error(`ERROR handoff.refused: ${printable(specialistProblem)}`); return 1; }
     const store = new RunStore();
     const reference = [...(manifest.handoffs ?? [])].reverse().find((item) => item.to === assignmentId);
     let handoff: { packet: HandoffPacket; sha256: string } | undefined;

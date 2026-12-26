@@ -44,3 +44,4 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0028 — One shared knowledge index and read-only `ccon knowledge` diagnostics](0028-shared-knowledge-index-and-cli-diagnostics.md) (Proposed).
 - [ADR 0029 — Notes can declare a pack by its package reference](0029-pack-knowledge-sources.md) (Proposed, pending owner confirmation).
 - [ADR 0030 — Reviewed managed-block updates for existing knowledge notes](0030-reviewed-managed-knowledge-writes.md) (Proposed, pending owner confirmation).
+- [ADR 0031 — Related knowledge from a named specialist](0031-agent-related-knowledge.md).

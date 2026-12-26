@@ -109,6 +109,16 @@ Existing-note updates are not available. [ADR 0030](adr/0030-reviewed-managed-kn
 proposes review and confirmation of updates to one managed block. It is pending
 owner confirmation and verification that a competing editor cannot be overwritten.
 
+### Related knowledge for a named specialist
+
+With the knowledge layer enabled, expand a named specialist's manual referral in
+the Runs view and choose **Related knowledge**. Make an anchor note with
+`kind: agent` and the ID shown in the action's tooltip (for example,
+`agent-sample-specialist`). Notes that declare a typed edge to that anchor also
+appear. No `agent` source type is needed. Generic assignments have no such
+entry point; a manual referral and its notes do not prove anyone ran or grant
+execution authority. See [ADR 0031](adr/0031-agent-related-knowledge.md).
+
 ## Supported metadata
 
 Only explicit `code_conductor` frontmatter version 1 or 2 is indexed. Ordinary prose,

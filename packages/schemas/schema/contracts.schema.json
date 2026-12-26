@@ -23,7 +23,16 @@
         "id": { "type": "string", "minLength": 1 }, "taskId": { "type": "string", "minLength": 1 }, "agentId": { "type": "string", "minLength": 1 },
         "role": { "type": "string", "minLength": 1 }, "stance": { "$ref": "#/$defs/Stance" }, "provider": { "type": "string", "minLength": 1 },
         "harness": { "type": "string", "minLength": 1 }, "surface": { "type": "string", "minLength": 1 }, "billingChannel": { "$ref": "#/$defs/BillingChannel" },
-        "authority": { "type": "array", "items": { "type": "string" } }, "dependsOn": { "type": "array", "items": { "type": "string" } }
+        "authority": { "type": "array", "items": { "type": "string" } }, "dependsOn": { "type": "array", "items": { "type": "string" } },
+        "manualSpecialist": {
+          "type": "object", "additionalProperties": false, "required": ["id", "pack", "sourceDigest", "templateDigest"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$" },
+            "pack": { "type": "string", "pattern": "^[a-zA-Z0-9-]{1,128}$" },
+            "sourceDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "templateDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        }
       }
     },
     "Evidence": {
@@ -132,6 +141,14 @@
         "checks"
       ],
       "properties": {
+        "blueprint": {
+          "type": "object", "additionalProperties": false, "required": ["state", "reason"],
+          "properties": {
+            "state": { "enum": ["pending", "validated"] },
+            "reason": { "type": "string", "maxLength": 500 },
+            "action": { "type": "string", "maxLength": 500 }
+          }
+        },
         "version": {
           "const": 1
         },

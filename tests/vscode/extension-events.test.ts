@@ -90,6 +90,7 @@ vi.mock('@code-conductor/git', async (original) => {
 });
 import { readRepositoryRoots } from '@code-conductor/git';
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
+import { agentNoteId } from '../../apps/vscode/src/agent-knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
 import { startupSnapshot } from '../../apps/vscode/src/startup.js';
 import { savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
@@ -187,6 +188,52 @@ async function rowContract(): Promise<{ all: Array<{ node: any; path: string }>;
   return { all, silent };
 }
 describe('extension task, evidence and knowledge events', () => {
+  it.skipIf(process.platform !== 'linux')('opens only a named specialist note and its declared backlinks, while knowledge is enabled', async () => {
+    const { run, runPath, state } = await setup(false);
+    const repository = run.task.repository;
+    const vault = join(temp, 'vault');
+    const folder = join(vault, 'project');
+    mkdirSync(folder, { recursive: true });
+    const specialistId = 'sample-specialist';
+    const noteId = agentNoteId(specialistId);
+    expect(noteId).toBe('agent-sample-specialist');
+    expect(agentNoteId('sample.specialist')).toMatch(/^agent-sha256-[a-f0-9]{64}$/);
+    const write = (name: string, id: string, kind: string, edges: object[] = []) => writeFileSync(join(folder, `${name}.md`),
+      `---\n${JSON.stringify({ code_conductor: { version: 1, id, kind, repository, sources: [{ kind: 'run', id: run.runId }], edges } })}\n---\nHuman note\n`);
+    write('Specialist', noteId, 'agent');
+    write('Linked lesson', 'lesson', 'lesson', [{ kind: 'related_to', target: noteId, source: 0 }]);
+    write('Unrelated', 'unrelated', 'lesson');
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository });
+    const assignment = run.assignments[0]!;
+    const store = (withSpecialist: boolean) => writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({
+      ...run, assignments: [{ ...assignment, ...(withSpecialist ? { manualSpecialist: { id: specialistId, pack: 'sample-pack', sourceDigest: 'a'.repeat(64), templateDigest: 'b'.repeat(64) } } : {}) }],
+    }));
+    const refresh = () => host.commands.get('codeConductor.refreshRuns')!();
+    const knowledgeAction = () => rows().find((row: any) => row.contextValue === 'run').children
+      .find((row: any) => row.label.startsWith('builder ·'))?.children?.find((row: any) => row.label === 'Related knowledge');
+    await refresh();
+    expect(knowledgeAction()).toBeUndefined();
+    store(true);
+    await refresh();
+    const { command } = knowledgeAction();
+    host.picks = [(items: Array<{ label: string }>) => {
+      expect(items.map(({ label }) => label)).toEqual(['Specialist', 'Linked lesson']);
+      return items[1];
+    }, 'Open in editor'];
+    await host.commands.get(command.command)!(...command.arguments);
+    expect(host.opened.at(-1)?.fsPath).toBe(realpathSync(join(folder, 'Linked lesson.md')));
+    expect(host.tasks).toHaveLength(0);
+    const opened = host.opened.length;
+    host.knowledgeSetting = false;
+    await refresh();
+    expect(knowledgeAction()).toBeUndefined();
+    await host.commands.get(command.command)!(...command.arguments);
+    expect(host.opened).toHaveLength(opened);
+    host.knowledgeSetting = true;
+    store(false);
+    await host.commands.get(command.command)!(...command.arguments);
+    expect(host.opened).toHaveLength(opened);
+  });
   it('hides a replaced checkout run and refuses direct commands for it and for legacy runs', async () => {
     const { run, runPath } = await setup(false);
     const read = vi.mocked(readRepositoryRoots);

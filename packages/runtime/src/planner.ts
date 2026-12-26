@@ -2,6 +2,7 @@ import { planGates } from '@code-conductor/gates';
 import { randomUUID } from 'node:crypto';
 import { loadConfiguration, roleInstructionsProblem, type ConfigurationName } from '@code-conductor/policy';
 import type { AgentAssignment, PlanReviewSnapshot, BillingChannel, RiskClass, Stance, TaskEnvelope } from '@code-conductor/schemas';
+import { blueprintRouting } from './blueprint-runtime.js';
 
 interface RoleConstraints {
   different_provider_from_builder_when_risk_at_least?: RiskClass;
@@ -128,6 +129,7 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   const capabilities = load<CapabilityDocument>(root, 'capabilities');
   const requiredRoles = requiredRolesForRisk(root, task.risk);
   const requestedSpecializations = inferredSpecializations(task, capabilities);
+  const blueprint = blueprintRouting(root);
   const available = options.availableHarnesses;
   const assignments: AgentAssignment[] = [];
   let builderProvider: string | undefined;
@@ -157,6 +159,8 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     if (!harness) throw new Error(`No eligible harness is available for role ${roleName}.`);
     const capability = capabilities.harnesses[harness];
     if (!capability) throw new Error(`Harness ${harness} is not defined.`);
+    const nominations = blueprint.candidates.filter((candidate) => candidate.role === roleName && candidate.harness === harness && candidate.provider === capability.provider);
+    const manualSpecialist = harness !== 'internal-validator' && nominations.length === 1 ? nominations[0]?.specialist : undefined;
     const dependsOn: string[] = [];
     if (roleName !== 'builder' && builderAssignmentId && !['researcher', 'spec_lead'].includes(roleName)) dependsOn.push(builderAssignmentId);
     if (roleName === 'builder') for (const assignment of assignments.filter((item) => ['researcher', 'spec_lead'].includes(item.role))) dependsOn.push(assignment.id);
@@ -169,9 +173,10 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
       provider: capability.provider,
       harness,
       surface: preferredSurface(capability),
-      billingChannel: billingChannelFor(capability),
+      billingChannel: manualSpecialist ? 'manual' : billingChannelFor(capability),
       authority: authorityFor(role),
       dependsOn,
+      ...(manualSpecialist ? { manualSpecialist } : {}),
     };
     assignments.push(assignment);
     if (roleName === 'builder') { builderProvider = capability.provider; builderAssignmentId = assignment.id; }
@@ -192,6 +197,9 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   } catch { /* An unavailable read-only preview cannot grant or bypass later gate execution. */ }
   const planReview: PlanReviewSnapshot = {
     version: 1, capturedAt: new Date().toISOString(),
+    blueprint: blueprint.status.state === 'validated' && !assignments.some((assignment) => assignment.manualSpecialist)
+      ? { ...blueprint.status, reason: `${blueprint.status.reason} No eligible unique manual referral matched this plan; generic role lanes selected.` }
+      : blueprint.status,
     specializations: { source: task.specializations?.length ? 'requested' : requestedSpecializations.size ? 'objective_signals' : 'none', values: [...requestedSpecializations] },
     providers, checks,
   };

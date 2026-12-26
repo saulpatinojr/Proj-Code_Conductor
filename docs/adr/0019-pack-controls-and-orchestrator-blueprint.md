@@ -180,6 +180,24 @@ Claude's user-only setting sources) instead of enabling project hooks/config to
 load agents implicitly. A verified binding or explicit manual handoff must identify
 the actual specialist/source; generic client execution is labeled generic.
 
+The runtime consumer for #246 is read-only. On local Linux (including WSL) it
+requires a private `orchestration-receipts/<sha256(canonical repository path)>.json`
+record under Conductor home. Version 1 binds `repository`, `policyDigest`,
+`manifestDigest`, `lockDigest`, `auditPlanDigest`, and `files` (the exact
+`orchestration.json` hash and managed handoff region hashes). The policy digest
+is derived from the shipped and effective preference sources. The consumer
+also compares the pack sources and the latest passing apply record against disk.
+Matching files and hashes do not themselves create a receipt.
+
+The runtime only accepts a unique manual nomination matching a role, provider
+and harness independently selected by policy. The existing DAG, validator,
+required review and authority rules are unchanged. A handoff records the
+specialist's pack/source and checked template digest; it does not copy prose
+outside the checked managed region or reuse prior approvals. Missing, drifted
+or unmatched input falls back to the generic plan; a recorded referral that
+later goes stale cannot be printed for handoff. No named native binding or
+receipt-issuing artifact-application command is introduced in this slice.
+
 ## Consequences
 
 This introduces a first-party optional project-context write/read boundary and a

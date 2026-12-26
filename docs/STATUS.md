@@ -239,6 +239,12 @@ baseline, application and runtime consumption as pending/unknown. It does not
 implement the accepted pack controls or activate the blueprint; #140/#142 remain
 open. See [APM workflows](APM-WORKFLOWS.md).
 
+The #246 planner checks for an accepted blueprint at plan time and records
+pending status and remediation in CLI output and the run summary. The supported
+matching route is a verified-source **manual referral**, not a named native
+execution. Receipt issuance and native bindings are not shipped by this slice;
+ordinary workspaces without an accepted receipt continue on the generic lanes.
+
 - [#139](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/139): a row contract
   test (`tests/vscode/extension-events.test.ts`) now walks every row of the three views and
   requires each command to be registered, contributed and to produce a visible result, and

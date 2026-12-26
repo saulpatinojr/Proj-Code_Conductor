@@ -89,6 +89,10 @@ editor's file when it is inside the selected repository, and shows the notes tha
 that source. It reads nothing new and writes nothing. These are navigation only. They
 grant no execution authority, and a source's state is never semantic verification.
 
+For named specialist referrals, [ADR 0031](0031-agent-related-knowledge.md)
+adds navigation through the existing `agent` note kind and backlinks, without
+adding a source kind.
+
 ## Read and display limits for the first implementation
 
 - At most 200 Markdown files and 400 directory entries, depth at most 8.

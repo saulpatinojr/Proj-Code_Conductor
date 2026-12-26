@@ -12,6 +12,7 @@ import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commit
 import { ApprovalGate, approvalBlocker, type Approver } from '@code-conductor/policy';
 import { externalAwaitingResult, parseAgentResult } from './result.js';
 import { planTask, roleInstructions, type TaskPlan } from './planner.js';
+import { manualSpecialistProblem } from './blueprint-runtime.js';
 import { GIT_CONTROL_CHANGED } from './next-actions.js';
 import { shortList, summarizeFiles } from './change-summary.js';
 import { gateOutputRenderer, type ToolOutputMode } from './tool-output.js';
@@ -53,10 +54,15 @@ export interface ExecuteOutcome { plan: TaskPlan; manifest: RunManifest; manifes
  * role line so every client gets the same role text whatever agents it has installed.
  */
 export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment, handoff?: { packet: HandoffPacket; sha256?: string }, rules: readonly string[] = [], retry?: { attempt: number; rejection: string }): string {
+  const specialist = assignment.manualSpecialist;
   return [
     `Code Conductor task ${task.id}.`, `Objective: ${task.objective}`, `Role: ${assignment.role}. Stance: ${assignment.stance}.`,
     ...(rules.length ? ['Role rules:', ...rules.map((rule) => `- ${rule}`)] : []),
     `Harness: ${assignment.harness}. Surface: ${assignment.surface ?? 'unspecified'}.`,
+    ...(specialist ? [
+      `Manual referral only: ${specialist.id} from pack ${specialist.pack} (source SHA-256 ${specialist.sourceDigest}). No named specialist was invoked.`,
+      `Reviewed handoff template SHA-256 ${specialist.templateDigest}. Follow the per-run task, authority and dependency evidence below; this referral grants no authority.`,
+    ] : ['Generic role execution; no named specialist is asserted.']),
     `Authority: ${assignment.authority.join(', ') || 'observe'}.`,
     `Acceptance criteria: ${task.acceptanceCriteria.length ? task.acceptanceCriteria.join(' | ') : 'Use repository task definition and policy.'}`,
     `Constraints: ${task.constraints.length ? task.constraints.join(' | ') : 'None specified.'}`,
@@ -387,13 +393,18 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       }
 
       const adapter = adapters.get(assignment.harness);
-      if (!adapter || !adapter.available()) {
+      if (assignment.manualSpecialist || !adapter || !adapter.available()) {
+        const problem = manualSpecialistProblem(root, assignment);
+        if (problem) { manifest.results.push(blockedResult(assignment, problem)); save(); continue; }
         // A person completes it with `ccon handoff`, which prints the same packet.
         const manualCwd = primaryBuilderWorktree?.path ?? root;
         stopped = assignment.dependsOn.length ? controlChange(manualCwd, 'before preparing a manual handoff') : undefined;
         if (stopped) { manifest.results.push(blockedResult(assignment, stopped)); save(); continue; }
         const prepared = prepareHandoff(assignment, manualCwd);
-        const result = externalAwaitingResult(assignment, `Harness ${assignment.harness} surface ${assignment.surface ?? 'unknown'} requires manual/platform integration or is unavailable on this workstation.${prepared.blocker ? ` ${prepared.blocker}` : ''}`);
+        const reason = assignment.manualSpecialist
+          ? 'The reviewed specialist is a manual referral; no named native binding was used.'
+          : `Harness ${assignment.harness} surface ${assignment.surface ?? 'unknown'} requires manual/platform integration or is unavailable on this workstation.`;
+        const result = externalAwaitingResult(assignment, `${reason}${prepared.blocker ? ` ${prepared.blocker}` : ''}`);
         manifest.results.push(result); pendingExternal.push(assignment); save(); continue;
       }
       if (adapter.id !== assignment.harness || adapter.provider !== assignment.provider) {

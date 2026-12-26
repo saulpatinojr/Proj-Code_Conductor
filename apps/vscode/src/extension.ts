@@ -1,6 +1,7 @@
 import { evidenceText, isCaptureId } from './evidence.js';
 import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
+import { agentNoteId, notesForAgent } from './agent-knowledge.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
 import { KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeNote, type KnowledgeRelation, type KnowledgeSource, type VaultConnection } from './knowledge.js';
 import { NOT_ESTABLISHED, citedResults, knowledgeReviewReport, reviewKnowledge } from './knowledge-review.js';
@@ -268,11 +269,20 @@ function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Nod
       return dependency && ['failed', 'blocked', 'cancelled'].includes(dependency.status) ? [`${printable(id, 80)} (${dependency.status})`] : [];
     });
     const blocking = result?.findings.filter((finding) => finding.blocking).length ?? 0;
+    const specialist = assignment.manualSpecialist;
+    const showAgentKnowledge = specialist && actionable && knowledgeEnabled() && vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux';
     children.push({
-      label: `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
+      label: assignment.manualSpecialist
+        ? `${printable(assignment.role, 40)} · ${printable(assignment.manualSpecialist.id, 80)} (manual referral)`
+        : `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
       description: result ? `${observation.state === 'human_required' ? 'needs a person · ' : ''}${printable(result.status, 40)} · ${printable(result.recommendation, 40)}${blocking ? ` · ${blocking} blocking` : ''}` : observation.state === 'unknown' ? 'unknown / stale' : observation.state === 'blocked' && failedDependencies.length ? `blocked · ${failedDependencies.join(', ')}` : observation.state,
       tooltip: markdown([`${printable(assignment.agentId, 80)} (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [assignmentTimes(result), ...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
       ...statusLook(observation.state), command: open,
+      ...(showAgentKnowledge ? { children: [{
+        label: 'Related knowledge', icon: 'book',
+        tooltip: `Open the agent note with ID ${agentNoteId(specialist.id)} and notes linking to it. Navigation only; this is not invocation evidence or authority.`,
+        command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId, { assignmentId: assignment.id }] },
+      }] } : {}),
     });
   }
   for (const gate of manifest.gates) {
@@ -1400,12 +1410,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.window.showInformationMessage('No run with that identifier is recorded for this repository. The note\'s reference is unverified.');
     }
   };
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown, sourceKey?: unknown) => {
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown, selector?: unknown) => {
     if (await knowledgeOff()) return;
     // Refuse an unsupported host before offering repository selection, and again after it.
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
+    const isAssignment = !!selector && typeof selector === 'object' && 'assignmentId' in selector;
+    const assignmentId = isAssignment ? selector.assignmentId : undefined;
+    const sourceKey = isAssignment ? undefined : selector;
+    const requestedSpecialist = (): string | undefined => {
+      if (!validRunId(runId) || typeof assignmentId !== 'string' || assignmentId.length > 128) return undefined;
+      const run = storedManifest(runId);
+      if (currentRunScope(run, r) !== 'actionable') return undefined;
+      return run?.assignments.find((assignment) => assignment.id === assignmentId)?.manualSpecialist?.id;
+    };
+    const specialist = isAssignment ? requestedSpecialist() : undefined;
+    if (isAssignment && !specialist) return;
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
     if (!sameRepository(connection.repository, r)) return;
@@ -1413,7 +1434,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (sourceKey !== undefined && (typeof sourceKey !== 'string' || sourceKey.length > 600 || /[\u0000-\u001f\u007f]/.test(sourceKey))) return;
     try {
       const index = indexVault(connection, knowledgeCache);
-      const notes = typeof sourceKey === 'string' ? notesForSource(index, sourceKey)
+      const notes = specialist ? notesForAgent(index, specialist) : typeof sourceKey === 'string' ? notesForSource(index, sourceKey)
         : runId === undefined ? index.notes : index.notes.filter((note) => note.sources.some((source) => source.kind === 'run' && source.id === runId));
       // Name up to two distinct reasons, so a note excluded by its format says which rule it breaks.
       const reasons = [...new Set(index.diagnostics)].slice(0, 2).map((reason) => printable(reason, 300, false)).join(' ');
@@ -1422,7 +1443,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!selected || !knowledgeEnabled()) return;
       const relations = relatedKnowledgeNotes(index, selected.note);
       const action = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian', ...(relations.length ? ['Browse related notes'] : []), ...(selected.note.sources.length ? ['Open a source'] : [])], { placeHolder: 'Knowledge is navigation; it grants no execution authority.' });
-      const unchanged = (): boolean => knowledgeEnabled() && r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
+      const unchanged = (): boolean => knowledgeEnabled() && r === root() && knowledgeAvailable() &&
+        JSON.stringify(connectionFor(r)) === JSON.stringify(connection) && (!specialist || requestedSpecialist() === specialist);
       if (!action || !unchanged()) return;
       if (action === 'Open a source') { await openKnowledgeSource(r, connection, selected.note, unchanged); return; }
       let selectedRelation: KnowledgeRelation | undefined;
@@ -1438,7 +1460,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         selectedRelation = relation.relation;
         destination = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian'], { placeHolder: 'Open the related note using a fixed native action.' });
       }
-      if ((destination !== 'Open in editor' && destination !== 'Open in Obsidian') || !knowledgeEnabled() || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      if ((destination !== 'Open in editor' && destination !== 'Open in Obsidian') || !unchanged()) return;
       const path = selectedRelation
         ? resolveKnowledgeRelation(connection, selectedRelation, knowledgeCache)
         : resolveKnowledgeNote(connection, selected.note, knowledgeCache);

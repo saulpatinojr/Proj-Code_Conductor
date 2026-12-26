@@ -71,6 +71,8 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     '',
     '## Recorded plan and approval boundaries',
     '',
+    ...(snapshot?.blueprint ? [`- **Blueprint (${p(snapshot.blueprint.state)}):** ${p(snapshot.blueprint.reason)}${snapshot.blueprint.action ? ` ${p(snapshot.blueprint.action)}` : ''} This is a historical planning observation, not an execution approval.`] : []),
+    ...(snapshot?.blueprint ? ['- **Agent lanes:** Rows without a manual referral record a generic role lane, not a named specialist invocation.'] : []),
     `- **Requested specializations:** ${manifest.task.specializations?.length ? manifest.task.specializations.map((value) => p(value, 100)).join(', ') : snapshot ? 'none explicitly supplied' : 'not recorded; objective-inferred routing specializations were not persisted'}`,
     ...(snapshot ? [`- **Planning snapshot:** version ${snapshot.version}, captured ${p(snapshot.capturedAt, 40)}. Historical observations only; the validation worktree is re-planned before fresh execution approval.`, `- **Routing specializations:** ${snapshot.specializations.values.map((value) => p(value, 100)).join(', ') || 'none'} (source: ${p(snapshot.specializations.source, 30)}).`] : []),
     `- **Planned gate commands:** ${snapshot?.checks.state === 'recorded' ? `${snapshot.checks.gates.length} recorded (${p(snapshot.checks.selection, 20)} profiles); see the bounded command preview below.` : 'not recorded in this manifest. The runtime resolves the exact command plan and prerequisites in the validation worktree before asking for execution approval; recorded gate results below describe outcomes, not a future command plan.'}`,
@@ -100,7 +102,10 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     const result = manifest.results.find((item) => item.assignmentId === assignment.id);
     const state = progress.get(assignment.id)!.state;
     const time = (value: string | undefined): string => (result ? (value ? p(value, 40) : 'not recorded') : '');
-    lines.push(`| ${p(assignment.role, 40)} | ${p(assignment.agentId, 60)} | ${result ? `${p(result.status, 40)}${state === 'human_required' ? ' (needs a person)' : ''}` : state} | ${result ? p(result.recommendation, 40) : ''} | ${time(result?.startedAt)} | ${time(result?.endedAt)} |`);
+    const agent = assignment.manualSpecialist
+      ? `${p(assignment.manualSpecialist.id, 80)} (manual referral; not invoked)`
+      : p(assignment.agentId, 60);
+    lines.push(`| ${p(assignment.role, 40)} | ${agent} | ${result ? `${p(result.status, 40)}${state === 'human_required' ? ' (needs a person)' : ''}` : state} | ${result ? p(result.recommendation, 40) : ''} | ${time(result?.startedAt)} | ${time(result?.endedAt)} |`);
   }
   const research = manifest.results.flatMap((item) => (item.research ? [item.research] : []));
   if (research.length) {

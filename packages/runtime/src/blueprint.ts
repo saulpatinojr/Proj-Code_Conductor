@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { previewInterview, type InterviewState } from './interview.js';
-import { validateTeamAdvice, type TeamInputs } from './orchestration-graph.js';
+import { validateTeamAdvice, type TeamAgent, type TeamAssignment, type TeamInputs } from './orchestration-graph.js';
 
 export interface BlueprintFile { path: string; content: string; sha256: string }
 export interface BlueprintProposal {
@@ -16,6 +16,18 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const order = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0;
 export const BLUEPRINT_BEGIN = '<!-- Code Conductor managed context: begin -->';
 export const BLUEPRINT_END = '<!-- Code Conductor managed context: end -->';
+
+export function renderBlueprintHandoff(item: TeamAssignment, binding: TeamAgent['binding']): string {
+  return [
+    `# Handoff: ${item.id}`, '', `Role: ${item.role}`, `Recipient agent: ${item.agentId}`,
+    `Binding: ${binding}`, `Dependencies: ${[...item.dependsOn].sort().join(', ') || 'none'}`, '',
+    '## Required per-run fields', '',
+    '- Task and acceptance criteria', '- Recipient and permitted authority from current policy',
+    '- Source revision and committed changes', '- Dependency evidence and unresolved findings',
+    '- Expected output and verification checks', '- Expiry and escalation conditions', '',
+    'Populate through the runtime handoff protocol. This template is not evidence that a task ran or an approval was granted.', '',
+  ].join('\n');
+}
 
 /** Deterministic rendering of validated advice. This is not a review receipt or approval. */
 export function proposeBlueprint(interview: InterviewState, inputs: TeamInputs, advice: unknown): BlueprintProposal {
@@ -52,15 +64,7 @@ export function proposeBlueprint(interview: InterviewState, inputs: TeamInputs, 
     'Carry the task, recipient, source revision, expected output, checks and evidence references in each runtime handoff.',
     'Treat agent output as claims until verified. Block missing or stale inputs; never substitute a generic invocation for a named specialist silently.', '',
   ].join('\n') });
-  for (const item of assignments) raw.push({ path: `.agent/handoffs/${item.id}.md`, content: [
-    `# Handoff: ${item.id}`, '', `Role: ${item.role}`, `Recipient agent: ${item.agentId}`,
-    `Binding: ${agents.get(item.agentId)!.binding}`, `Dependencies: ${[...item.dependsOn].sort().join(', ') || 'none'}`, '',
-    '## Required per-run fields', '',
-    '- Task and acceptance criteria', '- Recipient and permitted authority from current policy',
-    '- Source revision and committed changes', '- Dependency evidence and unresolved findings',
-    '- Expected output and verification checks', '- Expiry and escalation conditions', '',
-    'Populate through the runtime handoff protocol. This template is not evidence that a task ran or an approval was granted.', '',
-  ].join('\n') });
+  for (const item of assignments) raw.push({ path: `.agent/handoffs/${item.id}.md`, content: renderBlueprintHandoff(item, agents.get(item.agentId)!.binding) });
   // Case-insensitive targets must not collapse distinct assignment IDs on Windows/macOS.
   if (new Set(raw.map((file) => file.path.toLowerCase())).size !== raw.length) throw new Error('Blueprint file names collide on a supported filesystem.');
   const files = raw.sort((a, b) => order(a.path, b.path)).map((file) => {
