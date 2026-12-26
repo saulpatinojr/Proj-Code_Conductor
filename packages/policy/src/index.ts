@@ -66,6 +66,7 @@ type CapabilitySurface = {
   machine_execution?: boolean;
   separately_billed_api?: boolean;
   enabled_by_default?: boolean;
+  device?: string;
 };
 type CapabilityHarness = {
   provider?: string;
@@ -207,6 +208,11 @@ export function validateCapabilities(capabilities: CapabilityConfig): Validation
   const perplexity = capabilities.harnesses?.perplexity;
   if (perplexity?.surfaces?.mcp_api && (perplexity.surfaces.mcp_api.separately_billed_api !== true || perplexity.surfaces.mcp_api.enabled_by_default !== false)) {
     issues.push({ level: 'error', code: 'capabilities.perplexity_paid_boundary', path: 'config/capabilities.yaml#harnesses.perplexity.surfaces.mcp_api', message: 'Perplexity automated MCP/API must remain explicitly separately billed and disabled by default.' });
+  }
+
+  const research = perplexity?.surfaces?.cli;
+  if (research && (research.device !== 'cloud' || research.separately_billed_api !== false || research.enabled_by_default !== false)) {
+    issues.push({ level: 'error', code: 'capabilities.perplexity_cli_boundary', path: 'config/capabilities.yaml#harnesses.perplexity.surfaces.cli', message: 'The Perplexity CLI lane must run in Perplexity\'s cloud only (device: cloud), use the subscription (separately_billed_api: false) and be disabled by default.' });
   }
 
   return issues;

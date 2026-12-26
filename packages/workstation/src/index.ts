@@ -14,6 +14,12 @@ export interface HarnessValidationRecord {
 export interface WorkstationState {
   version: 2;
   harnesses: Record<string, HarnessValidationRecord>;
+  /** What `ccon research --setup` established (#323). The account is a salted digest, never an address. */
+  research?: ResearchSetupRecord;
+}
+export interface ResearchSetupRecord {
+  smoke: { sha256: string; version: string; accountDigest: string; salt: string; at: string };
+  confirmation: { at: string };
 }
 
 type LegacyWorkstationState = {
@@ -98,4 +104,13 @@ export class WorkstationStore {
     state.harnesses[key] = existing;
     this.save(state);
   }
+
+  /** The research setup, or undefined when there is none or it is not readable as one. */
+  researchSetup(): ResearchSetupRecord | undefined {
+    const record = this.load().research;
+    const text = (value: unknown): boolean => typeof value === 'string' && value.length > 0;
+    return record && record.smoke && record.confirmation && [record.smoke.sha256, record.smoke.version, record.smoke.accountDigest, record.smoke.salt, record.smoke.at, record.confirmation.at].every(text) ? record : undefined;
+  }
+
+  recordResearchSetup(record: ResearchSetupRecord): void { this.save({ ...this.load(), research: record }); }
 }

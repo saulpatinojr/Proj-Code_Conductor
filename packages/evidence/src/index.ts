@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { HandoffPacket, RunManifest } from '@code-conductor/schemas';
@@ -117,6 +117,19 @@ export function safeRunDirectoryName(runId: string): string {
   return prefix ? `${prefix}-${digest}` : `run-${digest}`;
 }
 
+/**
+ * Written before a research question is sent, so a crash cannot hide a session that may
+ * still be running and spending (#323). `about_to_send` and `unresolved` need a person.
+ */
+export interface ResearchSubmission {
+  version: 1; runId: string; at: string; promptSha256: string; approvalDigest: string;
+  state: 'about_to_send' | 'unresolved' | 'finished';
+  sessionId?: string; sessionUrl?: string;
+  /** Earlier submissions the person was shown, by run, before approving this one. */
+  acknowledges: string[];
+}
+const SUBMISSION_FILE = 'research-submission.json';
+
 export class RunStore {
   readonly root: string;
 
@@ -139,6 +152,46 @@ export class RunStore {
     renameSync(temp, target);
     chmodSync(target, 0o600);
     return target;
+  }
+
+  /**
+   * Claim the one submission a research run may make. Fails when the run already has one,
+   * whichever process made it, and returns only once the record is on disk.
+   */
+  claimResearchSubmission(submission: ResearchSubmission): void {
+    const descriptor = openSync(join(this.runDirectory(submission.runId), SUBMISSION_FILE), 'wx', 0o600);
+    try { writeFileSync(descriptor, `${JSON.stringify(submission, null, 2)}\n`, 'utf8'); fsyncSync(descriptor); }
+    finally { closeSync(descriptor); }
+  }
+
+  /** Replace a claimed submission's record. The claim itself never goes away. */
+  updateResearchSubmission(submission: ResearchSubmission): void {
+    const target = join(this.runDirectory(submission.runId), SUBMISSION_FILE);
+    writeFileSync(`${target}.tmp`, `${JSON.stringify(submission, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+  }
+
+  /**
+   * Submissions whose outcome nobody has established and no later approval named, oldest
+   * first. A record that cannot be read counts as one: it may hide a running session.
+   * Being named in an approval settles nothing, so cleanup asks for those as well.
+   */
+  unresolvedResearchSubmissions(includeAcknowledged = false): Array<Pick<ResearchSubmission, 'runId'> & Partial<ResearchSubmission>> {
+    const found: Array<Pick<ResearchSubmission, 'runId'> & Partial<ResearchSubmission>> = [];
+    const acknowledged = new Set<string>();
+    let entries;
+    try { entries = readdirSync(this.root, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const path = join(this.root, entry.name, SUBMISSION_FILE);
+      if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
+      let record: Partial<ResearchSubmission> | undefined;
+      try { record = JSON.parse(readStoredText(path, 64 * 1024, 'Research submission')) as Partial<ResearchSubmission>; } catch { record = undefined; }
+      if (!record || typeof record !== 'object' || record.version !== 1 || typeof record.state !== 'string') { found.push({ runId: entry.name }); continue; }
+      if (Array.isArray(record.acknowledges)) for (const id of record.acknowledges) if (typeof id === 'string') acknowledged.add(id);
+      if (record.state !== 'finished') found.push({ ...record, runId: entry.name });
+    }
+    return found.filter((item) => includeAcknowledged || !acknowledged.has(item.runId)).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   }
 
   /** Persist a handoff packet next to its run (owner-only); returns its sha256. */

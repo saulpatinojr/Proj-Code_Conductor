@@ -7,7 +7,9 @@ doesn't enable an isolated backend. Under the owner-endorsed D-SBX decision, the
 configured backend is a disposable **Windows Sandbox** guest. R3 execution is
 enabled only through `ccon r3-run`, which reuses this harness's pinned template
 and guest runner. The owner verified that route on a host on 2026-12-22 for the
-`synthetic-canary` operation only (see
+`synthetic-canary` operation and on 2026-12-23 for the offline `build`
+operation; the offline `test` operation is implemented but not owner-verified
+(see
 [owner verification](../../docs/HANDOFFS.md#owner-verification-and-scenarios-2026-12-22)).
 Nothing here is evidence of dedicated-host isolation.
 

@@ -190,7 +190,7 @@ harnesses:
     provider: perplexity
     auth_boundary: perplexity-pro-client
     sign_in:
-      instructions: Sign in to Perplexity in its own app or browser; research handoffs stay manual.
+      instructions: Sign in to Perplexity in its own app or browser. For automatic research, sign in with perplexity login --account-only and run ccon research --setup.
     subscription: perplexity-pro
     strengths: [web_research, source_discovery, research_synthesis]
     primary_specializations: [external_research]
@@ -201,6 +201,16 @@ harnesses:
         interactive: true
         machine_execution: false
         requires_local_client: false
+      # Off until a person runs `ccon research --setup` on this computer (#323).
+      cli:
+        kind: cli
+        interactive: false
+        machine_execution: true
+        requires_local_client: true
+        device: cloud
+        billing_unit: computer_credits
+        separately_billed_api: false
+        enabled_by_default: false
       mcp_api:
         kind: mcp_api
         interactive: false

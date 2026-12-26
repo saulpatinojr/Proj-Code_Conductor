@@ -9,12 +9,28 @@ export interface Finding { id: string; severity: 'info' | 'low' | 'medium' | 'hi
 export interface GateResult { blocking?: boolean; gate: string; status: 'passed' | 'failed' | 'skipped'; evidenceIds: string[]; summary?: string }
 /** Runtime observation, not proof of isolation or authority for a later action. */
 export interface ContainmentRecord { status: 'not_verified'; decision: 'risk_accepted' | 'not_accepted'; missingControls: string[]; approvalDigest?: string; repository?: string; revision?: string; tree?: string; taskDigest?: string; assignmentDigest?: string; approver?: string; decidedAt?: string }
+/**
+ * What the runtime observed about one Perplexity research run (#323). Written by the runtime
+ * only. `surface` on the result says which lane ran. A credit figure that could not be read
+ * is null, never zero; `stop` never means that spending ended.
+ */
+export interface ResearchRecord {
+  started: 'no' | 'yes' | 'unknown';
+  fallbackReason?: string;
+  client?: { version: string; sha256: string };
+  sessionId?: string; sessionUrl?: string; target?: 'cloud' | 'here' | 'machine' | 'unknown';
+  stop?: 'not_needed' | 'requested' | 'turn_stopped' | 'unknown';
+  quarantined?: string; exitCode?: number | null; errorCode?: string; privacyState?: string; timeLimitSeconds?: number;
+  credits?: { session: number | null; turn: number | null; estimated: boolean; stable: boolean; observedAt: string };
+}
 export interface AgentResult { taskId: string; assignmentId: string; agentId: string; role: string; stance: Stance; provider: string; harness: string; surface?: string; billingChannel: BillingChannel; status: 'completed' | 'awaiting_external' | 'blocked' | 'failed' | 'cancelled'; changes: string[]; tests: GateResult[]; evidence: Evidence[]; findings: Finding[]; risks: string[]; blockers: string[]; recommendation: 'continue' | 'review' | 'changes_required' | 'ready' | 'human_required'; notVerified?: string[];
   containment?: ContainmentRecord;
   /** Recorded by the runtime, never by the agent: when Code Conductor started and finished the assignment. Absent in older runs. */
   startedAt?: string; endedAt?: string;
   /** Recorded by the runtime: the assignment needs a person (its recommendation is `human_required` or it awaits an external step). Absent in older runs. */
-  humanRequired?: boolean }
+  humanRequired?: boolean;
+  /** Recorded by the runtime for a research run; absent everywhere else. */
+  research?: ResearchRecord }
 export interface ReviewResult { reviewerAgentId: string; verdict: 'approve' | 'changes_requested' | 'comment'; findingIds: string[]; evidenceIds: string[] }
 export interface MergeDecision { decision: 'ready' | 'changes_required' | 'human_required' | 'blocked'; rationale: string; evidenceIds: string[] }
 export type ApprovalAction = 'local_execution' | 'context_disclosure' | 'commit' | 'deployment';

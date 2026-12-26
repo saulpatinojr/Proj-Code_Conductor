@@ -298,7 +298,10 @@ Windows Sandbox is the only backend it can dispatch to.
 - **Evidence.** The tests (`tests/runtime/protected-r3.test.ts`) use a mocked
   host, guest and Hello key. The owner ran this route on a host on 2026-12-22
   from main at `12ddc9c`, and it completed (see
-  [owner verification](#owner-verification-and-scenarios-2026-12-22)).
+  [owner verification](#owner-verification-and-scenarios-2026-12-22)). On
+  2026-12-23 the owner ran the offline `build` operation at reviewed commit
+  `3f0c5dd`, and it completed; offline `test` is not owner-verified (see the
+  same section).
 - **Owner one-command run.** From a clean local main that equals the fetched
   origin/main, in an interactive Windows PowerShell 5.1 console:
 
@@ -400,6 +403,23 @@ manifest hashes are not in this repository.
   guest verified the archive hash, the workload exited 0, every probe was
   blocked and the guest was disposed. The snapshot, ledger and work root were
   removed.
+- **R3 offline `build`** (`Start-R3Run.ps1 -Operation build` → `ccon r3-run`,
+  2026-12-23): owner-verified at reviewed commit
+  `3f0c5dde2a76b00e5d338b65a4b3c597c3f71eff` (snapshot
+  `8ec00854fa66e90ff9e7cb943d99f7d7a7107b760535902f8634b4195b5389ad`, runner
+  profile `0f5b3817ce06ce117a7a14416de37b75af5decc036801397bc14f1af9eb062a7`).
+  Offline `npm ci` and `npm run build` exited 0 in the network-disabled guest;
+  all network, host-share and credential probes were blocked; the guest was
+  disposed and cleanup completed. The private evidence file has SHA-256
+  `0e5a1989628c5782141d953485b4a8df9f18799a06198b3a3708387512b96199`.
+- **R3 offline `test`**: implemented and available through the same protected
+  route, but **not owner-verified**. Two owner launches were voided: one guest
+  timeout at the old 300-second limit (fixed by #314's 1800-second build/test
+  limit), and one ambiguous refusal because the guest's admin-share isolation
+  probe returned inconclusive, so no steps ran. The owner chose to treat R3
+  offline as owner-verified on the basis of the `build` proof and not to pursue
+  a further `test` run now. Any future `test` launch still needs its own
+  one-use approval and Windows Hello signature.
 - **R4** (`Start-R4Canary.ps1` → `ccon r4-run`, 2026-12-22 01:09 UTC):
   `completed`. The adapter was `local-marker`, and the acting identity verified
   as the current OS account, with no credential. The plan digest was bound into
@@ -413,8 +433,8 @@ R3 and R4 are therefore owner-verified and enabled for exactly these scopes:
 | Scenario | Command | Approval for each run | Status and evidence |
 |---|---|---|---|
 | R3 `synthetic-canary` in Windows Sandbox | `ccon r3-run` (owner wrapper: `& .\tests\r3-harness\Start-R3Run.ps1`) | One-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the exact launch | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
-| R3 offline `build` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key |
-| R3 offline `test` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Implemented; owner run pending.** Tests use mocked host, guest and Hello key |
+| R3 offline `build` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation build` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Enabled; owner-verified** 2026-12-23 at `3f0c5dd`. Offline `npm ci` and `npm run build` exited 0; every probe was blocked; the guest was disposed and cleanup completed |
+| R3 offline `test` operation in Windows Sandbox | `& .\tests\r3-harness\Start-R3Run.ps1 -Operation test` | One-use owner grant plus fresh Windows Hello signature bound to snapshot, operation, limits, toolchain and runner profile | **Implemented; not owner-verified.** Two owner launches were voided; the owner accepted the `build` proof for R3 offline. Tests use mocked host, guest and Hello key |
 | R4 `local-marker` action (owner-local, reversible) | `ccon r4-run` (owner wrapper: `powershell -NoProfile -ExecutionPolicy Bypass -File tests\r4-harness\Start-R4Canary.ps1`) | Owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, plus a fresh owner Windows Hello signature over the binding | **Enabled.** Owner-verified 2026-12-22 at `12ddc9c` |
 | R4 cloud or other external adapters | `ccon r4-run` refuses the `azure`, `aws` and `google-cloud` placeholders before any call | Before any adapter is added: separate owner authorization of a specific target, identity, operation and recovery for each action, plus its own review. After that, every run still needs the owner-reviewed plan digest, a one-use grant from the owner at an interactive terminal, and a fresh owner Windows Hello signature over the binding | **Refused.** No credential, network call or live cloud change is reachable |
 

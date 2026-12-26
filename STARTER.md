@@ -104,7 +104,7 @@ The architecture/runtime delta from #10/#11/#12 is implemented. Do not reopen it
 - Claude Code is preferred for large-codebase engineering/refactoring/deep codebase reasoning.
 - Codex is preferred for implementation/debugging/testing/repository execution.
 - GitHub Copilot/GitHub remains the GitHub Gatekeeper.
-- Perplexity remains the external Research Captain in human-in-the-loop subscription mode unless explicit paid official MCP/API automation is enabled.
+- Perplexity remains the external Research Captain by hand by default, or through the official CLI on the subscription after `ccon research --setup` (D-017, ADR 0027). Paid official MCP/API automation needs explicit enablement.
 - Antigravity remains the Google/GCP specialist and alternate independent lane, with unattended headless use gated by safety revalidation.
 - Terraform, Ansible, PowerShell, cloud CLIs, Git, Kubernetes/Helm, linters, test runners, and similar deterministic capabilities are governed tools rather than peer AI agents.
 - Context preparation is provider-neutral, lossless by default, bounded to approved workspace inputs, and never treats heuristic token estimates as billing truth.

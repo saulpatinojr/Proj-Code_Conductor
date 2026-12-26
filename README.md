@@ -22,7 +22,7 @@ before relying on a stage as implemented.
 ## Status
 
 **Target:** architect-first workflow, built incrementally on the v0.1 workstation/VS Code foundation.
-**Current checkpoint:** [Architect Code Conductor 0.2.0](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) is published on the Visual Studio Marketplace (2026-12-10) under the compatibility identifier `hybridcloudworks.code-conductor-vscode`, with the same signed package attached to the [v0.2.0 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0); it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
+**Current checkpoint:** [Architect Code Conductor](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) is published on the Visual Studio Marketplace (since 0.2.0, 2026-12-10) under the compatibility identifier `hybridcloudworks.code-conductor-vscode`, with the same signed package attached to each [GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases); it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
 
 See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub issue **#7** for the durable product roadmap/backlog, and the [architect-prioritized open-issue assessment](docs/ARCHITECT-ISSUE-PRIORITIES.md) for evidence-based feasibility and priority.
 
@@ -177,7 +177,7 @@ Architect Code Conductor separates **provider, model, harness, surface, billing 
 | **Claude Code** | large-codebase engineering, refactoring, deep codebase reasoning |
 | **Codex** | implementation, debugging, testing, repository execution |
 | **GitHub Copilot / GitHub** | GitHub-native Gatekeeper for PR review/re-review, Actions/PR state, repository/merge context |
-| **Perplexity** | external research discovery/synthesis; Pro subscription mode remains human-in-the-loop unless separately billed official MCP/API automation is explicitly enabled |
+| **Perplexity** | external research discovery/synthesis; by hand by default, or automatic on your subscription after `ccon research --setup`; separately billed MCP/API automation only when explicitly enabled |
 | **Google Antigravity** | Google/GCP specialist and alternate independent worker/reviewer; unattended execution remains gated by validated authority/sandbox behavior |
 | **Architect Code Conductor** | orchestration, risk, routing, authority, evidence, gates, arbitration; it coordinates rather than competes with the specialists |
 

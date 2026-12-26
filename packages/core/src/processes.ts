@@ -14,6 +14,26 @@ export const ISOLATE_PROCESS_GROUPS = process.platform !== 'win32';
 /** How long a process gets to exit after SIGTERM, and to release its output pipes after exiting. */
 export const KILL_GRACE_MS = 5000;
 const liveGroups = new Set<number>();
+const interruptions = new Set<() => void>();
+let interrupted = false;
+
+/**
+ * Ask to be told about the first Ctrl+C, SIGTERM or SIGHUP instead of having every child
+ * killed at once: work that continues on a server must be asked to stop first. A second
+ * signal always ends everything. Returns the function that withdraws the request.
+ */
+export function onFirstInterruption(handler: () => void, isolated = ISOLATE_PROCESS_GROUPS): () => void {
+  if (!isolated) {
+    // Windows has no process groups here, so no shared signal handler exists: use one of its own.
+    let seen = false;
+    const onSignal = (): void => { if (seen) process.exit(130); seen = true; handler(); };
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    for (const signal of signals) process.on(signal, onSignal);
+    return () => { for (const signal of signals) process.removeListener(signal, onSignal); };
+  }
+  interruptions.add(handler);
+  return () => { interruptions.delete(handler); if (!interruptions.size) interrupted = false; };
+}
 let reaperInstalled = false;
 
 function reapGroups(): void {
@@ -31,6 +51,11 @@ export function spawnIsolated(command: string, args: readonly string[], options:
       process.once('exit', reapGroups);
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
         const onSignal = (): void => {
+          if (interruptions.size && !interrupted) {
+            interrupted = true;
+            for (const handler of interruptions) handler();
+            return;
+          }
           reapGroups();
           // Re-raise for the default action only when nothing else handles the signal;
           // an embedding host (for example an editor extension) decides for itself.

@@ -28,7 +28,13 @@ code --install-extension code-conductor-0.2.0.vsix
 
 `sha256sum` does not exist in Windows PowerShell. There, run `Get-FileHash .\code-conductor-0.2.0.vsix -Algorithm SHA256` and `Get-Content .\SHA256SUMS`, and check that the hash printed by the first command matches the `.vsix` line in the second. The release notes carry the full, exact `gh attestation verify` command, and [`RELEASE.md`](RELEASE.md) explains it.
 
-The extension does not put `ccon` on `PATH`; run the bundled runtime by path, for example in PowerShell `function ccon { node "$env:USERPROFILE\.vscode\extensions\hybridcloudworks.code-conductor-vscode-0.2.0\dist\ccon.js" @args }`. See [`STATUS.md`](STATUS.md) for the recorded release evidence.
+The extension does not put `ccon` on `PATH`; run the bundled runtime by path. In PowerShell, this uses the newest installed version, so it keeps working after an update:
+
+```powershell
+function ccon { node (Get-ChildItem "$env:USERPROFILE\.vscode\extensions\hybridcloudworks.code-conductor-vscode-*\dist\ccon.js" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName @args }
+```
+
+See [`STATUS.md`](STATUS.md) for the recorded release evidence.
 
 ## Prerequisites
 

@@ -82,7 +82,7 @@ The links were verified against the vendors' official documentation on 2026-10-1
 | OpenAI Codex | `codex login` (Sign in with ChatGPT for subscription access) | https://learn.chatgpt.com/docs/auth |
 | Kiro CLI | `kiro-cli login` | https://kiro.dev/docs/getting-started/authentication/ |
 | Google Antigravity | inside Antigravity itself | — |
-| Perplexity | its own app or browser; research stays manual | — |
+| Perplexity | its own app or browser; `perplexity login --account-only` for automatic research (`ccon research --setup`) | — |
 
 Installed or detected never means signed in, healthy or trusted. Those states stay
 separate (#34), and execution additionally needs workstation trust and per-action approval.

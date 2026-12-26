@@ -15,18 +15,18 @@ Separately billed model APIs are disabled by default. Prefer each user's existin
 | Codex | ChatGPT sign-in in Codex | ChatGPT Business | Use official Codex CLI/client. Do not assume ChatGPT subscription grants general OpenAI API billing. |
 | Kiro CLI | Kiro official authentication | Kiro Pro | Use Kiro CLI as Spec Lead and supported headless worker lane. Validate exact installed CLI auth/headless behavior before unattended use. |
 | Google / Antigravity | Google official sign-in/keyring | Google AI Pro | Use official Google execution lane. Do not reuse browser cookies or export consumer session credentials. |
-| Perplexity Pro | Perplexity consumer sign-in | Perplexity Pro | Human-in-the-loop research only. |
+| Perplexity Pro | Perplexity consumer sign-in | Perplexity Pro | Research by hand, or with the official `perplexity` CLI after `ccon research --setup`. |
 | Perplexity MCP/API | Official API key | separately billed API | Disabled by default; enable only with your own key and an explicit `--allow-api` (below). |
 | Azure MCP/CLI | Microsoft Entra/Azure Identity | cloud account/IAM | Use user/service identity and RBAC; cloud writes remain policy-gated. |
 | AWS MCP/CLI | Official AWS identity/OAuth/IAM | cloud account/IAM | Use AWS permissions as source of authority; cloud writes remain policy-gated. |
 | Google Cloud MCP/CLI | Google Cloud IAM | cloud account/IAM | Use IAM as authority; enable only project-required toolsets. |
 
-**Moving Perplexity from manual to automated research** is an explicit, separately
+**Using Perplexity's paid API for research** is an explicit, separately
 billed step that you take in your own client. No repository policy key enables it:
 `allow_separately_billed_api` stays `false`, and the policy validator refuses `true`.
 
 1. Create a Perplexity API key in Perplexity's own console. Your Pro sign-in is never
-   used for automation.
+   used for this paid lane.
 2. List the server with `ccon mcp --profiles research-automated --allow-api`. The explicit
    `--allow-api` flag is the consent; without it, separately billed servers are left out.
 3. Configure that server in your native client by following its `source` documentation,
@@ -34,6 +34,49 @@ billed step that you take in your own client. No repository policy key enables i
 
 Until then, research assignments stay manual (`ccon handoff`, then `ccon import`). Results keep
 their source URLs (`Evidence.uri`) and the billing channel they ran on.
+
+### Perplexity research with your subscription (#323)
+
+`ccon research` asks for one question. It never accepts the question as a command option, because
+process lists and shell history would show it.
+
+**By hand (the default).** `ccon research --execute` records the question, and `ccon handoff`
+prints the text to paste into Perplexity yourself.
+
+**Automatic, after setup.** Perplexity's official program can do the research in Perplexity's
+cloud, on your Pro, Max or Enterprise plan. It uses your plan's Computer allowance or credits,
+never an API key. To set it up:
+
+1. Install the program from
+   [Perplexity's instructions](https://github.com/perplexityai/perplexity/blob/main/docs/getting-started/install-and-update.md).
+2. Sign in with `perplexity login --account-only`. This does not let Perplexity control your computer.
+3. If `perplexity login --status` still says `authenticated`, run `perplexity logout --device-only`.
+   Your account stays signed in.
+4. Run `ccon research --setup` in a terminal. It checks the program for free, asks two questions,
+   and then asks you to approve one small test question.
+
+Setup lasts 30 days, or until the program or account changes. No sign-in, password or email
+address is stored. You approve every question before it is sent. A question is sent at most once:
+if something goes wrong, you are told to look at the Perplexity session, never to pay twice.
+Credits shown right after a run can read 0 because Perplexity has not finished counting; its **Usage
+and credits** page has the real figure. There is a time limit (20 minutes unless you choose another) but no spending limit for one
+question, so keep auto-refill off in Perplexity if you do not want to be charged.
+
+#### Services linked to your Perplexity account
+
+You can link services such as Notion or GitHub to your Perplexity account. Perplexity calls them
+connectors. A service that shows **Connected** can be used by Perplexity while it works for you.
+One that is installed but shows **Connect** cannot.
+
+| How you do research | When it matters |
+|---|---|
+| **You paste the question into Perplexity** | A little. Perplexity may use a connected service, but you are there to see it and stop it. |
+| **Automatic research** | More. Nobody is watching while it runs. A harmful web page could try to trick Perplexity into reading or changing something in a connected service. |
+
+**The choice is yours.** Keep services connected if you want Perplexity to use them in its answers. It is told not to change anything in them, but that is an instruction, not a lock.
+Disconnect them if research should see only public web pages. Architect Code Conductor does not
+check or change them. To see or change them, open **Plugins**, then **Installed**, in Perplexity.
+Uninstalling a plugin does not disconnect its service; use **Disconnect** on the service's own page.
 
 ## Credential storage
 
@@ -65,7 +108,7 @@ Claude Code          subscription / api-key-conflict / unavailable
 Codex                subscription / api / unavailable
 Kiro                 subscription / headless-ready / unavailable
 Antigravity          authenticated / unavailable / unknown
-Perplexity           manual-pro / paid-api-enabled / disabled
+Perplexity           manual-pro / cli-subscription / paid-api-enabled / disabled
 Azure                authenticated / unavailable
 AWS                  authenticated / unavailable
 GCP                  authenticated / unavailable
