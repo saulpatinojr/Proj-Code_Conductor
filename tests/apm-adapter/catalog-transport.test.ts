@@ -33,7 +33,7 @@ vi.mock(adapterUndici, async (original) => {
   return { ...actual, EnvHttpProxyAgent: LocalAgent };
 });
 
-const { CatalogError, fetchPackCatalog } = await import('../../packages/apm-adapter/src/catalog.js');
+const { CATALOG_MIRROR, CatalogError, fetchPackCatalog } = await import('../../packages/apm-adapter/src/catalog.js');
 const { fetchPackSuggestions } = await import('../../packages/apm-adapter/src/presets.js');
 
 let server: Server;
@@ -94,26 +94,30 @@ describe('public catalog transport error-response handling', () => {
   });
   it('allows a real HTTP 404 only for the optional preset file', async () => {
     const head = 'a'.repeat(40);
+    // The server sees the full REST path, not the catalog transport's relative suffix.
+    const base = `/repos/${CATALOG_MIRROR}`;
+    const headPath = `${base}/git/ref/heads/main`;
+    const presetPath = `${base}/contents/pack-presets.yml?ref=${head}`;
     const file = (path: string, text: string) => {
       const bytes = Buffer.from(text);
       return { type: 'file', path, encoding: 'base64', content: bytes.toString('base64'), size: bytes.length, sha: createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') };
     };
     const routes = new Map<string, unknown>([
-      ['/git/ref/heads/main', { object: { type: 'commit', sha: head } }],
-      [`/contents/apm.yml?ref=${head}`, file('apm.yml', 'dependencies: {apm: []}')],
-      [`/contents/tooling/apm-version.txt?ref=${head}`, file('tooling/apm-version.txt', '0.40.0')],
-      ['/tags?per_page=100&page=1', []],
+      [headPath, { object: { type: 'commit', sha: head } }],
+      [`${base}/contents/apm.yml?ref=${head}`, file('apm.yml', 'dependencies: {apm: []}')],
+      [`${base}/contents/tooling/apm-version.txt?ref=${head}`, file('tooling/apm-version.txt', '0.40.0')],
+      [`${base}/tags?per_page=100&page=1`, []],
     ]);
     const requests: string[] = [];
     respond = (request, response) => {
       const path = request.url ?? '';
       requests.push(path);
       if (routes.has(path)) response.end(JSON.stringify(routes.get(path)));
-      else { response.writeHead(404); response.end('not found'); }
+      else { response.writeHead(path === presetPath || path === headPath ? 404 : 500); response.end(); }
     };
     await expect(fetchPackSuggestions('not a local path')).resolves.toEqual({ catalogCommit: head, suggestions: [], diagnostics: [] });
-    expect(requests).toContain(`/contents/pack-presets.yml?ref=${head}`);
-    routes.delete('/git/ref/heads/main');
+    expect(requests).toContain(presetPath);
+    routes.delete(headPath);
     await expect(fetchPackSuggestions('not a local path')).rejects.toThrow('Canonical catalog could not be fetched.');
   });
 });

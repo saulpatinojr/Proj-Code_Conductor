@@ -91,9 +91,11 @@ read local files and ask whether commands are on your `PATH`.
   read public catalog metadata from the GitHub REST API
   (`api.github.com`, repository `hybridcloudworks/Proj-AgentPacks`). These are
   unauthenticated `GET` requests with a `Code-Conductor` user agent. GitHub sees your IP
-  address, or your proxy's: they honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. This is
-  the   only network request Code Conductor's own code makes. Preset matching reads
-  filenames locally and sends neither paths nor file contents to GitHub.
+  address, or your proxy's: they honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
+  Public catalog reads are the only network request type Code Conductor's own code
+  makes. **Suggested packs** also requests `pack-presets.yml` from the same mirror
+  at the catalog commit. Matching reads filenames locally and sends neither paths
+  nor file contents to GitHub.
 - **Programs on your machine**, run with your own environment and sign-in:
   - **Provider clients.** When a run executes, the clients you have installed and enabled
     (for example Claude Code or Codex) receive the task prompt, which can include handoff
