@@ -4,7 +4,7 @@
 **Ticket:** [#323](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/323). **Decision record:** [ADR 0027](../adr/0027-perplexity-cli-subscription-research-lane.md), Proposed.
 **Baseline:** this repository at `6bf30ce`; Perplexity's documentation at `perplexityai/perplexity` commit `5957a8f`, read 2026-12-26.
 
-Statements marked **[doc]** come from Perplexity's documentation and have not been tried. Nobody has run the CLI for this design. Codes such as B05 refer to the review; section 17 answers each one.
+Statements marked **[doc]** come from Perplexity's documentation and have not been tried. The CLI was first run on 2026-12-26; section 14 says what that showed. Codes such as B05 refer to the review; section 17 answers each one.
 
 ## 1. Goal
 
@@ -259,6 +259,8 @@ First results, 2026-12-26: Pro plan, automatic purchases off, no paid credits, o
 | B5 | What is left on the computer after an incognito run |
 | B6 | Finding a session again after the local program is closed |
 | B7 | Standard input, special characters and stopping on Windows ARM64 |
+
+First results, 2026-12-26, Windows, client 2026.12.25: three approved runs started in the cloud, ran incognito and ended normally, so standard input and the event stream work (part of B1 and B7). Sources were listed. Every run reported 0 credits with `stable: false`, so B4 is still open, as are B2, B3, B5 and B6.
 
 Exits 6, 8 and 9, and an action to finish on the web, may never be seen on a healthy account. Until they are, they stay tested against the fake only.
 
