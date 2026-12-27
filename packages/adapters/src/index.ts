@@ -3,7 +3,7 @@ import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
-import type { AgentAssignment, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, TaskEnvelope, UsageTokens } from '@code-conductor/schemas';
 import { conductorTempDirectory } from '@code-conductor/core/home';
 import { KILL_GRACE_MS, resolveExecutable, spawnIsolated, terminateGroup } from '@code-conductor/core/processes';
 import { withoutGitLocalEnv } from '@code-conductor/git';
@@ -37,6 +37,8 @@ export interface HarnessExecutionOutcome {
   timedOut: boolean;
   /** The client's final message, from its documented machine-readable output (see `finalMessage`). */
   message?: string;
+  /** Usage the ACP protocol reported during this execution (`usage_update` session updates), exactly as received; absent when the protocol reported none. */
+  acpUsage?: AcpUsageReport;
 }
 
 /** Harnesses whose documented machine-readable output carries a final message. */
@@ -126,6 +128,87 @@ export function processEnding(harness: string, outcome: HarnessExecutionOutcome)
         : 'ended without an exit status';
   const reason = terminalReason(harness, outcome.stdout);
   return reason ? `${status} (${reason})` : status;
+}
+
+// ---------------------------------------------------------------------------------------
+// Token usage from the clients' documented machine-readable output (#342 phase 1)
+// ---------------------------------------------------------------------------------------
+
+const isRecordValue = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+// A token count the client emitted: a non-negative integer. Anything else is not a count.
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+function usageFrom(usage: unknown, source: string): UsageTokens | undefined {
+  if (!isRecordValue(usage)) return undefined;
+  const input = tokenCount(usage.input_tokens);
+  const output = tokenCount(usage.output_tokens);
+  return input === undefined || output === undefined ? undefined : { input, output, source };
+}
+
+/**
+ * Token usage from a client's documented machine-readable output, where the client emits it in
+ * parseable form (#342 phase 1):
+ * - Claude Code `-p --output-format json` carries `usage` on its result object with
+ *   `input_tokens` and `output_tokens` (https://code.claude.com/docs/en/headless; the field
+ *   names were verified against the installed 2.1.356 client, which also emits cache
+ *   read/creation token fields that the ledger does not record).
+ * - Codex `exec --json` prints JSON Lines events; a `token_count` event carries `info` with
+ *   `total_token_usage` (field names verified against the installed codex-cli 0.166.0), and
+ *   the last reading of a run states its totals, so the newest replaces the last. The
+ *   repository's documented event fixture also shows `usage` on `turn.completed`; it is read
+ *   only when no `token_count` event appears.
+ * Undefined when the output does not carry parseable non-negative integer counts, or for a
+ * harness whose client does not emit tokens in this form (Kiro ACP usage arrives as protocol
+ * reports on the outcome, Perplexity reports credits on its research lane).
+ */
+export function parseTokenUsage(harness: string, stdout: string): UsageTokens | undefined {
+  if (harness === 'claude') {
+    let value: unknown;
+    try { value = JSON.parse(stdout.trim()) as unknown; } catch { return undefined; }
+    return isRecordValue(value) ? usageFrom(value.usage, 'claude:result.usage') : undefined;
+  }
+  if (harness === 'codex') {
+    let total: UsageTokens | undefined;
+    let turnCompleted: UsageTokens | undefined;
+    for (const line of stdout.split(/\r?\n/)) {
+      let event: unknown;
+      try { event = JSON.parse(line) as unknown; } catch { continue; }
+      if (!isRecordValue(event)) continue;
+      if (event.type === 'token_count') {
+        const usage = isRecordValue(event.info) ? event.info.total_token_usage : undefined;
+        // The newest reading replaces the last one; readings of one run are never added.
+        const parsed = usageFrom(usage, 'codex:token_count.total_token_usage');
+        if (parsed) total = parsed;
+      } else if (event.type === 'turn.completed') {
+        const parsed = usageFrom(event.usage, 'codex:turn.completed.usage');
+        if (parsed) turnCompleted = parsed;
+      }
+    }
+    return total ?? turnCompleted;
+  }
+  return undefined;
+}
+
+/** Usage the ACP protocol reported during one execution (`usage_update` session updates), exactly as received. */
+export interface AcpUsageReport { contextUsed?: number; contextSize?: number; cost?: { amount: number; currency: string } }
+
+// The ACP `usage_update` session update (stable protocol v1): tokens currently in context and
+// the window size, plus an optional cumulative session cost the client reports in its own unit.
+// Only bounded, well-formed figures are kept; a reading with none usable is not a report.
+function acpUsageReport(update: { used?: unknown; size?: unknown; cost?: unknown }): AcpUsageReport | undefined {
+  const used = tokenCount(update.used);
+  const size = tokenCount(update.size);
+  let cost: { amount: number; currency: string } | undefined;
+  if (isRecordValue(update.cost)) {
+    const { amount, currency } = update.cost;
+    if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && typeof currency === 'string' && /^[A-Za-z][A-Za-z0-9_-]{1,15}$/.test(currency)) cost = { amount, currency };
+  }
+  if (used === undefined && size === undefined && !cost) return undefined;
+  return {
+    ...(used !== undefined ? { contextUsed: used } : {}),
+    ...(size !== undefined ? { contextSize: size } : {}),
+    ...(cost ? { cost } : {}),
+  };
 }
 
 export interface HarnessAdapter {
@@ -410,6 +493,10 @@ export class KiroAcpAdapter implements HarnessAdapter {
     let stderr = '';
     let timedOut = false;
     let sessionId: string | undefined;
+    // The protocol's own usage reports during this execution, if it sends any (#342 phase 1):
+    // the newest `usage_update` replaces the last one, as with the Perplexity lane's credit
+    // readings; readings are never added.
+    let acpUsage: AcpUsageReport | undefined;
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => { stderr = appendTail(stderr, chunk); });
@@ -432,6 +519,9 @@ export class KiroAcpAdapter implements HarnessAdapter {
           const update = ctx.params.update;
           if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
             assistantOutput = appendTail(assistantOutput, update.content.text);
+          } else if (update.sessionUpdate === 'usage_update') {
+            const report = acpUsageReport(update);
+            if (report) acpUsage = report;
           }
         })
         .connectWith(stream, async (ctx) => {
@@ -496,6 +586,7 @@ export class KiroAcpAdapter implements HarnessAdapter {
       startedAt,
       finishedAt: new Date().toISOString(),
       timedOut,
+      ...(acpUsage ? { acpUsage } : {}),
     };
   }
 }

@@ -3,10 +3,11 @@ import { accountDigest, checkResearchReadiness, cleanSourceAddress, DEFAULT_RESE
 import { RunStore, type ResearchSubmission } from '@code-conductor/evidence';
 import { redactSecrets } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, approvalDigest, type Approver } from '@code-conductor/policy';
-import type { AgentAssignment, AgentResult, ApprovalRequest, Evidence, ResearchRecord, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, AgentResult, ApprovalRequest, Evidence, ResearchRecord, RunManifest, TaskEnvelope, UsageLedger } from '@code-conductor/schemas';
 import { createTask, roleInstructions } from './planner.js';
 import { printable } from './next-actions.js';
 import { externalAwaitingResult, parseAgentResult } from './result.js';
+import { buildUsageLedger, ledgerBillingFor, TOKENS_NOT_REPORTED } from './usage-ledger.js';
 
 /** The lane is off until the person sets it up; before that no Perplexity program is run. */
 export const RESEARCH_NOT_SET_UP = 'Automatic Perplexity research is not set up on this computer. Run `ccon research --setup` to set it up.';
@@ -164,17 +165,21 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
   const prompt = researchPrompt(task, roleInstructions(options.configurationRoot ?? process.cwd(), 'researcher'));
   const startedAt = new Date().toISOString();
 
-  const save = (assignment: AgentAssignment, result: AgentResult | undefined, gate?: ApprovalGate): { manifest: RunManifest; manifestPath: string } => {
+  const save = (assignment: AgentAssignment, result: AgentResult | undefined, gate?: ApprovalGate, ledger?: UsageLedger): { manifest: RunManifest; manifestPath: string } => {
+    // The usage ledger is stored before the manifest that references it, like the other
+    // stored artifacts (#342 phase 1); a manifest without a stored ledger never carries a reference.
+    const stored = ledger ? store.saveUsageLedger(ledger) : undefined;
     const manifest: RunManifest = {
       runId, task, assignments: [assignment], gates: [], results: result ? [{ ...result, startedAt, endedAt: new Date().toISOString(), humanRequired: true }] : [],
       ...(gate?.records.length ? { approvals: gate.records } : {}),
+      ...(stored && ledger ? { usageLedger: { sha256: stored.sha256, entries: ledger.entries.length, calls: ledger.calls } } : {}),
       ...(result ? { mergeDecision: { decision: 'human_required' as const, rationale: 'Research is discovery evidence only. It approves nothing and cannot make work ready.', evidenceIds: result.evidence.map((item) => item.id) } } : {}),
     };
     return { manifest, manifestPath: store.saveManifest(manifest) };
   };
   const event = (type: string, assignmentId: string, message: string): void => { store.appendEvent({ at: new Date().toISOString(), runId, type, assignmentId, message }); };
-  const finish = (assignment: AgentAssignment, result: AgentResult, gate?: ApprovalGate, answerPath?: string): ResearchOutcome => {
-    const saved = save(assignment, result, gate);
+  const finish = (assignment: AgentAssignment, result: AgentResult, gate?: ApprovalGate, answerPath?: string, ledger?: UsageLedger): ResearchOutcome => {
+    const saved = save(assignment, result, gate, ledger);
     return { ...saved, result: saved.manifest.results[0]!, ...(answerPath ? { answerPath } : {}) };
   };
   const manual = (reason: string | undefined): ResearchOutcome => {
@@ -229,13 +234,18 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
     // The claim comes first and uses up the approval. If it cannot be written, nothing starts.
     let submission: ResearchSubmission = { version: 1, runId, at: new Date().toISOString(), promptSha256: sha256(prompt), approvalDigest: approvalDigest(requests[0]!), state: 'about_to_send', acknowledges: earlier };
     store.claimResearchSubmission(submission);
+    // Set when the program is started, so even a run that could not be finished recording
+    // names the one call it may have made (#342 phase 1).
+    let callStartedAt: string | undefined;
     try {
       save(assignment, undefined, gate);
       event('assignment.started', assignment.id, 'Approved research was submitted once.');
+      callStartedAt = new Date().toISOString();
       const execution = await executeResearch({
         executable: checks.client.path, sha256: checks.client.sha256, workspace, prompt, minutes, ...(client.backstopMs ? { backstopMs: client.backstopMs } : {}),
         onSession: (session) => { submission = { ...submission, sessionId: session.id, ...(session.url ? { sessionUrl: session.url } : {}) }; store.updateResearchSubmission(submission); },
       });
+      const callFinishedAt = new Date().toISOString();
 
       const { events, ending } = execution;
       let answer: Evidence | undefined;
@@ -259,11 +269,27 @@ export async function runResearch(input: ResearchInput, options: ResearchOptions
       const resolved = execution.started === 'no' || (events.terminal !== undefined && !events.containment);
       store.updateResearchSubmission({ ...submission, state: resolved ? 'finished' : 'unresolved' });
       event('research.finished', assignment.id, `${ending.status}; started ${execution.started}; stop ${execution.stop}`);
-      return { ...finish(assignment, result, gate, answerPath), ...(events.answer ? { answer: events.answer } : {}), ranCleanly: ending.status === 'completed' };
+      // The lane's usage ledger entry (#342 phase 1): the one call, its wall-clock time, and
+      // the credit reading the protocol reported. Perplexity emits credits, not tokens, so the
+      // entry is time-and-credits; the reading is recorded as reported and never converted.
+      const ledger = buildUsageLedger(runId, [{
+        assignment,
+        calls: [{ attempt: 1, startedAt: callStartedAt, finishedAt: callFinishedAt, tokensUnavailable: TOKENS_NOT_REPORTED }],
+        billing: ledgerBillingFor(assignment),
+        credits: events.credits ?? { session: null, turn: null, estimated: true, stable: false, observedAt: new Date().toISOString() },
+        note: 'Perplexity reports Computer credits, not tokens; the credit reading is recorded as reported and is never converted into tokens or money.',
+      }]);
+      return { ...finish(assignment, result, gate, answerPath, ledger), ...(events.answer ? { answer: events.answer } : {}), ranCleanly: ending.status === 'completed' };
     } catch (error) {
       // The claim stays unresolved, so the next run names this one.
       const result: AgentResult = { ...externalAwaitingResult(assignment, `Code Conductor could not finish recording this research (${printable(error instanceof Error ? error.message : String(error), 200)}). It may have started: look for the session before trying again.`), status: 'failed', research: { started: 'unknown', ...(submission.sessionId ? { sessionId: submission.sessionId } : {}), ...(submission.sessionUrl ? { sessionUrl: submission.sessionUrl } : {}) } };
-      return finish(assignment, result, gate);
+      const ledger = callStartedAt === undefined ? undefined : buildUsageLedger(runId, [{
+        assignment,
+        calls: [{ attempt: 1, startedAt: callStartedAt, finishedAt: new Date().toISOString(), tokensUnavailable: TOKENS_NOT_REPORTED }],
+        billing: ledgerBillingFor(assignment),
+        note: 'The run could not be finished recording; the client may have used credits. Look for the session before trying again.',
+      }]);
+      return finish(assignment, result, gate, undefined, ledger);
     }
   } finally { workspace.dispose(); }
 }

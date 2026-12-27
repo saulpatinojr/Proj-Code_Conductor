@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { HandoffPacket, RunManifest } from '@code-conductor/schemas';
+import type { HandoffPacket, RunManifest, UsageLedger } from '@code-conductor/schemas';
 
 export interface RunEvent {
   at: string;
@@ -19,6 +19,8 @@ export function conductorHome(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Stored handoff packets are bounded on write and read. */
 const MAX_HANDOFF_BYTES = 4 * 1024 * 1024;
+/** Stored usage ledgers are bounded on write and read; a run's ledger is one small JSON document (#342 phase 1). */
+export const MAX_USAGE_LEDGER_BYTES = 1024 * 1024;
 /** Each stored tool-output stream is bounded on write and read (the gates' capture bound). */
 export const MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_ID = /^E-[A-Za-z0-9-]{8,80}$/;
@@ -215,6 +217,35 @@ export class RunStore {
     const text = readStoredText(join(this.root, safeRunDirectoryName(runId), 'handoffs', `${id}.json`), MAX_HANDOFF_BYTES, `Handoff packet ${id}`);
     if (createHash('sha256').update(text).digest('hex') !== sha256) throw new Error(`Handoff packet ${id} does not match the digest recorded in run ${runId}.`);
     return JSON.parse(text) as unknown;
+  }
+
+  /**
+   * Persist a run's usage ledger next to its evidence (owner-only), like the other stored
+   * artifacts (#342 phase 1). Returns the record path and the digest the manifest records;
+   * `readUsageLedger` verifies a read against that digest.
+   */
+  saveUsageLedger(ledger: UsageLedger): { path: string; sha256: string } {
+    if (ledger.version !== 1) throw new Error(`Unsupported usage ledger version: ${String(ledger.version)}.`);
+    if (typeof ledger.runId !== 'string' || !ledger.runId || !Array.isArray(ledger.entries)) throw new Error('Invalid usage ledger.');
+    const text = `${JSON.stringify(ledger, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_USAGE_LEDGER_BYTES) throw new Error(`Usage ledger for run ${ledger.runId} exceeds ${MAX_USAGE_LEDGER_BYTES} bytes.`);
+    const target = join(this.runDirectory(ledger.runId), 'usage-ledger.json');
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /**
+   * Read a stored usage ledger and verify it against the digest recorded in the manifest,
+   * like `readHandoff`. The stored document must also be a version-1 ledger for this run.
+   */
+  readUsageLedger(runId: string, sha256: string): UsageLedger {
+    const text = readStoredText(join(this.root, safeRunDirectoryName(runId), 'usage-ledger.json'), MAX_USAGE_LEDGER_BYTES, `Usage ledger for ${runId}`);
+    if (createHash('sha256').update(text).digest('hex') !== sha256) throw new Error(`Usage ledger for ${runId} does not match the digest recorded in its manifest.`);
+    const ledger = JSON.parse(text) as UsageLedger;
+    if (!ledger || ledger.version !== 1 || ledger.runId !== runId) throw new Error(`The stored usage ledger for ${runId} is not a version-1 ledger for this run.`);
+    return ledger;
   }
 
   /**

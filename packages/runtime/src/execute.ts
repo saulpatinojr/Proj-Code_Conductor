@@ -4,8 +4,9 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { AgentAssignment, AgentResult, ApprovalRecord, ApprovalRequest, HandoffPacket, MergeDecision, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
 import { buildHandoffPacket, describeHandoff, handoffExpired, renderHandoff, validHandoffTtl } from './handoff.js';
-import type { HarnessAdapter, HarnessExecutionRequest } from '@code-conductor/adapters';
-import { createBuiltinAdapters, processEnding, processSucceeded } from '@code-conductor/adapters';
+import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '@code-conductor/adapters';
+import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
+import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { RunStore } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
@@ -199,6 +200,8 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     }
   };
   const pendingExternal: AgentAssignment[] = [];
+  // Every provider call in this run, per seat, for the run's usage ledger (#342 phase 1).
+  const ledgerRecords: UsageLedgerRecordInput[] = [];
   // Where each agent worktree's history ended once its own commits were checked, and the steps
   // that ran in it afterwards (reviewers and gate commands use the builder's worktree).
   const checked = new Map<string, { handle: WorktreeHandle; assignmentId: string; tips: WorktreeTips }>();
@@ -498,6 +501,9 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       let result: AgentResult | undefined;
       let lastFailure: AgentResult | undefined;
       let lastError: unknown;
+      // Every provider call this assignment made, for the run's usage ledger (#342 phase 1).
+      const providerCalls: UsageLedgerCallInput[] = [];
+      let acpUsage: AcpUsageReport | undefined;
       for (let attempt = 0; attempt < 2 && !result; attempt += 1) {
         if (attempt > 0) {
           stopped = controlChanged();
@@ -513,7 +519,18 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         }
         try {
           store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'assignment.started', assignmentId: assignment.id, message: 'Approved provider execution started.', data: { version: 1, attempt: attempt + 1 } });
-          const outcome = await adapter.execute(request);
+          const callStartedAt = new Date().toISOString();
+          let outcome: HarnessExecutionOutcome;
+          try {
+            outcome = await adapter.execute(request);
+          } catch (error) {
+            // The call may have started and ended without reporting anything; record what is known.
+            providerCalls.push({ attempt: attempt + 1, startedAt: callStartedAt, finishedAt: new Date().toISOString(), tokensUnavailable: TOKENS_NOT_REPORTED });
+            throw error;
+          }
+          if (outcome.acpUsage) acpUsage = outcome.acpUsage;
+          const tokens = parseTokenUsage(assignment.harness, outcome.stdout);
+          providerCalls.push({ attempt: attempt + 1, startedAt: outcome.startedAt, finishedAt: outcome.finishedAt, ...(tokens ? { tokens } : { tokensUnavailable: TOKENS_NOT_REPORTED }) });
           const parsed = parseAgentResult(assignment, outcome);
           // A completion claim from a client that did not end cleanly is not trusted: whatever
           // it reported, it crashed, was ended by a signal or exited with an error afterwards.
@@ -534,6 +551,10 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         } catch (error) { lastError = error; }
       }
       result ??= { taskId: task.id, assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, ...(assignment.surface ? { surface: assignment.surface } : {}), billingChannel: assignment.billingChannel, status: 'failed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [lastError instanceof Error ? lastError.message : 'Harness execution failed after bounded retry.'], recommendation: 'changes_required' };
+      // This seat's ledger entry (#342 phase 1): the official client's own status probe
+      // establishes the billing class where it recognises one (D-065), the assignment's
+      // configured channel otherwise.
+      ledgerRecords.push({ assignment, calls: providerCalls, billing: ledgerBillingFor(assignment, await probeLedgerBilling(adapter)), ...(acpUsage ? { protocolUsage: acpUsage } : {}) });
       if (!assignmentWorktree) ranIn(cwd, `${assignment.role} ${assignment.id}`);
       stopped ??= controlChanged();
       if (stopped) {
@@ -703,6 +724,19 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         result.status = 'blocked';
         result.recommendation = 'human_required';
         result.blockers = [...result.blockers, error instanceof Error ? error.message : String(error)];
+      }
+    }
+    // The run's usage ledger (#342 phase 1): one entry per seat that called a provider, stored
+    // with the run evidence and bound to this manifest by digest. A ledger that cannot be stored
+    // is recorded as such; it never changes the run outcome.
+    if (ledgerRecords.length) {
+      try {
+        const ledger = buildUsageLedger(plan.runId, ledgerRecords);
+        const stored = store.saveUsageLedger(ledger);
+        manifest.usageLedger = { sha256: stored.sha256, entries: ledger.entries.length, calls: ledger.calls };
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.recorded', message: `Recorded ${ledger.entries.length} seat(s) and ${ledger.calls} provider call(s) in the usage ledger.`, data: { sha256: stored.sha256 } });
+      } catch (error) {
+        try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.failed', message: `The usage ledger could not be stored (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
       }
     }
     manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records);

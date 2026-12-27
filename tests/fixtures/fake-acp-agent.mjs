@@ -67,6 +67,24 @@ const app = acp
       return await new Promise((resolve) => hangingPrompts.set(ctx.params.sessionId, resolve));
     }
 
+    if (text.includes('USAGE_UPDATE')) {
+      // The protocol's own usage report: tokens in context, the window size, and (only in the
+      // full mode) the cumulative session cost the client reports in its own unit.
+      const withCost = text.includes('USAGE_COST');
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId: ctx.params.sessionId,
+        update: withCost
+          ? { sessionUpdate: 'usage_update', used: 1234, size: 200000, cost: { amount: 0.25, currency: 'USD' } }
+          : { sessionUpdate: 'usage_update', used: 99, size: 1000 },
+      });
+      await sendText(
+        ctx.client,
+        ctx.params.sessionId,
+        `Fake ACP response with usage (${withCost ? 'cost' : 'no cost'}).\nCC_RESULT_JSON:{"status":"completed","changes":[],"tests":[],"evidence":[],"findings":[],"risks":[],"blockers":[],"recommendation":"ready"}\n`,
+      );
+      return { stopReason: 'end_turn' };
+    }
+
     await sendText(
       ctx.client,
       ctx.params.sessionId,

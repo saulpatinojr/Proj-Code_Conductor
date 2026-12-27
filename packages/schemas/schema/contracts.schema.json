@@ -302,9 +302,49 @@
         "origin": { "type": "string", "maxLength": 4096, "pattern": "^(?:https?|ssh|git)://(?:[a-z0-9.-]+|\\[[a-f0-9:]+\\])(?::[0-9]+)?/[A-Za-z0-9._~/-]+$" }
       }
     },
+    "UsageTokens": {
+      "type": "object", "additionalProperties": false, "required": ["input", "output", "source"],
+      "properties": { "input": { "type": "integer", "minimum": 0 }, "output": { "type": "integer", "minimum": 0 }, "source": { "type": "string", "minLength": 1, "maxLength": 120 }, "estimated": { "type": "boolean" } }
+    },
+    "UsageCredits": {
+      "type": "object", "additionalProperties": false, "required": ["session", "turn", "estimated", "stable"],
+      "properties": { "session": { "type": ["number", "null"] }, "turn": { "type": ["number", "null"] }, "estimated": { "type": "boolean" }, "stable": { "type": "boolean" }, "observedAt": { "type": "string", "format": "date-time" } }
+    },
+    "UsageProtocolReport": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "contextUsed": { "type": "integer", "minimum": 0 },
+        "contextSize": { "type": "integer", "minimum": 0 },
+        "cost": { "type": "object", "additionalProperties": false, "required": ["amount", "currency"], "properties": { "amount": { "type": "number", "minimum": 0 }, "currency": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{1,15}$" } } }
+      }
+    },
+    "UsageCallRecord": {
+      "type": "object", "additionalProperties": false, "required": ["attempt", "startedAt", "finishedAt", "durationMs"],
+      "properties": { "attempt": { "type": "integer", "minimum": 1 }, "startedAt": { "type": "string", "format": "date-time" }, "finishedAt": { "type": "string", "format": "date-time" }, "durationMs": { "type": "integer", "minimum": 0 }, "tokens": { "$ref": "#/$defs/UsageTokens" }, "tokensUnavailable": { "type": "string", "maxLength": 300 } }
+    },
+    "UsageLedgerEntry": {
+      "type": "object", "additionalProperties": false, "required": ["assignmentId", "agentId", "role", "stance", "provider", "harness", "billing", "billingSource", "calls", "startedAt", "finishedAt", "wallClockMs", "callRecords"],
+      "properties": {
+        "assignmentId": { "type": "string", "minLength": 1 }, "agentId": { "type": "string", "minLength": 1 }, "role": { "type": "string", "minLength": 1 }, "stance": { "$ref": "#/$defs/Stance" },
+        "provider": { "type": "string", "minLength": 1 }, "harness": { "type": "string", "minLength": 1 }, "surface": { "type": "string", "minLength": 1 },
+        "billing": { "enum": ["subscription", "api", "local", "unknown"] }, "billingSource": { "enum": ["client_status_probe", "assignment"] },
+        "calls": { "type": "integer", "minimum": 1 }, "startedAt": { "type": "string", "format": "date-time" }, "finishedAt": { "type": "string", "format": "date-time" }, "wallClockMs": { "type": "integer", "minimum": 0 },
+        "callRecords": { "type": "array", "items": { "$ref": "#/$defs/UsageCallRecord" } },
+        "tokens": { "$ref": "#/$defs/UsageTokens" }, "credits": { "$ref": "#/$defs/UsageCredits" }, "protocolUsage": { "$ref": "#/$defs/UsageProtocolReport" },
+        "note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "UsageLedger": {
+      "type": "object", "additionalProperties": false, "required": ["version", "runId", "calls", "entries"],
+      "properties": { "version": { "const": 1 }, "runId": { "type": "string", "minLength": 1 }, "calls": { "type": "integer", "minimum": 0 }, "entries": { "type": "array", "items": { "$ref": "#/$defs/UsageLedgerEntry" } } }
+    },
+    "UsageLedgerReference": {
+      "type": "object", "additionalProperties": false, "required": ["sha256", "entries", "calls"],
+      "properties": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "entries": { "type": "integer", "minimum": 0 }, "calls": { "type": "integer", "minimum": 0 } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
-      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
+      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
     },
     "TimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "PlainName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
