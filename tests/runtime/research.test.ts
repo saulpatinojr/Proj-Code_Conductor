@@ -446,7 +446,7 @@ describe.skipIf(process.platform === 'win32')('research against a pretend Perple
 
   it('drops the research record from an imported run', async () => {
     const { manifest } = await research();
-    const { approvals: _a, mergeDecision: _m, ...rest } = manifest;
+    const { approvals: _a, mergeDecision: _m, usageLedger: _u, ...rest } = manifest;
     const file = join(base, 'import.json'); writeFileSync(file, JSON.stringify(rest));
     const imported = importRunManifest(file, { store });
     expect(JSON.stringify(store.readManifest(imported.runId))).not.toContain('"research":');
