@@ -64,6 +64,47 @@ export interface HandoffReference { id: string; to: string; sha256: string; expi
 export interface WorktreeRecord { assignmentId: string; path: string; branch: string; baseSha: string;
   /** The tip of `branch` when the runtime last checked its history. Absent in older runs and before the check. */
   headSha?: string }
+/**
+ * The billing class a usage ledger entry is charged to (#342 phase 1). The classes are never
+ * blended into one money figure: `subscription` covers tokens and time only (never an allocated
+ * plan-price share), `api` covers actual charges where the client reports them (only where the
+ * install opted into a separately billed API), `local` is time and tokens with no charge, and
+ * `unknown` means neither the client-status probe nor the assignment established a class — it
+ * is never counted as subscription.
+ */
+export type LedgerBillingType = 'subscription' | 'api' | 'local' | 'unknown';
+/** How a ledger entry's billing class was established: the official client's own status probe (D-065), or the assignment's configured channel. */
+export type LedgerBillingSource = 'client_status_probe' | 'assignment';
+/** Input/output tokens as the client emitted them in parseable form. `source` names where they were read from; a figure the client labels an estimate stays labelled. */
+export interface UsageTokens { input: number; output: number; source: string; estimated?: boolean }
+/** A credit reading from a lane that reports credits instead of tokens (the Perplexity `turn.usage` event). Never converted into tokens or money. */
+export interface UsageCredits { session: number | null; turn: number | null; estimated: boolean; stable: boolean; observedAt?: string }
+/** Protocol-reported usage that is neither tokens nor credits (the ACP `usage_update` session update), recorded exactly as reported. */
+export interface UsageProtocolReport { contextUsed?: number; contextSize?: number; cost?: { amount: number; currency: string } }
+/** One provider call: a retry is a separate call. Wall-clock time comes from the execution outcome's startedAt/finishedAt. */
+export interface UsageCallRecord { attempt: number; startedAt: string; finishedAt: string; durationMs: number; tokens?: UsageTokens; tokensUnavailable?: string }
+/** One seat's provider calls in one run. */
+export interface UsageLedgerEntry {
+  assignmentId: string; agentId: string; role: string; stance: Stance;
+  provider: string; harness: string; surface?: string;
+  billing: LedgerBillingType; billingSource: LedgerBillingSource;
+  /** Provider calls recorded for this seat in this run. */
+  calls: number; startedAt: string; finishedAt: string;
+  /** The sum of the calls' wall-clock durations in milliseconds. */
+  wallClockMs: number;
+  callRecords: UsageCallRecord[];
+  /** Tokens reported by the client across the calls; absent when no call reported parseable tokens (a time-only entry). */
+  tokens?: UsageTokens;
+  /** The lane's credit reading, when it reports credits instead of tokens. */
+  credits?: UsageCredits;
+  /** Protocol-reported usage as received, when the protocol reports any. */
+  protocolUsage?: UsageProtocolReport;
+  note?: string;
+}
+/** A run's usage ledger: one entry per seat that called a provider, stored with the run evidence. */
+export interface UsageLedger { version: 1; runId: string; calls: number; entries: UsageLedgerEntry[] }
+/** A manifest's reference to its stored usage ledger; the digest binds the stored file to this manifest. */
+export interface UsageLedgerReference { sha256: string; entries: number; calls: number }
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 export interface PlanReviewSnapshot {
@@ -74,6 +115,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';

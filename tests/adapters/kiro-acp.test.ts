@@ -111,4 +111,23 @@ describe('Kiro ACP adapter', () => {
     expect(outcome.stderr).toContain('[ACP cancel requested]');
     expect(outcome.stderr).toContain('Kiro ACP prompt timed out');
   });
+
+  // The protocol's own usage reports (#342 phase 1). The installed kiro-cli 2.36.0 carries the
+  // `usage_update` session update and the experimental per-turn Usage schema; whether a session
+  // reports them is the protocol's choice, so the adapter captures what arrives and nothing when
+  // the protocol reports none.
+  it('captures the usage_update session update the protocol reports, exactly as received', async () => {
+    const outcome = await adapter().execute({ task: task(), assignment: assignment(), cwd: resolve('.'), timeoutMs: 5000, prompt: 'USAGE_UPDATE_COST' });
+
+    expect(outcome.timedOut).toBe(false);
+    expect(outcome.acpUsage).toEqual({ contextUsed: 1234, contextSize: 200000, cost: { amount: 0.25, currency: 'USD' } });
+  });
+
+  it('captures a usage report without a cost figure, and none at all when the protocol reports no usage', async () => {
+    const withoutCost = await adapter().execute({ task: task(), assignment: assignment(), cwd: resolve('.'), timeoutMs: 5000, prompt: 'USAGE_UPDATE' });
+    expect(withoutCost.acpUsage).toEqual({ contextUsed: 99, contextSize: 1000 });
+
+    const normal = await adapter().execute({ task: task(), assignment: assignment(), cwd: resolve('.'), timeoutMs: 5000, prompt: 'NORMAL' });
+    expect(normal.acpUsage).toBeUndefined();
+  });
 });

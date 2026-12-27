@@ -58,6 +58,11 @@ describe('external run manifest import', () => {
     expect(() => importRunManifest(writeManifest(manifest({ handoffs })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/handoff packets/);
   });
 
+  it('rejects manifests that carry a usage ledger reference (issue #342)', () => {
+    const usageLedger = { sha256: 'd'.repeat(64), entries: 1, calls: 2 };
+    expect(() => importRunManifest(writeManifest(manifest({ usageLedger })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/usage ledger reference/);
+  });
+
   it('rejects manifests that fail the RunManifest contract', () => {
     expect(() => importRunManifest(writeManifest(manifest({ gates: 'none' })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/schema validation/);
   });
