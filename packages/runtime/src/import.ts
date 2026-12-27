@@ -68,6 +68,9 @@ export function importRunManifest(file: string, options: ImportOptions = {}): Im
   if (manifest.usageLedger) {
     throw new Error('Imported manifests must not carry a usage ledger reference; ledgers are stored and digest-checked by this Code Conductor run store (issue #342).');
   }
+  if (manifest.repoMap) {
+    throw new Error('Imported manifests must not carry a Repo Map reference; maps are stored and digest-checked by this Code Conductor run store (issue #342).');
+  }
   if (manifest.worktrees?.length) {
     throw new Error('Imported manifests must not carry worktree records; only worktrees this Code Conductor created are offered for native review (D-060).');
   }

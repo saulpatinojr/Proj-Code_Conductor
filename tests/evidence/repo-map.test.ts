@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MAX_REPO_MAP_BYTES, RunStore } from '../../packages/evidence/src/index.js';
+import { MAX_REPO_MAP_BYTES, RunStore, repoMapStaleness } from '../../packages/evidence/src/index.js';
 import { validateContract, type RepoMap, type RunManifest } from '../../packages/schemas/src/index.js';
 
 // The Repo Map artifact (#342 phase 2): a versioned, cross-run repository map whose every
@@ -111,6 +111,45 @@ describe('stored Repo Map (#342 phase 2)', () => {
       const huge = repoMap();
       huge.entries[0]!.summary = 'x'.repeat(MAX_REPO_MAP_BYTES);
       expect(() => store.saveRepoMap(huge)).toThrow(/exceeds/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('Repo Map staleness and challenges (#342 phase 2)', () => {
+  it('judges a map current only for the exact state it recorded', () => {
+    const map = repoMap();
+    expect(repoMapStaleness(map, { commit: 'a'.repeat(40), clean: true })).toEqual({ state: 'current', differs: [] });
+    expect(repoMapStaleness(map, { commit: 'b'.repeat(40), clean: true })).toEqual({ state: 'stale', differs: ['commit'] });
+    expect(repoMapStaleness(map, { commit: 'a'.repeat(40), clean: false })).toEqual({ state: 'stale', differs: ['clean'] });
+    expect(repoMapStaleness(map, { commit: 'b'.repeat(40), clean: false })).toEqual({ state: 'stale', differs: ['commit', 'clean'] });
+  });
+
+  it('judges a stored map through the store', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-repo-map-'));
+    try {
+      const store = new RunStore(join(root, 'runs'));
+      store.saveRepoMap(repoMap());
+      expect(store.repoMapStaleness('RM-20261227-demo', { commit: 'a'.repeat(40), clean: true }).state).toBe('current');
+      expect(store.repoMapStaleness('RM-20261227-demo', { commit: 'c'.repeat(40), clean: true }).state).toBe('stale');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('records a challenge as a new version and leaves the cited version untouched', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-repo-map-'));
+    try {
+      const store = new RunStore(join(root, 'runs'));
+      store.saveRepoMap(repoMap(1));
+      const recorded = store.recordRepoMapChallenge('RM-20261227-demo', { entryId: 'evidence-index', challenger: 'reviewer-codex', at: '2026-12-27T11:00:00.000Z', outcome: 'corrected', note: 'RunStore lives in index.ts but saveUsageLedger is a method, not the module owner.' });
+
+      expect(recorded.mapVersion).toBe(2);
+      const v1 = store.readRepoMap('RM-20261227-demo', { mapVersion: 1 });
+      expect(v1.challenges).toEqual([]);
+      const v2 = store.readRepoMap('RM-20261227-demo', { mapVersion: 2, sha256: recorded.sha256 });
+      expect(v2.challenges).toHaveLength(1);
+      expect(v2.challenges[0]).toMatchObject({ entryId: 'evidence-index', outcome: 'corrected' });
+      expect(v2.entries).toEqual(v1.entries);
+
+      expect(() => store.recordRepoMapChallenge('RM-20261227-demo', { entryId: 'no-such-entry', challenger: 'x', at: '2026-12-27T11:05:00.000Z', outcome: 'unresolved', note: 'n' })).toThrow(/has no entry/);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

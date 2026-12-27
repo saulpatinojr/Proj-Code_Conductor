@@ -2,7 +2,22 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type HandoffPacket, type RepoMap, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+
+/** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
+export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
+
+/**
+ * Judge a Repo Map against the repository state in front of the reader (#342 phase 2):
+ * the map is current only for the exact state it recorded — the same commit, with the
+ * same cleanliness. Anything else is stale, and the judgement names which part moved.
+ */
+export function repoMapStaleness(map: RepoMap, current: RepoMapSourceState): RepoMapStaleness {
+  const differs: Array<'commit' | 'clean'> = [];
+  if (map.sourceState.commit !== current.commit) differs.push('commit');
+  if (map.sourceState.clean !== current.clean) differs.push('clean');
+  return { state: differs.length ? 'stale' : 'current', differs };
+}
 
 export interface RunEvent {
   at: string;
@@ -323,6 +338,24 @@ export class RunStore {
     assertContract('RepoMap', map);
     if (map.mapId !== mapId || map.mapVersion !== mapVersion) throw new Error(`The stored Repo Map at ${mapId} version ${mapVersion} does not carry that identity.`);
     return map;
+  }
+
+  /** Judge a stored map version (the latest by default) against a current repository state. */
+  repoMapStaleness(mapId: string, current: RepoMapSourceState, mapVersion?: number): RepoMapStaleness {
+    return repoMapStaleness(this.readRepoMap(mapId, { mapVersion }), current);
+  }
+
+  /**
+   * Record a challenge on a map as its next version (#342 phase 2). Stored versions are
+   * immutable, so the challenge lands on a new version that carries every earlier entry
+   * and challenge with it; the challenged version stays exactly as it was cited.
+   */
+  recordRepoMapChallenge(mapId: string, challenge: RepoMapChallenge): { path: string; sha256: string; mapVersion: number } {
+    const latest = this.readRepoMap(mapId);
+    if (!latest.entries.some((entry) => entry.id === challenge.entryId)) throw new Error(`Repo Map ${mapId} has no entry ${challenge.entryId} to challenge.`);
+    const next: RepoMap = { ...latest, mapVersion: latest.mapVersion + 1, challenges: [...latest.challenges, challenge] };
+    const stored = this.saveRepoMap(next);
+    return { ...stored, mapVersion: next.mapVersion };
   }
 
   /**
