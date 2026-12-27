@@ -70,7 +70,7 @@ const app = acp
     if (text.includes('USAGE_UPDATE')) {
       // The protocol's own usage report: tokens in context, the window size, and (only in the
       // full mode) the cumulative session cost the client reports in its own unit.
-      const withCost = text.includes('USAGE_COST');
+      const withCost = text.includes('USAGE_UPDATE_COST');
       await ctx.client.notify(acp.methods.client.session.update, {
         sessionId: ctx.params.sessionId,
         update: withCost
