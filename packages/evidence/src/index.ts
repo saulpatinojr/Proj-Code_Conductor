@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewRecord, type RiskClass, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -99,6 +99,42 @@ export function staleReviewRecords(records: ReviewRecord[], currentByScope: Part
     if (staleness.state === 'stale') stale.push({ record, staleness });
   }
   return stale;
+}
+
+/**
+ * The done gate's judgement (#351 phase 4): whether a run may be reported done,
+ * from its stored Review Records. The gate is internal to the runtime — never a
+ * shipped repository hook — and it fails closed: no covering record, a covering
+ * record that is stale against the final integrated change set, an unclosed
+ * covering record, or a covering record past the round cap all block. Which scope
+ * must cover comes from the plan's run-review record: a reserved or fallback seat
+ * owes a run-scoped record; a doubled run is covered by the task review's record
+ * at any scope. R0 takes no gate; R4 is the human's.
+ *
+ * The final integrated change set is named by commit: the repository HEAD the
+ * seats shared plus the tips of the run's modifying worktrees. A record is
+ * current when it names one of those commits — what a seat can actually observe —
+ * and stale when it names anything else, such as an earlier state of the work.
+ */
+export function decideReviewGate(input: { runId: string; risk: RiskClass; runReview?: PlanRunReview; records: ReadonlyArray<{ record: ReviewRecord; reference: { recordId: string; recordVersion: number; scope: ReviewRecord['scope']; sha256: string } }>; currentCommits: readonly string[]; decidedAt: string }): ReviewGateDecision {
+  const base = { version: 1 as const, runId: input.runId, decidedAt: input.decidedAt };
+  if (input.risk === 'R0') return { ...base, decision: 'not_required', reasons: ['R0 runs take no review gate.'], records: [] };
+  if (input.risk === 'R4' || input.runReview?.state === 'human') return { ...base, decision: 'human', reasons: ['R4 is human-authorised; no automated review gate reports this run done.'], records: [] };
+  const requiredScope: 'run' | 'any' = input.runReview?.state === 'reserved' || input.runReview?.state === 'fallback' ? 'run' : input.runReview ? 'any' : input.risk === 'R3' ? 'run' : 'any';
+  const candidates = input.records.filter(({ record }) => requiredScope === 'any' || record.scope === 'run');
+  if (!candidates.length) return { ...base, decision: 'block', reasons: [`No ${requiredScope === 'run' ? 'run-scoped ' : ''}Review Record is stored for this run; a run is not done without review evidence for its final integrated change set.`], records: [] };
+  if (!input.currentCommits.length) return { ...base, decision: 'block', reasons: ['The run\'s final integrated change set could not be established, so the freshness of its review evidence cannot be verified.'], records: [] };
+  const current = candidates.filter(({ record }) => input.currentCommits.includes(record.changeSet.commit));
+  if (!current.length) return { ...base, decision: 'block', reasons: [`Every stored Review Record for this run is stale against the final integrated change set: ${candidates.map(({ record }) => `${record.recordId} names commit ${record.changeSet.commit.slice(0, 12)}`).join('; ')}; the final change set is ${input.currentCommits.map((commit) => commit.slice(0, 12)).join(', ')}.`], records: [] };
+  const problems: string[] = [];
+  for (const { record, reference } of current) {
+    const roundProblem = reviewRoundProblem(record.round);
+    if (roundProblem) { problems.push(roundProblem); continue; }
+    const closure = reviewClosureProblem(record);
+    if (closure) { problems.push(closure); continue; }
+    return { ...base, decision: 'pass', reasons: [`Review Record ${record.recordId} version ${record.recordVersion} (${record.scope} scope) covers the final integrated change set and is closed.`], records: [reference] };
+  }
+  return { ...base, decision: 'block', reasons: problems, records: [] };
 }
 
 export interface RunEvent {
@@ -525,6 +561,34 @@ export class RunStore {
   /** Judge a stored Review Record version (the latest by default) against a current change set. */
   reviewRecordStaleness(recordId: string, current: { commit: string; tree?: string }, recordVersion?: number): ReviewRecordStaleness {
     return reviewRecordStaleness(this.readReviewRecord(recordId, { recordVersion }), current);
+  }
+
+  /**
+   * Persist a run's review gate decision (owner-only), in the run's own directory
+   * (#351 phase 4). A run is gated once, when it finishes; a stored decision is
+   * never overwritten.
+   */
+  saveReviewGateDecision(decision: ReviewGateDecision): { path: string; sha256: string } {
+    assertContract('ReviewGateDecision', decision);
+    const target = join(this.root, safeRunDirectoryName(decision.runId), 'review-gate.json');
+    if (existsSync(target)) throw new Error(`Review gate decision for run ${decision.runId} is already stored; stored decisions are never overwritten.`);
+    const text = `${JSON.stringify(decision, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REVIEW_RECORD_BYTES) throw new Error(`Review gate decision for run ${decision.runId} exceeds ${MAX_REVIEW_RECORD_BYTES} bytes.`);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /** Read a run's stored gate decision back, verified against the digest a manifest recorded when one is given. */
+  readReviewGateDecision(runId: string, options: { sha256?: string } = {}): ReviewGateDecision {
+    const text = readStoredText(join(this.root, safeRunDirectoryName(runId), 'review-gate.json'), MAX_REVIEW_RECORD_BYTES, `Review gate decision for run ${runId}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Review gate decision for run ${runId} does not match the digest recorded for it.`);
+    const decision = JSON.parse(text) as ReviewGateDecision;
+    assertContract('ReviewGateDecision', decision);
+    if (decision.runId !== runId) throw new Error(`The stored review gate decision at run ${runId} does not carry that run id.`);
+    return decision;
   }
 
   /**
