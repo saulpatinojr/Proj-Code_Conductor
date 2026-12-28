@@ -1,8 +1,23 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { HandoffPacket, RunManifest, UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+
+/** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
+export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
+
+/**
+ * Judge a Repo Map against the repository state in front of the reader (#342 phase 2):
+ * the map is current only for the exact state it recorded — the same commit, with the
+ * same cleanliness. Anything else is stale, and the judgement names which part moved.
+ */
+export function repoMapStaleness(map: RepoMap, current: RepoMapSourceState): RepoMapStaleness {
+  const differs: Array<'commit' | 'clean'> = [];
+  if (map.sourceState.commit !== current.commit) differs.push('commit');
+  if (map.sourceState.clean !== current.clean) differs.push('clean');
+  return { state: differs.length ? 'stale' : 'current', differs };
+}
 
 export interface RunEvent {
   at: string;
@@ -21,6 +36,10 @@ export function conductorHome(env: NodeJS.ProcessEnv = process.env): string {
 const MAX_HANDOFF_BYTES = 4 * 1024 * 1024;
 /** Stored usage ledgers are bounded on write and read; a run's ledger is one small JSON document (#342 phase 1). */
 export const MAX_USAGE_LEDGER_BYTES = 1024 * 1024;
+/** Stored Repo Maps are bounded on write and read; one map version is one small JSON document (#342 phase 2). */
+export const MAX_REPO_MAP_BYTES = 1024 * 1024;
+/** Repo Map ids, in the same shape as the other stored-artifact ids (HP-…, E-…). */
+const REPO_MAP_ID = /^RM-[A-Za-z0-9-]{8,80}$/;
 /** Each stored tool-output stream is bounded on write and read (the gates' capture bound). */
 export const MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_ID = /^E-[A-Za-z0-9-]{8,80}$/;
@@ -246,6 +265,97 @@ export class RunStore {
     const ledger = JSON.parse(text) as UsageLedger;
     if (!ledger || ledger.version !== 1 || ledger.runId !== runId) throw new Error(`The stored usage ledger for ${runId} is not a version-1 ledger for this run.`);
     return ledger;
+  }
+
+  /**
+   * The directory holding every stored version of one Repo Map (#342 phase 2). Maps live
+   * cross-run under a reserved name no run directory can take (run directory names never
+   * start with a dot), so a map outlives the run that produced it.
+   */
+  private repoMapDirectory(mapId: string): string {
+    if (!REPO_MAP_ID.test(mapId)) throw new Error(`Invalid Repo Map id: ${mapId}`);
+    const directory = join(this.root, '.repo-maps', mapId);
+    ensurePrivateDirectory(directory);
+    return directory;
+  }
+
+  /** The versions of a map this store holds, oldest first; empty when the map is unknown. */
+  listRepoMapVersions(mapId: string): number[] {
+    if (!REPO_MAP_ID.test(mapId)) throw new Error(`Invalid Repo Map id: ${mapId}`);
+    const directory = join(this.root, '.repo-maps', mapId);
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory)
+      .map((name) => /^v(\d+)\.json$/.exec(name)?.[1])
+      .filter((value): value is string => value !== undefined)
+      .map(Number)
+      .sort((a, b) => a - b);
+  }
+
+  /**
+   * Persist one version of a Repo Map (owner-only), cross-run. A version, once stored, is
+   * never overwritten: saving the same map id and version again is refused, so a citation
+   * of (map id, version) always reads back the same map. Returns the record path and the
+   * digest a manifest records; `readRepoMap` verifies a read against that digest.
+   */
+  saveRepoMap(map: RepoMap): { path: string; sha256: string } {
+    assertContract('RepoMap', map);
+    const entryIds = new Set<string>();
+    for (const entry of map.entries) {
+      if (entryIds.has(entry.id)) throw new Error(`Repo Map ${map.mapId} has two entries with id ${entry.id}.`);
+      entryIds.add(entry.id);
+    }
+    for (const entry of map.entries) {
+      for (const dependency of entry.dependsOn ?? []) {
+        if (!entryIds.has(dependency)) throw new Error(`Repo Map ${map.mapId} entry ${entry.id} depends on unknown entry ${dependency}.`);
+      }
+    }
+    for (const challenge of map.challenges) {
+      if (!entryIds.has(challenge.entryId)) throw new Error(`Repo Map ${map.mapId} records a challenge for unknown entry ${challenge.entryId}.`);
+    }
+    const target = join(this.repoMapDirectory(map.mapId), `v${map.mapVersion}.json`);
+    if (existsSync(target)) throw new Error(`Repo Map ${map.mapId} version ${map.mapVersion} is already stored; stored map versions are never overwritten.`);
+    const text = `${JSON.stringify(map, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REPO_MAP_BYTES) throw new Error(`Repo Map ${map.mapId} version ${map.mapVersion} exceeds ${MAX_REPO_MAP_BYTES} bytes.`);
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /**
+   * Read a stored Repo Map version back (the latest when no version is named), verified
+   * against the digest a manifest recorded when one is given, like `readUsageLedger`.
+   * The stored document must also be a version-1 map for the id and version asked for.
+   */
+  readRepoMap(mapId: string, options: { mapVersion?: number; sha256?: string } = {}): RepoMap {
+    const versions = this.listRepoMapVersions(mapId);
+    const mapVersion = options.mapVersion ?? versions.at(-1);
+    if (mapVersion === undefined) throw new Error(`No stored version of Repo Map ${mapId} exists in this store.`);
+    if (!versions.includes(mapVersion)) throw new Error(`Repo Map ${mapId} version ${mapVersion} is not stored in this store.`);
+    const text = readStoredText(join(this.root, '.repo-maps', mapId, `v${mapVersion}.json`), MAX_REPO_MAP_BYTES, `Repo Map ${mapId} version ${mapVersion}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Repo Map ${mapId} version ${mapVersion} does not match the digest recorded for it.`);
+    const map = JSON.parse(text) as RepoMap;
+    assertContract('RepoMap', map);
+    if (map.mapId !== mapId || map.mapVersion !== mapVersion) throw new Error(`The stored Repo Map at ${mapId} version ${mapVersion} does not carry that identity.`);
+    return map;
+  }
+
+  /** Judge a stored map version (the latest by default) against a current repository state. */
+  repoMapStaleness(mapId: string, current: RepoMapSourceState, mapVersion?: number): RepoMapStaleness {
+    return repoMapStaleness(this.readRepoMap(mapId, { mapVersion }), current);
+  }
+
+  /**
+   * Record a challenge on a map as its next version (#342 phase 2). Stored versions are
+   * immutable, so the challenge lands on a new version that carries every earlier entry
+   * and challenge with it; the challenged version stays exactly as it was cited.
+   */
+  recordRepoMapChallenge(mapId: string, challenge: RepoMapChallenge): { path: string; sha256: string; mapVersion: number } {
+    const latest = this.readRepoMap(mapId);
+    if (!latest.entries.some((entry) => entry.id === challenge.entryId)) throw new Error(`Repo Map ${mapId} has no entry ${challenge.entryId} to challenge.`);
+    const next: RepoMap = { ...latest, mapVersion: latest.mapVersion + 1, challenges: [...latest.challenges, challenge] };
+    const stored = this.saveRepoMap(next);
+    return { ...stored, mapVersion: next.mapVersion };
   }
 
   /**

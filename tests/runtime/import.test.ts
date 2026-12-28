@@ -63,6 +63,11 @@ describe('external run manifest import', () => {
     expect(() => importRunManifest(writeManifest(manifest({ usageLedger })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/usage ledger reference/);
   });
 
+  it('rejects manifests that carry a Repo Map reference (issue #342)', () => {
+    const repoMap = { mapId: 'RM-20261227-demo', mapVersion: 1, sha256: 'e'.repeat(64) };
+    expect(() => importRunManifest(writeManifest(manifest({ repoMap })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/Repo Map reference/);
+  });
+
   it('rejects manifests that fail the RunManifest contract', () => {
     expect(() => importRunManifest(writeManifest(manifest({ gates: 'none' })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/schema validation/);
   });

@@ -342,9 +342,31 @@
       "type": "object", "additionalProperties": false, "required": ["sha256", "entries", "calls"],
       "properties": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "entries": { "type": "integer", "minimum": 0 }, "calls": { "type": "integer", "minimum": 0 } }
     },
+    "RepoMapConfidence": { "type": "string", "enum": ["verified", "inferred", "unknown", "unexamined"] },
+    "RepoMapEntryKind": { "type": "string", "enum": ["package", "module", "file", "entry-point", "test", "config", "doc"] },
+    "RepoMapSourceState": {
+      "type": "object", "additionalProperties": false, "required": ["commit", "clean"],
+      "properties": { "commit": { "type": "string", "minLength": 1 }, "clean": { "type": "boolean" } }
+    },
+    "RepoMapEntry": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "path", "summary", "confidence"],
+      "properties": { "id": { "type": "string", "minLength": 1 }, "kind": { "$ref": "#/$defs/RepoMapEntryKind" }, "path": { "type": "string", "minLength": 1 }, "summary": { "type": "string", "minLength": 1 }, "confidence": { "$ref": "#/$defs/RepoMapConfidence" }, "dependsOn": { "type": "array", "items": { "type": "string", "minLength": 1 } } }
+    },
+    "RepoMapChallenge": {
+      "type": "object", "additionalProperties": false, "required": ["entryId", "challenger", "at", "outcome", "note"],
+      "properties": { "entryId": { "type": "string", "minLength": 1 }, "challenger": { "type": "string", "minLength": 1 }, "at": { "type": "string", "minLength": 1 }, "outcome": { "type": "string", "enum": ["upheld", "corrected", "unresolved"] }, "note": { "type": "string", "minLength": 1 } }
+    },
+    "RepoMap": {
+      "type": "object", "additionalProperties": false, "required": ["version", "mapId", "mapVersion", "scope", "createdAt", "sourceState", "entries", "challenges"],
+      "properties": { "version": { "const": 1 }, "mapId": { "type": "string", "pattern": "^RM-[A-Za-z0-9-]{8,80}$" }, "mapVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "minLength": 1 }, "runId": { "type": "string", "minLength": 1 }, "createdAt": { "type": "string", "minLength": 1 }, "sourceState": { "$ref": "#/$defs/RepoMapSourceState" }, "entries": { "type": "array", "items": { "$ref": "#/$defs/RepoMapEntry" } }, "challenges": { "type": "array", "items": { "$ref": "#/$defs/RepoMapChallenge" } } }
+    },
+    "RepoMapReference": {
+      "type": "object", "additionalProperties": false, "required": ["mapId", "mapVersion", "sha256"],
+      "properties": { "mapId": { "type": "string", "pattern": "^RM-[A-Za-z0-9-]{8,80}$" }, "mapVersion": { "type": "integer", "minimum": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
-      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
+      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
     },
     "TimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "PlainName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },

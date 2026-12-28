@@ -105,6 +105,50 @@ export interface UsageLedgerEntry {
 export interface UsageLedger { version: 1; runId: string; calls: number; entries: UsageLedgerEntry[] }
 /** A manifest's reference to its stored usage ledger; the digest binds the stored file to this manifest. */
 export interface UsageLedgerReference { sha256: string; entries: number; calls: number }
+/**
+ * How much a Repo Map entry may be trusted (#342 phase 2). `verified` means the claim was
+ * checked against the source it describes; `inferred` is reasoned but not directly checked;
+ * `unknown` is a known gap; `unexamined` was not looked at. A map is a hypothesis with its
+ * confidence showing, never a claim that everything in it was verified.
+ */
+export type RepoMapConfidence = 'verified' | 'inferred' | 'unknown' | 'unexamined';
+/** What a Repo Map entry describes. */
+export type RepoMapEntryKind = 'package' | 'module' | 'file' | 'entry-point' | 'test' | 'config' | 'doc';
+/** The repository state a Repo Map describes, recorded at creation so staleness can be judged against a later state. */
+export interface RepoMapSourceState { commit: string; clean: boolean }
+/** One mapped thing: where it is, what the map claims about it, and how far that claim may be trusted. */
+export interface RepoMapEntry {
+  id: string; kind: RepoMapEntryKind; path: string; summary: string;
+  confidence: RepoMapConfidence;
+  /** Ids of entries this one depends on, within the same map. */
+  dependsOn?: string[];
+}
+/** The outcome of a challenge to one map entry, as recorded on the map version that answered it. */
+export type RepoMapChallengeOutcome = 'upheld' | 'corrected' | 'unresolved';
+/**
+ * A challenge to a map entry, recorded on the map itself. Challenges are history: a later
+ * version may answer one, but no version erases an earlier challenge.
+ */
+export interface RepoMapChallenge { entryId: string; challenger: string; at: string; outcome: RepoMapChallengeOutcome; note: string }
+/**
+ * A Repo Map (#342 phase 2): one version of a repository map, stored cross-run and
+ * versioned — saving a new version never overwrites an older one, so a plan can cite the
+ * exact map (id + version) it was made against and a reader can judge whether that map is
+ * stale for the repository state in front of them.
+ */
+export interface RepoMap {
+  version: 1; mapId: string; mapVersion: number;
+  /** What the map was made for (a task or run objective); plans cite it with the map id and version. */
+  scope: string;
+  /** The run that produced this map, when it was produced inside one. */
+  runId?: string;
+  createdAt: string;
+  sourceState: RepoMapSourceState;
+  entries: RepoMapEntry[];
+  challenges: RepoMapChallenge[];
+}
+/** A manifest's reference to a stored Repo Map version; the digest binds the stored file to this manifest. */
+export interface RepoMapReference { mapId: string; mapVersion: number; sha256: string }
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 export interface PlanReviewSnapshot {
@@ -115,6 +159,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';
