@@ -82,8 +82,9 @@ export function importRunManifest(file: string, options: ImportOptions = {}): Im
   if (!options.force && existsSync(join(store.root, safeRunDirectoryName(runId), 'manifest.json'))) {
     throw new Error(`Run ${runId} already exists in the run store; pass --force to replace it.`);
   }
-  // Assignment times, the needs-a-person flag and the research record are this runtime's own record (#251); an imported claim of them is dropped.
-  const results = manifest.results.map(({ startedAt: _startedAt, endedAt: _endedAt, humanRequired: _humanRequired, research: _research, ...result }) => result);
+  // Assignment times, the needs-a-person flag, the research record and a result's Repo Map
+  // are this runtime's own record (#251, #342); an imported claim of them is dropped.
+  const results = manifest.results.map(({ startedAt: _startedAt, endedAt: _endedAt, humanRequired: _humanRequired, research: _research, repoMap: _repoMap, ...result }) => result);
   const manifestPath = store.saveManifest({ ...manifest, results, runId });
   const source = options.source ?? 'external';
   store.appendEvent({

@@ -68,6 +68,7 @@ export function parseAgentResult(assignment: AgentAssignment, outcome: HarnessEx
         blockers: candidate.blockers ?? [],
         recommendation: candidate.recommendation ?? (outcome.exitCode === 0 ? 'review' : 'changes_required'),
         ...(candidate.notVerified !== undefined ? { notVerified: candidate.notVerified } : {}),
+        ...(candidate.repoMap !== undefined ? { repoMap: candidate.repoMap } : {}),
       };
       const validation = validateContract('AgentResult', result);
       if (validation.ok) return result;
