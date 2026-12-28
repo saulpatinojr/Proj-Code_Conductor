@@ -8,12 +8,13 @@ import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest }
 import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { recordRepoMaps } from './repo-map.js';
-import { RunStore } from '@code-conductor/evidence';
+import { RunStore, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, type Approver } from '@code-conductor/policy';
 import { externalAwaitingResult, parseAgentResult } from './result.js';
-import { planTask, roleInstructions, type TaskPlan } from './planner.js';
+import { planTask, roleInstructions, type MappingPlanOptions, type TaskPlan } from './planner.js';
+import { boundariesForChangedPaths, evaluateMappingTrigger } from './mapping-trigger.js';
 import { manualSpecialistProblem } from './blueprint-runtime.js';
 import { GIT_CONTROL_CHANGED } from './next-actions.js';
 import { shortList, summarizeFiles } from './change-summary.js';
@@ -37,6 +38,8 @@ export interface ExecuteOptions {
   approver?: Approver;
   /** Gate profiles a person chose for this run; otherwise profiles are detected. */
   gateProfiles?: string[];
+  /** Mapping facts for this run's plan (#342 phase 4): declared boundaries or expected files, a stored Repo Map the plan is written against, or a recorded waiver of the mapping step. */
+  mapping?: MappingPlanOptions;
   /**
    * How gate output appears in evidence: `bounded` (default, the first 8,000 characters)
    * or the opt-in `summary` (verbatim-line summary). The full output is stored with the
@@ -55,11 +58,12 @@ export interface ExecuteOutcome { plan: TaskPlan; manifest: RunManifest; manifes
  * `rules` are the role's configured instructions (`roleInstructions`), rendered after the
  * role line so every client gets the same role text whatever agents it has installed.
  */
-export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment, handoff?: { packet: HandoffPacket; sha256?: string }, rules: readonly string[] = [], retry?: { attempt: number; rejection: string }): string {
+export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment, handoff?: { packet: HandoffPacket; sha256?: string }, rules: readonly string[] = [], retry?: { attempt: number; rejection: string }, mappingNote?: string): string {
   const specialist = assignment.manualSpecialist;
   return [
     `Code Conductor task ${task.id}.`, `Objective: ${task.objective}`, `Role: ${assignment.role}. Stance: ${assignment.stance}.`,
     ...(rules.length ? ['Role rules:', ...rules.map((rule) => `- ${rule}`)] : []),
+    ...(mappingNote ? [mappingNote] : []),
     `Harness: ${assignment.harness}. Surface: ${assignment.surface ?? 'unspecified'}.`,
     ...(specialist ? [
       `Manual referral only: ${specialist.id} from pack ${specialist.pack} (source SHA-256 ${specialist.sourceDigest}). No named specialist was invoked.`,
@@ -80,6 +84,17 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     ...(assignment.role === 'mapper' ? ['For this mapping assignment the result object MUST also carry repoMap: the Repo Map in the Repo Map schema (version 1) — mapId of the form RM-<yyyymmdd>-<short-slug>, mapVersion, scope, createdAt, sourceState (the commit you read and whether the working tree was clean), entries (each with kind, path, summary and a confidence mark), and challenges (empty unless the task named challenges). Input filtering for this seat: the objective above and the repository are your only inputs; do not open .env files, credential or key material, or content unrelated to the mapping question, and never copy a secret value into the map.'] : []),
     `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}.`,
   ].join('\n');
+}
+
+/**
+/** What an assignment is told about the run's mapping state (#342 phase 4): the map the plan cites, the mapper staffed ahead of it, or the recorded waiver. */
+function mappingNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | undefined {
+  const mapping = plan.planReview.mapping;
+  if (!mapping) return undefined;
+  if (mapping.citedMap) return `Plan mapping: this plan was written against Repo Map ${mapping.citedMap.mapId} version ${mapping.citedMap.mapVersion}. Treat the map as the plan's picture of the repository; if the code disagrees with it, record the disagreement in your result instead of smoothing it over.`;
+  if (mapping.state === 'required' && assignment.role !== 'mapper') return 'Plan mapping: a mapper seat is mapping this repository in this run, before implementation; implementation starts from that map.';
+  if (mapping.state === 'waived' && mapping.waiver) return `Plan mapping: the mapping step was waived for this run (${mapping.waiver.reason}; waived by ${mapping.waiver.by}). The waiver is recorded in the plan.`;
+  return undefined;
 }
 
 /**
@@ -166,7 +181,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   const adapters = options.adapters ?? createBuiltinAdapters();
   const store = options.store ?? new RunStore();
   const available = new Set([...adapters.entries()].filter(([, adapter]) => adapter.available()).map(([id]) => id));
-  const plan = planTask(root, task, { availableHarnesses: available.size ? available : undefined, inventoryHarnesses: available, ...(options.gateProfiles ? { gateProfiles: options.gateProfiles } : {}) });
+  const plan = planTask(root, task, { availableHarnesses: available.size ? available : undefined, inventoryHarnesses: available, ...(options.gateProfiles ? { gateProfiles: options.gateProfiles } : {}), ...(options.mapping ? { mapping: options.mapping } : {}) });
   const manifest: RunManifest = { planReview: plan.planReview, runId: plan.runId, task, repositoryIdentity: readRepositoryIdentity(root), assignments: plan.assignments, results: [], gates: [] };
   if (options.handoffTtlMs !== undefined && !validHandoffTtl(options.handoffTtlMs)) throw new Error('Handoff TTL must be a positive number of milliseconds, at most 7 days.');
   const clock = options.now ?? Date.now;
@@ -204,6 +219,14 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   const pendingExternal: AgentAssignment[] = [];
   // Every provider call in this run, per seat, for the run's usage ledger (#342 phase 1).
   const ledgerRecords: UsageLedgerRecordInput[] = [];
+  // Mid-run mapping trigger state (#342 phase 4): the files implementation has changed
+  // so far in this run, and the block message once the change has grown past the
+  // trigger with no map in place. A plan that already staffed a mapper, cited a map,
+  // or recorded a waiver never blocks here.
+  const midRunChanges = new Set<string>();
+  let midRunMappingBlock: string | undefined;
+  const mappingSettledAtPlan = plan.assignments.some((assignment) => assignment.role === 'mapper')
+    || ['satisfied', 'waived', 'advisory'].includes(plan.planReview.mapping?.state ?? 'not_required');
   // Where each agent worktree's history ended once its own commits were checked, and the steps
   // that ran in it afterwards (reviewers and gate commands use the builder's worktree).
   const checked = new Map<string, { handle: WorktreeHandle; assignmentId: string; tips: WorktreeTips }>();
@@ -278,6 +301,29 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   };
   store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.planned', message: `Planned ${plan.assignments.length} assignment(s).` });
   let manifestPath = save();
+  // A plan that cites a Repo Map is checked against the store and the repository as
+  // they are now (#342 phase 4): a cited map that is missing, or that was recorded
+  // against a different repository state, is a disagreement — recorded on the plan,
+  // never smoothed over, and never by itself a reason to stop the run.
+  if (manifest.planReview?.mapping?.citedMap) {
+    const cited = manifest.planReview.mapping.citedMap;
+    let disagreement: string | undefined;
+    try {
+      const map = store.readRepoMap(cited.mapId, { mapVersion: cited.mapVersion });
+      try {
+        const state = workingTreeState(root);
+        const staleness = repoMapStaleness(map, { commit: state.revision, clean: state.tree === headTree(root) });
+        if (staleness.state === 'stale') disagreement = `The plan cites Repo Map ${cited.mapId} version ${cited.mapVersion}, recorded at commit ${map.sourceState.commit.slice(0, 12)} (${map.sourceState.clean ? 'clean' : 'dirty'} tree); the repository now differs (${staleness.differs}). The plan may rest on a stale map.`;
+      } catch { /* The repository state cannot be read here; no disagreement is claimed. */ }
+    } catch {
+      disagreement = `The plan cites Repo Map ${cited.mapId} version ${cited.mapVersion}, which is not in this run store; the plan's picture of the repository cannot be checked against it.`;
+    }
+    if (disagreement) {
+      manifest.planReview.mapping.disagreement = disagreement;
+      store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'mapping.disagreement', message: disagreement });
+      manifestPath = save();
+    }
+  }
   if (!options.execute) return { plan, manifest, manifestPath, pendingExternal, worktrees: createdWorktrees };
   // Created only to execute: its constructor makes the private worktree folder, and planning creates nothing.
   const worktrees = options.worktrees ?? new WorktreeManager();
@@ -298,6 +344,13 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       }
       if (task.risk === 'R3') {
         manifest.results.push(blockedResult(assignment, 'R3 provider and gate execution on the host is blocked because no verified native execution boundary is available for agents. A review-only source intake or workstation smoke result does not establish local-only process, filesystem, network and credential isolation. No provider or gate command was started; use the recorded manual handoff instead. The only R3 execution route is `ccon r3-run`: one fixed offline operation on a reviewed assignment\'s exact committed snapshot in a network-disabled Windows Sandbox guest, after an owner grant and a fresh owner Windows Hello signature.'));
+        save();
+        continue;
+      }
+      // Mid-run mapping trigger (#342 phase 4): once the change has grown past the
+      // trigger with no map in place, no further implementation runs in this run.
+      if (midRunMappingBlock && assignment.authority.includes('modify_worktree')) {
+        manifest.results.push(blockedResult(assignment, midRunMappingBlock));
         save();
         continue;
       }
@@ -439,7 +492,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       const prepared = stopped ? {} : prepareHandoff(assignment, cwd);
       const handoff = prepared.handoff;
       const rules = roleInstructions(root, assignment.role);
-      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules) };
+      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, mappingNoteFor(plan, assignment)) };
       // Starting the client and disclosing the prompt plus repository access are
       // approved together but recorded separately, each bound to this recipient.
       // Every start, including a retry, is a new process and a new disclosure, so
@@ -685,6 +738,19 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       manifest.results.push(result);
       store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'assignment.completed', assignmentId: assignment.id, message: result.status });
       save();
+      // Mid-run mapping trigger (#342 phase 4): a completed change that grows past the
+      // trigger — a boundary visible in its paths, or the file-count backstop — with no
+      // map in place fires the mapping requirement now, before further implementation.
+      if (!midRunMappingBlock && !mappingSettledAtPlan && assignment.authority.includes('modify_worktree') && result.status === 'completed') {
+        for (const file of result.changes) midRunChanges.add(file);
+        const decision = evaluateMappingTrigger({ risk: task.risk, boundaries: boundariesForChangedPaths([...midRunChanges]), changedFiles: [...midRunChanges] });
+        if (decision.required) {
+          midRunMappingBlock = `The change grew past the mapping trigger mid-run (${decision.reasons.join(' ')}) and this run has no Repo Map. Mapping is required before further implementation: re-plan the remaining work with a mapper, or record a mapping waiver with a reason.`;
+          if (manifest.planReview) manifest.planReview.mapping = { state: 'required', reasons: decision.reasons, triggeredMidRun: true };
+          store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'mapping.triggered_mid_run', message: midRunMappingBlock });
+          save();
+        }
+      }
     }
 
     // Later steps run in the builder's worktree after its own commits were checked, and anything

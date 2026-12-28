@@ -131,6 +131,18 @@
       "type": "object", "additionalProperties": false, "required": ["assignmentId", "path", "branch", "baseSha"],
       "properties": { "assignmentId": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 }, "branch": { "type": "string", "minLength": 1 }, "baseSha": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" }, "headSha": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" } }
     },
+    "PlanMappingRecord": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "reasons"],
+      "properties": {
+        "state": { "type": "string", "enum": ["not_required", "required", "satisfied", "waived", "advisory"] },
+        "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "citedMap": { "type": "object", "additionalProperties": false, "required": ["mapId", "mapVersion"], "properties": { "mapId": { "type": "string", "pattern": "^RM-[A-Za-z0-9][A-Za-z0-9._-]*$" }, "mapVersion": { "type": "integer", "minimum": 1 } } },
+        "disagreement": { "type": "string", "minLength": 1 },
+        "waiver": { "type": "object", "additionalProperties": false, "required": ["reason", "by"], "properties": { "reason": { "type": "string", "minLength": 1 }, "by": { "type": "string", "minLength": 1 } } },
+        "triggeredMidRun": { "type": "boolean" }
+      }
+    },
     "PlanReviewSnapshot": {
       "type": "object",
       "additionalProperties": false,
@@ -142,6 +154,7 @@
         "checks"
       ],
       "properties": {
+        "mapping": { "$ref": "#/$defs/PlanMappingRecord" },
         "blueprint": {
           "type": "object", "additionalProperties": false, "required": ["state", "reason"],
           "properties": {
