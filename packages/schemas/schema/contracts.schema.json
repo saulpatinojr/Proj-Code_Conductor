@@ -378,9 +378,43 @@
       "type": "object", "additionalProperties": false, "required": ["mapId", "mapVersion", "sha256"],
       "properties": { "mapId": { "type": "string", "pattern": "^RM-[A-Za-z0-9-]{8,80}$" }, "mapVersion": { "type": "integer", "minimum": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
     },
+    "ReviewFinding": {
+      "type": "object", "additionalProperties": false, "required": ["id", "class", "summary", "raisedBy", "disposition"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "class": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] },
+        "summary": { "type": "string", "minLength": 1 },
+        "raisedBy": { "type": "string", "minLength": 1 },
+        "disposition": { "type": "string", "enum": ["open", "fixed", "waived", "accepted"] },
+        "waiver": { "type": "object", "additionalProperties": false, "required": ["reason", "by"], "properties": { "reason": { "type": "string", "minLength": 1 }, "by": { "type": "string", "minLength": 1 } } },
+        "classHistory": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["from", "to", "by", "reason"], "properties": { "from": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] }, "to": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] }, "by": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } } } }
+      }
+    },
+    "ReviewRecord": {
+      "type": "object", "additionalProperties": false, "required": ["version", "recordId", "recordVersion", "scope", "round", "changeSet", "reviewer", "independence", "checkInputs", "findings", "createdAt"],
+      "properties": {
+        "version": { "const": 1 },
+        "recordId": { "type": "string", "pattern": "^RR-[A-Za-z0-9-]{8,80}$" },
+        "recordVersion": { "type": "integer", "minimum": 1 },
+        "scope": { "type": "string", "enum": ["task", "integration", "run"] },
+        "runId": { "type": "string", "minLength": 1 },
+        "taskId": { "type": "string", "minLength": 1 },
+        "round": { "type": "integer", "minimum": 1 },
+        "changeSet": { "type": "object", "additionalProperties": false, "required": ["commit"], "properties": { "commit": { "type": "string", "minLength": 1 }, "tree": { "type": "string", "minLength": 1 } } },
+        "reviewer": { "type": "object", "additionalProperties": false, "required": ["agentId", "role", "harness", "provider"], "properties": { "agentId": { "type": "string", "minLength": 1 }, "role": { "type": "string", "minLength": 1 }, "harness": { "type": "string", "minLength": 1 }, "provider": { "type": "string", "minLength": 1 } } },
+        "independence": { "type": "object", "additionalProperties": false, "required": ["statement"], "properties": { "statement": { "type": "string", "minLength": 1 }, "couldNotVerify": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+        "checkInputs": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["kind", "summary"], "properties": { "kind": { "type": "string", "minLength": 1 }, "summary": { "type": "string", "minLength": 1 } } } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/ReviewFinding" } },
+        "createdAt": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ReviewRecordReference": {
+      "type": "object", "additionalProperties": false, "required": ["recordId", "recordVersion", "scope", "sha256"],
+      "properties": { "recordId": { "type": "string", "pattern": "^RR-[A-Za-z0-9-]{8,80}$" }, "recordVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "enum": ["task", "integration", "run"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
-      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
+      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "reviewRecords": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
     },
     "TimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "PlainName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
