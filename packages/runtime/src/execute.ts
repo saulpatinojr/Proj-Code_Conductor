@@ -7,6 +7,7 @@ import { buildHandoffPacket, describeHandoff, handoffExpired, renderHandoff, val
 import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '@code-conductor/adapters';
 import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
+import { recordRepoMaps } from './repo-map.js';
 import { RunStore } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
@@ -76,7 +77,8 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     // for "success", "approve" and "suggestion" (#4).
     ...(retry ? [`Attempt ${retry.attempt}: your previous reply was rejected because ${retry.rejection} Do the same work again and end with a result line that follows the contract below exactly.`] : []),
     ...RESULT_CONTRACT,
-    'Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify).',
+    ...(assignment.role === 'mapper' ? ['For this mapping assignment the result object MUST also carry repoMap: the Repo Map in the Repo Map schema (version 1) — mapId of the form RM-<yyyymmdd>-<short-slug>, mapVersion, scope, createdAt, sourceState (the commit you read and whether the working tree was clean), entries (each with kind, path, summary and a confidence mark), and challenges (empty unless the task named challenges). Input filtering for this seat: the objective above and the repository are your only inputs; do not open .env files, credential or key material, or content unrelated to the mapping question, and never copy a secret value into the map.'] : []),
+    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}.`,
   ].join('\n');
 }
 
@@ -739,6 +741,9 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.failed', message: `The usage ledger could not be stored (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
       }
     }
+    // The run's Repo Map (#342 phase 3): store what the mapper seats returned and bind
+    // the first stored map to this manifest, before the merge decision reads the results.
+    recordRepoMaps(store, plan.runId, manifest.results, manifest);
     manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records);
     manifestPath = save();
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.completed', message: manifest.mergeDecision.decision });
