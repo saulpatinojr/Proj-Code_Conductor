@@ -33,7 +33,9 @@ export interface AgentResult { taskId: string; assignmentId: string; agentId: st
   /** Recorded by the runtime for a research run; absent everywhere else. */
   research?: ResearchRecord;
   /** The Repo Map a mapper seat returned in its structured result (#342 phase 3); the runtime stores it and binds it to the manifest. Absent for every other role. */
-  repoMap?: RepoMap }
+  repoMap?: RepoMap;
+  /** The Review Record a reviewer seat returned in its structured result (#351 phase 3); the runtime stores it and binds it to the manifest. Absent for roles that do not review. */
+  reviewRecord?: ReviewRecord }
 export interface ReviewResult { reviewerAgentId: string; verdict: 'approve' | 'changes_requested' | 'comment'; findingIds: string[]; evidenceIds: string[] }
 export interface MergeDecision { decision: 'ready' | 'changes_required' | 'human_required' | 'blocked'; rationale: string; evidenceIds: string[] }
 export type ApprovalAction = 'local_execution' | 'context_disclosure' | 'commit' | 'deployment';

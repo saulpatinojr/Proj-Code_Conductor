@@ -71,7 +71,8 @@
         "humanRequired": { "type": "boolean" },
         "research": { "$ref": "#/$defs/ResearchRecord" },
         "containment": { "$ref": "#/$defs/ContainmentRecord" },
-        "repoMap": { "$ref": "#/$defs/RepoMap" }
+        "repoMap": { "$ref": "#/$defs/RepoMap" },
+        "reviewRecord": { "$ref": "#/$defs/ReviewRecord" }
       }
     },
     "ResearchRecord": {
