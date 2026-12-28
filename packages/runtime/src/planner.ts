@@ -297,12 +297,13 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
       reservation = { state: 'reserved', reasons: [`${provider} is reserved at planning for the run-level review and holds no other seat in this run.`], reservedProvider: provider };
     } else {
       // Every lab contributed: the least contributor holds the review as a
-      // disclosed fallback — fewest assignments, preferring a provider that did
-      // not implement, then the role's preference order.
+      // disclosed fallback. Least means a provider that did not implement first
+      // (the implementer's contribution is the work itself), then fewest
+      // assignments, then the role's preference order.
       const fallbackOrder = candidates.map((candidate) => capabilities.harnesses[candidate]!.provider).filter((provider, index, all) => all.indexOf(provider) === index);
       const ranked = fallbackOrder
         .map((provider) => ({ provider, held: byProvider.get(provider) ?? [], implements: (byProvider.get(provider) ?? []).some((assignment) => assignment.authority.includes('modify_worktree')) }))
-        .sort((a, b) => a.held.length - b.held.length || Number(a.implements) - Number(b.implements));
+        .sort((a, b) => Number(a.implements) - Number(b.implements) || a.held.length - b.held.length);
       const fallback = ranked[0]!;
       harness = candidates.find((candidate) => capabilities.harnesses[candidate]!.provider === fallback.provider)!;
       const contribution = `${fallback.provider} staffed ${fallback.held.length} assignment(s) in this run (${fallback.held.map((assignment) => assignment.role).join(', ')})`;
