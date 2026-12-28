@@ -1,7 +1,7 @@
 import { planGates } from '@code-conductor/gates';
 import { randomUUID } from 'node:crypto';
 import { loadConfiguration, roleInstructionsProblem, type ConfigurationName } from '@code-conductor/policy';
-import type { AgentAssignment, PlanMappingRecord, PlanReviewSnapshot, BillingChannel, RiskClass, Stance, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, PlanMappingRecord, PlanRunReview, PlanReviewSnapshot, BillingChannel, RiskClass, Stance, TaskEnvelope } from '@code-conductor/schemas';
 import { blueprintRouting } from './blueprint-runtime.js';
 import { evaluateMappingTrigger, mappingWaiverProblem } from './mapping-trigger.js';
 
@@ -255,6 +255,76 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
       if (!builder.dependsOn.includes(mapperAssignment!.id)) builder.dependsOn = [...builder.dependsOn, mapperAssignment!.id];
     }
   }
+  // The run-level reviewer reservation (#351 phase 3, ruling A + E): when a run
+  // needs a run-level review, one lab is reserved at planning that does nothing
+  // else in the run, and it reviews the final integrated change set at the seams.
+  // A seat is needed at R3, when more than one seat implements, or when the
+  // mapping step ran or was satisfied by a citation (an integration surface
+  // exists). Single-implementer runs without those signals are doubled: the task
+  // review is the run-level review when it covers the identical final change set.
+  const implementers = assignments.filter((assignment) => assignment.authority.includes('modify_worktree'));
+  const seatNeeded = task.risk === 'R3' || implementers.length > 1 || mappingRecord.state === 'required' || mappingRecord.state === 'satisfied';
+  let runReview: PlanRunReview;
+  if (task.risk === 'R0') {
+    runReview = { state: 'not_required', reasons: ['R0 runs take no run-level review.'] };
+  } else if (task.risk === 'R4') {
+    runReview = { state: 'human', reasons: ['R4 is human-authorised; the run-level review belongs to the human approver, not a seat.'] };
+  } else if (!seatNeeded) {
+    runReview = { state: 'doubled', reasons: ['A single implementer and no integration signal: the task review doubles as the run-level review when it covers the identical final change set, and the record says so.'] };
+  } else {
+    const role = roles.roles['run_reviewer'];
+    if (!role) throw new Error('Role run_reviewer is not defined.');
+    const preferred = role.preferred_harnesses ?? Object.keys(capabilities.harnesses);
+    let candidates = preferred.filter((harness) => capabilities.harnesses[harness]);
+    const eligible = candidates;
+    if (available) {
+      candidates = candidates.filter((harness) => {
+        const capability = capabilities.harnesses[harness];
+        if (!capability) return false;
+        return !requiresWorkstationClient(capability) || available.has(harness);
+      });
+    }
+    if (!candidates.length && riskAtLeast(task.risk, 'R3')) candidates = eligible;
+    if (!candidates.length) throw new Error('The run needs a run-level reviewer but no eligible harness can staff the run_reviewer role. Make another client available so the reservation can be held.');
+    const byProvider = new Map<string, AgentAssignment[]>();
+    for (const assignment of assignments) byProvider.set(assignment.provider, [...(byProvider.get(assignment.provider) ?? []), assignment]);
+    const unused = candidates.filter((harness) => !byProvider.has(capabilities.harnesses[harness]!.provider));
+    let harness: string;
+    let reservation: PlanRunReview;
+    if (unused.length) {
+      harness = unused[0]!;
+      const provider = capabilities.harnesses[harness]!.provider;
+      reservation = { state: 'reserved', reasons: [`${provider} is reserved at planning for the run-level review and holds no other seat in this run.`], reservedProvider: provider };
+    } else {
+      // Every lab contributed: the least contributor holds the review as a
+      // disclosed fallback — fewest assignments, preferring a provider that did
+      // not implement, then the role's preference order.
+      const fallbackOrder = candidates.map((candidate) => capabilities.harnesses[candidate]!.provider).filter((provider, index, all) => all.indexOf(provider) === index);
+      const ranked = fallbackOrder
+        .map((provider) => ({ provider, held: byProvider.get(provider) ?? [], implements: (byProvider.get(provider) ?? []).some((assignment) => assignment.authority.includes('modify_worktree')) }))
+        .sort((a, b) => a.held.length - b.held.length || Number(a.implements) - Number(b.implements));
+      const fallback = ranked[0]!;
+      harness = candidates.find((candidate) => capabilities.harnesses[candidate]!.provider === fallback.provider)!;
+      const contribution = `${fallback.provider} staffed ${fallback.held.length} assignment(s) in this run (${fallback.held.map((assignment) => assignment.role).join(', ')})`;
+      reservation = { state: 'fallback', reasons: ['Every available lab contributed to this run, so the least contributor holds the run-level review as a disclosed fallback, in a fresh session.'], fallbackProvider: fallback.provider, fallbackContribution: contribution };
+    }
+    const capability = capabilities.harnesses[harness]!;
+    const assignment: AgentAssignment = {
+      id: `A-${assignments.length + 1}-${randomUUID().slice(0, 8)}`,
+      taskId: task.id,
+      agentId: `run_reviewer-${harness}`,
+      role: 'run_reviewer',
+      stance: role.stance,
+      provider: capability.provider,
+      harness,
+      surface: preferredSurface(capability),
+      billingChannel: billingChannelFor(capability),
+      authority: authorityFor(role),
+      dependsOn: implementers.map((implementer) => implementer.id),
+    };
+    assignments.push(assignment);
+    runReview = reservation;
+  }
   const separation = mapperSeparationProblem(assignments);
   if (separation) throw new Error(separation);
   const inventory = options.inventoryHarnesses ?? available;
@@ -274,6 +344,7 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   const planReview: PlanReviewSnapshot = {
     version: 1, capturedAt: new Date().toISOString(),
     mapping: mappingRecord,
+    runReview,
     blueprint: blueprint.status.state === 'validated' && !assignments.some((assignment) => assignment.manualSpecialist)
       ? { ...blueprint.status, reason: `${blueprint.status.reason} No eligible unique manual referral matched this plan; generic role lanes selected.` }
       : blueprint.status,
