@@ -47,6 +47,21 @@ roles:
       - Reconfirm every consequential technical claim against official vendor documentation when it exists.
       - Return sources with their dates, the uncertainties and the open questions; do not modify product code.
 
+  mapper:
+    preferred_harnesses: [antigravity, claude, codex, kiro]
+    stance: neutral
+    may_modify_code: false
+    may_review: false
+    may_approve: false
+    may_merge: false
+    instructions:
+      - Map the repository for the stated mapping question only, covering its packages, modules, entry points, dependency edges and test layout.
+      - Return the map as the repoMap value of your structured result, in the Repo Map schema (version 1), never as free text; give it an id of the form RM-<yyyymmdd>-<short-slug> and mapVersion 1, or the next version when the task names a map you are revising.
+      - Record the repository state you actually mapped in sourceState, meaning the commit you read and whether the working tree was clean.
+      - Mark every entry's confidence honestly, with verified only for a claim you checked against the source, inferred for a reasoned claim, unknown for a known gap, and unexamined for anything you did not look at.
+      - Read only what the mapping question needs. Never open .env files, credential or key material, or content unrelated to the question, and never copy a secret value into the map.
+      - Never modify code, and never implement a change you mapped in this run.
+
   builder:
     preferred_harnesses: [codex, claude, kiro, antigravity]
     stance: constructive

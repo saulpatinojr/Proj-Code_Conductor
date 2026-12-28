@@ -121,6 +121,21 @@ function orderBySpecialization(candidates: string[], capabilities: CapabilityDoc
     .map((entry) => entry.harness);
 }
 
+/**
+ * The mapper's separation rule (#342 phase 3): the seat that mapped a change may not
+ * implement it in the same run. Assignments name their seat by harness, so the rule is:
+ * no harness may hold both a mapper assignment and an assignment with modify authority
+ * in one plan. Returns the problem, or undefined when the plan keeps the separation.
+ */
+export function mapperSeparationProblem(assignments: readonly AgentAssignment[]): string | undefined {
+  const modifying = assignments.filter((assignment) => assignment.authority.includes('modify_worktree'));
+  for (const mapper of assignments.filter((assignment) => assignment.role === 'mapper')) {
+    const implementer = modifying.find((assignment) => assignment.harness === mapper.harness && assignment.id !== mapper.id);
+    if (implementer) return `Harness ${mapper.harness} holds both the mapper assignment ${mapper.id} and the modifying assignment ${implementer.id} (${implementer.role}); the seat that maps a change may not implement it in the same run.`;
+  }
+  return undefined;
+}
+
 export interface PlanOptions { availableHarnesses?: Set<string>; inventoryHarnesses?: Set<string>; gateProfiles?: string[] }
 export interface TaskPlan { planReview: PlanReviewSnapshot; runId: string; task: TaskEnvelope; assignments: AgentAssignment[] }
 
@@ -162,7 +177,7 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     const nominations = blueprint.candidates.filter((candidate) => candidate.role === roleName && candidate.harness === harness && candidate.provider === capability.provider);
     const manualSpecialist = harness !== 'internal-validator' && nominations.length === 1 ? nominations[0]?.specialist : undefined;
     const dependsOn: string[] = [];
-    if (roleName !== 'builder' && builderAssignmentId && !['researcher', 'spec_lead'].includes(roleName)) dependsOn.push(builderAssignmentId);
+    if (roleName !== 'builder' && builderAssignmentId && !['researcher', 'spec_lead', 'mapper'].includes(roleName)) dependsOn.push(builderAssignmentId);
     if (roleName === 'builder') for (const assignment of assignments.filter((item) => ['researcher', 'spec_lead'].includes(item.role))) dependsOn.push(assignment.id);
     const assignment: AgentAssignment = {
       id: `A-${assignments.length + 1}-${randomUUID().slice(0, 8)}`,
@@ -181,6 +196,8 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     assignments.push(assignment);
     if (roleName === 'builder') { builderProvider = capability.provider; builderAssignmentId = assignment.id; }
   }
+  const separation = mapperSeparationProblem(assignments);
+  if (separation) throw new Error(separation);
   const inventory = options.inventoryHarnesses ?? available;
   const providers = Object.entries(capabilities.harnesses).map(([harness, capability]) => ({
     harness, provider: capability.provider, surface: preferredSurface(capability),

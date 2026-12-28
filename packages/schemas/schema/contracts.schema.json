@@ -70,7 +70,8 @@
         "endedAt": { "type": "string", "format": "date-time" },
         "humanRequired": { "type": "boolean" },
         "research": { "$ref": "#/$defs/ResearchRecord" },
-        "containment": { "$ref": "#/$defs/ContainmentRecord" }
+        "containment": { "$ref": "#/$defs/ContainmentRecord" },
+        "repoMap": { "$ref": "#/$defs/RepoMap" }
       }
     },
     "ResearchRecord": {
