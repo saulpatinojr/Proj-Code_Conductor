@@ -143,6 +143,17 @@
         "triggeredMidRun": { "type": "boolean" }
       }
     },
+    "PlanRunReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "reasons"],
+      "properties": {
+        "state": { "type": "string", "enum": ["not_required", "reserved", "doubled", "fallback", "human"] },
+        "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "reservedProvider": { "type": "string", "minLength": 1 },
+        "fallbackProvider": { "type": "string", "minLength": 1 },
+        "fallbackContribution": { "type": "string", "minLength": 1 }
+      }
+    },
     "PlanReviewSnapshot": {
       "type": "object",
       "additionalProperties": false,
@@ -155,6 +166,7 @@
       ],
       "properties": {
         "mapping": { "$ref": "#/$defs/PlanMappingRecord" },
+        "runReview": { "$ref": "#/$defs/PlanRunReview" },
         "blueprint": {
           "type": "object", "additionalProperties": false, "required": ["state", "reason"],
           "properties": {

@@ -211,10 +211,26 @@ export interface PlanMappingRecord {
   waiver?: { reason: string; by: string };
   triggeredMidRun?: boolean;
 }
+/**
+ * The plan's run-level review record (#351 phase 3, ruling A + E): whether a reviewer
+ * lab was reserved at planning (it then does nothing else in the run), the task
+ * review doubles (single-implementer runs), every lab contributed and the least
+ * contributor holds the review as a disclosed fallback, the human approver holds it
+ * (R4), or no run-level review applies (R0).
+ */
+export interface PlanRunReview {
+  state: 'not_required' | 'reserved' | 'doubled' | 'fallback' | 'human';
+  reasons: string[];
+  reservedProvider?: string;
+  fallbackProvider?: string;
+  /** What the fallback provider contributed to this run, disclosed so the record can name what it could not independently verify. */
+  fallbackContribution?: string;
+}
 export interface PlanReviewSnapshot {
   version: 1; capturedAt: string;
   blueprint?: BlueprintStatus;
   mapping?: PlanMappingRecord;
+  runReview?: PlanRunReview;
   specializations: { source: 'requested' | 'objective_signals' | 'none'; values: string[] };
   providers: Array<{ harness: string; provider: string; surface: string; localClientRequired: boolean; inventory: 'present' | 'absent' | 'not_checked' }>;
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
