@@ -16,6 +16,13 @@ routing:
     debugging_testing: [debug, debugging, failing test, failing tests, test failure, test failures, fix tests]
     github_governance: [pull request, pr review, code review, github actions, workflow failure, branch protection]
     external_research: [research, compare vendors, vendor comparison, current options, latest documentation]
+  # Objective signals for the mapping trigger (#342 phase 4): a task whose objective
+  # names one of these boundary kinds is planned against a Repo Map.
+  mapping_signals:
+    schema: [schema, database migration, data model, contract change]
+    public_interface: [public api, public interface, api surface, sdk, breaking change]
+    config_policy: [configuration, config file, policy, permissions, access control]
+    new_package: [new package, new module, new service, new library]
 
 harnesses:
   copilot-github:

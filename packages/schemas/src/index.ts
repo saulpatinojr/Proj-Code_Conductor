@@ -153,9 +153,23 @@ export interface RepoMap {
 export interface RepoMapReference { mapId: string; mapVersion: number; sha256: string }
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
+/**
+ * The plan's mapping record (#342 phase 4): whether the mapping trigger fired for this
+ * plan, why, the Repo Map the plan was written against when one is cited, any recorded
+ * disagreement between plan and map, and any recorded waiver of the mapping step.
+ */
+export interface PlanMappingRecord {
+  state: 'not_required' | 'required' | 'satisfied' | 'waived' | 'advisory';
+  reasons: string[];
+  citedMap?: { mapId: string; mapVersion: number };
+  disagreement?: string;
+  waiver?: { reason: string; by: string };
+  triggeredMidRun?: boolean;
+}
 export interface PlanReviewSnapshot {
   version: 1; capturedAt: string;
   blueprint?: BlueprintStatus;
+  mapping?: PlanMappingRecord;
   specializations: { source: 'requested' | 'objective_signals' | 'none'; values: string[] };
   providers: Array<{ harness: string; provider: string; surface: string; localClientRequired: boolean; inventory: 'present' | 'absent' | 'not_checked' }>;
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };

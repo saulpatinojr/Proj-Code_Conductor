@@ -54,6 +54,8 @@ roles:
     may_review: false
     may_approve: false
     may_merge: false
+    constraints:
+      different_provider_from_builder_when_risk_at_least: R1
     instructions:
       - Map the repository for the stated mapping question only, covering its packages, modules, entry points, dependency edges and test layout.
       - Return the map as the repoMap value of your structured result, in the Repo Map schema (version 1), never as free text; give it an id of the form RM-<yyyymmdd>-<short-slug> and mapVersion 1, or the next version when the task names a map you are revising.

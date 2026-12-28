@@ -1,8 +1,9 @@
 import { planGates } from '@code-conductor/gates';
 import { randomUUID } from 'node:crypto';
 import { loadConfiguration, roleInstructionsProblem, type ConfigurationName } from '@code-conductor/policy';
-import type { AgentAssignment, PlanReviewSnapshot, BillingChannel, RiskClass, Stance, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, PlanMappingRecord, PlanReviewSnapshot, BillingChannel, RiskClass, Stance, TaskEnvelope } from '@code-conductor/schemas';
 import { blueprintRouting } from './blueprint-runtime.js';
+import { evaluateMappingTrigger, mappingWaiverProblem } from './mapping-trigger.js';
 
 interface RoleConstraints {
   different_provider_from_builder_when_risk_at_least?: RiskClass;
@@ -40,7 +41,7 @@ interface HarnessDefinition {
 }
 interface CapabilityDocument {
   version?: number;
-  routing?: { objective_signals?: Record<string, string[]> };
+  routing?: { objective_signals?: Record<string, string[]>; mapping_signals?: Record<string, string[]> };
   harnesses: Record<string, HarnessDefinition>;
 }
 
@@ -111,6 +112,15 @@ function inferredSpecializations(task: TaskEnvelope, capabilities: CapabilityDoc
   }
   return inferred;
 }
+/** Boundary kinds the task's objective names, from the configured mapping signals. */
+function mappingBoundariesForObjective(task: TaskEnvelope, capabilities: CapabilityDocument): string[] {
+  const objective = task.objective.toLowerCase();
+  const found: string[] = [];
+  for (const [boundary, signals] of Object.entries(capabilities.routing?.mapping_signals ?? {})) {
+    if (signals.some((signal) => objective.includes(signal.toLowerCase()))) found.push(boundary);
+  }
+  return found;
+}
 function specializationScore(capability: HarnessDefinition, requested: Set<string>): number {
   return (capability.primary_specializations ?? []).reduce((score, specialization) => score + (requested.has(specialization) ? 1 : 0), 0);
 }
@@ -136,7 +146,14 @@ export function mapperSeparationProblem(assignments: readonly AgentAssignment[])
   return undefined;
 }
 
-export interface PlanOptions { availableHarnesses?: Set<string>; inventoryHarnesses?: Set<string>; gateProfiles?: string[] }
+/** Caller-supplied mapping facts for one plan (#342 phase 4): boundaries the caller knows the change crosses, files it is expected to touch, a stored Repo Map the plan is written against, or a recorded waiver of the mapping step. */
+export interface MappingPlanOptions {
+  boundaries?: string[];
+  files?: string[];
+  existingMap?: { mapId: string; mapVersion: number };
+  waiver?: { reason: string; by: string };
+}
+export interface PlanOptions { availableHarnesses?: Set<string>; inventoryHarnesses?: Set<string>; gateProfiles?: string[]; mapping?: MappingPlanOptions }
 export interface TaskPlan { planReview: PlanReviewSnapshot; runId: string; task: TaskEnvelope; assignments: AgentAssignment[] }
 
 export function planTask(root: string, task: TaskEnvelope, options: PlanOptions = {}): TaskPlan {
@@ -150,7 +167,37 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   let builderProvider: string | undefined;
   let builderAssignmentId: string | undefined;
 
-  for (const roleName of requiredRoles) {
+  // The mapping trigger (#342 phase 4): when it fires and no stored map is cited and
+  // no waiver is recorded, a mapper is staffed alongside the risk roles. A waiver is
+  // validated whenever one is offered — at R3 it can never be recorded.
+  const mappingOption = options.mapping;
+  if (mappingOption?.waiver) {
+    const problem = mappingWaiverProblem(task.risk, mappingOption.waiver);
+    if (problem) throw new Error(problem);
+  }
+  const trigger = evaluateMappingTrigger({
+    risk: task.risk,
+    boundaries: [...mappingBoundariesForObjective(task, capabilities), ...(mappingOption?.boundaries ?? [])],
+    changedFiles: mappingOption?.files,
+  });
+  let mappingRecord: PlanMappingRecord;
+  let staffMapper = false;
+  if (mappingOption?.existingMap) mappingRecord = { state: 'satisfied', reasons: trigger.reasons, citedMap: mappingOption.existingMap };
+  else if (trigger.required && mappingOption?.waiver) mappingRecord = { state: 'waived', reasons: trigger.reasons, waiver: mappingOption.waiver };
+  else if (trigger.required) { mappingRecord = { state: 'required', reasons: trigger.reasons }; staffMapper = true; }
+  else if (trigger.state === 'advisory') mappingRecord = { state: 'advisory', reasons: trigger.reasons };
+  else mappingRecord = { state: 'not_required', reasons: [] };
+  const roleNames = [...requiredRoles];
+  if (staffMapper) {
+    // Staff the mapper just after the builder, so the builder's provider is known and
+    // the role's different-provider constraint can be applied; it is moved ahead of
+    // the builder in the finished plan, and the builder depends on it.
+    const builderIndex = roleNames.indexOf('builder');
+    if (builderIndex >= 0) roleNames.splice(builderIndex + 1, 0, 'mapper');
+    else roleNames.unshift('mapper');
+  }
+
+  for (const roleName of roleNames) {
     const role = roles.roles[roleName];
     if (!role) throw new Error(`Role ${roleName} is not defined.`);
     const preferred = role.preferred_harnesses ?? Object.keys(capabilities.harnesses);
@@ -171,7 +218,10 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     if (!candidates.length && riskAtLeast(task.risk, 'R3')) candidates = eligible;
     candidates = orderBySpecialization(candidates, capabilities, requestedSpecializations);
     const harness = candidates[0];
-    if (!harness) throw new Error(`No eligible harness is available for role ${roleName}.`);
+    if (!harness) {
+      if (roleName === 'mapper') throw new Error(`The mapping trigger fired for this task (${trigger.reasons.join(' ')}) but no eligible harness can staff the mapper: the mapper must run on a different provider than the builder, and no other provider's harness is available. Make another client available, cite a stored Repo Map, or record a mapping waiver with a reason (never available at R3).`);
+      throw new Error(`No eligible harness is available for role ${roleName}.`);
+    }
     const capability = capabilities.harnesses[harness];
     if (!capability) throw new Error(`Harness ${harness} is not defined.`);
     const nominations = blueprint.candidates.filter((candidate) => candidate.role === roleName && candidate.harness === harness && candidate.provider === capability.provider);
@@ -196,6 +246,15 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     assignments.push(assignment);
     if (roleName === 'builder') { builderProvider = capability.provider; builderAssignmentId = assignment.id; }
   }
+  if (staffMapper) {
+    const mapperIndex = assignments.findIndex((assignment) => assignment.role === 'mapper');
+    const builder = assignments.find((assignment) => assignment.role === 'builder');
+    if (mapperIndex >= 0 && builder) {
+      const [mapperAssignment] = assignments.splice(mapperIndex, 1);
+      assignments.splice(assignments.findIndex((assignment) => assignment.role === 'builder'), 0, mapperAssignment!);
+      if (!builder.dependsOn.includes(mapperAssignment!.id)) builder.dependsOn = [...builder.dependsOn, mapperAssignment!.id];
+    }
+  }
   const separation = mapperSeparationProblem(assignments);
   if (separation) throw new Error(separation);
   const inventory = options.inventoryHarnesses ?? available;
@@ -214,6 +273,7 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   } catch { /* An unavailable read-only preview cannot grant or bypass later gate execution. */ }
   const planReview: PlanReviewSnapshot = {
     version: 1, capturedAt: new Date().toISOString(),
+    mapping: mappingRecord,
     blueprint: blueprint.status.state === 'validated' && !assignments.some((assignment) => assignment.manualSpecialist)
       ? { ...blueprint.status, reason: `${blueprint.status.reason} No eligible unique manual referral matched this plan; generic role lanes selected.` }
       : blueprint.status,
