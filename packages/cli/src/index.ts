@@ -44,7 +44,28 @@ function hasFlag(args: string[], flag: string, valueOptions: readonly string[]):
   }
   return false;
 }
-const RUN_VALUE_OPTIONS = ['--repo', '--objective', '--risk', '--specializations', '--gate-profiles', '--tool-output', '--approval-ttl'] as const;
+const RUN_VALUE_OPTIONS = ['--repo', '--objective', '--risk', '--specializations', '--gate-profiles', '--tool-output', '--approval-ttl', '--map', '--mapping-waiver', '--mapping-waiver-by'] as const;
+/**
+ * The mapping options a person may pass to plan or run (#342 phase 4): `--map
+ * RM-<slug>@<version>` cites the stored Repo Map the plan is written against, and
+ * `--mapping-waiver <reason>` (with `--mapping-waiver-by <name>`, defaulting to the
+ * operator) records a waiver of the mapping step.
+ */
+function mappingOptions(args: string[]): { mapping?: { existingMap?: { mapId: string; mapVersion: number }; waiver?: { reason: string; by: string } }; error?: string } {
+  const mapping: { existingMap?: { mapId: string; mapVersion: number }; waiver?: { reason: string; by: string } } = {};
+  const map = getOption(args, '--map');
+  if (map !== undefined) {
+    const match = /^(RM-[A-Za-z0-9][A-Za-z0-9._-]*)@([1-9][0-9]*)$/.exec(map.trim());
+    if (!match) return { error: 'ERROR mapping.map_invalid: --map takes a Repo Map id and version as RM-<slug>@<version>, for example RM-20261228-demo@1.' };
+    mapping.existingMap = { mapId: match[1]!, mapVersion: Number(match[2]) };
+  }
+  const waiver = getOption(args, '--mapping-waiver');
+  if (waiver !== undefined) {
+    if (!waiver.trim()) return { error: 'ERROR mapping.waiver_invalid: --mapping-waiver takes the recorded reason for waiving the mapping step.' };
+    mapping.waiver = { reason: waiver.trim(), by: getOption(args, '--mapping-waiver-by')?.trim() || 'ccon operator' };
+  }
+  return Object.keys(mapping).length ? { mapping } : {};
+}
 function listOption(args: string[], name: string): string[] { return getOption(args, name)?.split(',').map((value) => value.trim()).filter(Boolean) ?? []; }
 
 function printValidation(root: string): number {
@@ -235,7 +256,11 @@ function plan(args: string[]): number {
   if (!objective) { console.error('ERROR plan.objective_required: --objective is required and must contain text, not only spaces.'); return 2; }
   if (!['R0', 'R1', 'R2', 'R3', 'R4'].includes(risk)) { console.error(`ERROR plan.invalid_risk: ${risk}`); return 2; }
   const task = createTask(objective, risk, root, listOption(args, '--specializations'));
-  console.log(JSON.stringify(planTask(root, task, { availableHarnesses: availableHarnesses(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}) }), null, 2)); return 0;
+  const mapping = mappingOptions(args);
+  if (mapping.error) { console.error(mapping.error); return 2; }
+  try {
+    console.log(JSON.stringify(planTask(root, task, { availableHarnesses: availableHarnesses(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(mapping.mapping ? { mapping: mapping.mapping } : {}) }), null, 2)); return 0;
+  } catch (error) { console.error(`ERROR plan.failed: ${error instanceof Error ? error.message : String(error)}`); return 2; }
 }
 
 async function run(args: string[]): Promise<number> {
@@ -250,7 +275,9 @@ async function run(args: string[]): Promise<number> {
   const approvalTtlMinutes = ttlOption === undefined ? undefined : Number(ttlOption);
   if (approvalTtlMinutes !== undefined && (!Number.isInteger(approvalTtlMinutes) || approvalTtlMinutes < 1 || approvalTtlMinutes > 24 * 60)) { console.error('ERROR run.approval_ttl_invalid: --approval-ttl takes a whole number of minutes from 1 to 1440.'); return 2; }
   const task = createTask(objective, risk, root, listOption(args, '--specializations'));
-  const outcome = await executeTask(root, task, { execute, keepWorktrees: !hasFlag(args, '--cleanup-worktrees', RUN_VALUE_OPTIONS), isHarnessTrusted: (harness, mode, surface, clientVersion) => workstation.isTrusted(harness, mode, surface ?? 'cli', clientVersion), approver: new TerminalApprover(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(toolOutput ? { toolOutput: toolOutput as ToolOutputMode } : {}), ...(approvalTtlMinutes !== undefined ? { approvalTtlMs: approvalTtlMinutes * 60_000 } : {}) });
+  const mapping = mappingOptions(args);
+  if (mapping.error) { console.error(mapping.error); return 2; }
+  const outcome = await executeTask(root, task, { execute, keepWorktrees: !hasFlag(args, '--cleanup-worktrees', RUN_VALUE_OPTIONS), isHarnessTrusted: (harness, mode, surface, clientVersion) => workstation.isTrusted(harness, mode, surface ?? 'cli', clientVersion), approver: new TerminalApprover(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(toolOutput ? { toolOutput: toolOutput as ToolOutputMode } : {}), ...(approvalTtlMinutes !== undefined ? { approvalTtlMs: approvalTtlMinutes * 60_000 } : {}), ...(mapping.mapping ? { mapping: mapping.mapping } : {}) });
   console.log(JSON.stringify({ runId: outcome.plan.runId, execute, manifestPath: outcome.manifestPath, mergeDecision: outcome.manifest.mergeDecision, blueprint: outcome.plan.planReview.blueprint, assignments: outcome.plan.assignments.map((a) => ({ role: a.role, harness: a.harness, surface: a.surface, stance: a.stance, authority: a.authority, routing: a.manualSpecialist ? 'manual_referral' : 'generic', manualSpecialist: a.manualSpecialist })), approvals: (outcome.manifest.approvals ?? []).map((a) => ({ action: a.action, recipient: a.recipient, status: a.status, requestDigest: a.requestDigest })), nextActions: nextActions(outcome.manifest, { worktreeRoot: defaultWorktreeRoot() }).map(presentAction), pendingExternal: outcome.pendingExternal.map((a) => a.id), worktrees: outcome.worktrees.map((w) => ({ path: w.path, branch: w.branch, baseSha: w.baseSha })) }, null, 2));
   return outcome.manifest.mergeDecision && outcome.manifest.mergeDecision.decision !== 'ready' ? 1 : 0;
 }
