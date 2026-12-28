@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewRecord, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewRecord, type RiskClass, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -33,6 +33,72 @@ export function reviewRecordStaleness(record: ReviewRecord, current: { commit: s
   if (record.changeSet.commit !== current.commit) differs.push('commit');
   if (record.changeSet.tree !== undefined && current.tree !== undefined && record.changeSet.tree !== current.tree) differs.push('tree');
   return { state: differs.length ? 'stale' : 'current', differs };
+}
+
+/** Review rounds are counted per scope; a scope's review gets at most this many rounds (#351 phase 2). */
+export const REVIEW_ROUND_CAP = 2;
+
+/** One proposed change to one finding of a Review Record (#351 phase 2). The actor is who makes it; a class change or a waiver is recorded under the actor's name. */
+export interface ReviewFindingUpdate {
+  findingId: string;
+  actor: string;
+  disposition?: 'fixed' | 'waived' | 'accepted';
+  classChange?: { to: ReviewFindingClass; reason: string };
+  waiver?: { reason: string };
+}
+
+/** Who holds which authority over a record's findings (#351 phase 2). */
+export interface ReviewAuthorityContext {
+  /** Agent ids that implemented the reviewed change set. Implementers never write finding updates: they fix code, reviewers record outcomes. */
+  implementerAgentIds: string[];
+  risk: RiskClass;
+  /** At R3 a waiver (and a down-classification, which needs one) is the human approver's act. */
+  humanApprover?: string;
+}
+
+/**
+ * Why a Review Record cannot support closing its scope, or undefined when it can
+ * (#351 phase 2): a blocking finding still open blocks closure outright, and a
+ * non-blocking finding still open would be silently open — it must end fixed,
+ * waived, or accepted onto the record. Informational findings are notes by class
+ * and never block.
+ */
+export function reviewClosureProblem(record: ReviewRecord): string | undefined {
+  for (const finding of record.findings) {
+    if (finding.disposition !== 'open') continue;
+    if (finding.class === 'blocking') return `Review Record ${record.recordId} cannot close its ${record.scope} scope: blocking finding ${finding.id} is still open.`;
+    if (finding.class === 'non-blocking') return `Review Record ${record.recordId} cannot close its ${record.scope} scope: non-blocking finding ${finding.id} is still open; it must be fixed, waived, or accepted onto the record, never silently open.`;
+  }
+  return undefined;
+}
+
+/**
+ * Why opening round `nextRound` in a scope is refused, or undefined when it may open
+ * (#351 phase 2). Past the cap, a finding does not get a fresh round in its scope —
+ * it escalates to run level as an escalation for the human.
+ */
+export function reviewRoundProblem(nextRound: number): string | undefined {
+  if (nextRound > REVIEW_ROUND_CAP) return `Round ${nextRound} exceeds the ${REVIEW_ROUND_CAP}-round cap for a review scope; escalate the finding to run level for a human decision instead of opening another round.`;
+  return undefined;
+}
+
+/**
+ * The records a change has made stale (#351 phase 2), each judged against the current
+ * change set for its own scope. This is what makes the propagation rule work: a fix
+ * confined to one task changes only that task's change set, so only that task's
+ * record goes stale; a fix to shared or integrated code changes the integration and
+ * run change sets, so those records go stale. Scopes with no current change set
+ * given are not judged.
+ */
+export function staleReviewRecords(records: ReviewRecord[], currentByScope: Partial<Record<ReviewRecord['scope'], { commit: string; tree?: string }>>): Array<{ record: ReviewRecord; staleness: ReviewRecordStaleness }> {
+  const stale: Array<{ record: ReviewRecord; staleness: ReviewRecordStaleness }> = [];
+  for (const record of records) {
+    const current = currentByScope[record.scope];
+    if (!current) continue;
+    const staleness = reviewRecordStaleness(record, current);
+    if (staleness.state === 'stale') stale.push({ record, staleness });
+  }
+  return stale;
 }
 
 export interface RunEvent {
@@ -459,6 +525,73 @@ export class RunStore {
   /** Judge a stored Review Record version (the latest by default) against a current change set. */
   reviewRecordStaleness(recordId: string, current: { commit: string; tree?: string }, recordVersion?: number): ReviewRecordStaleness {
     return reviewRecordStaleness(this.readReviewRecord(recordId, { recordVersion }), current);
+  }
+
+  /**
+   * Apply one finding update as the record's next version (#351 phase 2). Stored
+   * versions are immutable, so the update lands on a new version carrying every
+   * other finding unchanged; the cited version stays exactly as it was. The
+   * authority rules are enforced before anything is written: an implementer of the
+   * reviewed change set never writes a finding update; a finding is updated only
+   * while open; 'accepted' is not a disposition a blocking finding can end in (it
+   * must be fixed or waived); a waiver, and a down-classification out of blocking
+   * (which requires one), are the waiver authority's act — at R3, the human
+   * approver's alone.
+   */
+  updateReviewFinding(recordId: string, update: ReviewFindingUpdate, context: ReviewAuthorityContext): { path: string; sha256: string; recordVersion: number } {
+    const latest = this.readReviewRecord(recordId);
+    const finding = latest.findings.find((candidate) => candidate.id === update.findingId);
+    if (!finding) throw new Error(`Review Record ${recordId} has no finding ${update.findingId} to update.`);
+    if (context.implementerAgentIds.includes(update.actor)) throw new Error(`Review Record ${recordId} finding ${update.findingId}: ${update.actor} implemented the reviewed change set and cannot record finding outcomes, reclassify findings, or grant waivers on it.`);
+    if (finding.disposition !== 'open') throw new Error(`Review Record ${recordId} finding ${update.findingId} is already ${finding.disposition}; finding updates apply only while a finding is open.`);
+    const downClassifies = update.classChange !== undefined && finding.class === 'blocking' && update.classChange.to !== 'blocking';
+    const grantsWaiver = update.waiver !== undefined || update.disposition === 'waived';
+    if ((downClassifies || grantsWaiver) && context.risk === 'R3' && update.actor !== context.humanApprover) throw new Error(`Review Record ${recordId} finding ${update.findingId}: at R3 a waiver is the human approver's act; ${update.actor} cannot grant one.`);
+    if (update.classChange && update.classChange.to === finding.class) throw new Error(`Review Record ${recordId} finding ${update.findingId} already carries class ${finding.class}; a class change must change the class.`);
+    if (downClassifies && !update.waiver && !finding.waiver) throw new Error(`Review Record ${recordId} finding ${update.findingId}: down-classifying a blocking finding requires a waiver in the same update.`);
+    if (update.disposition === 'waived' && !update.waiver && !finding.waiver) throw new Error(`Review Record ${recordId} finding ${update.findingId}: a finding is waived only with a recorded waiver.`);
+    if (update.disposition === 'accepted' && finding.class === 'blocking' && !downClassifies) throw new Error(`Review Record ${recordId} finding ${update.findingId}: a blocking finding cannot be merely accepted; it must be fixed or waived.`);
+
+    const updated: ReviewRecord['findings'][number] = { ...finding };
+    if (update.classChange) {
+      updated.class = update.classChange.to;
+      updated.classHistory = [...(finding.classHistory ?? []), { from: finding.class, to: update.classChange.to, by: update.actor, reason: update.classChange.reason }];
+    }
+    if (update.waiver) updated.waiver = { reason: update.waiver.reason, by: update.actor };
+    if (update.disposition) updated.disposition = update.disposition;
+    const next: ReviewRecord = { ...latest, recordVersion: latest.recordVersion + 1, findings: latest.findings.map((candidate) => (candidate.id === update.findingId ? updated : candidate)) };
+    const stored = this.saveReviewRecord(next);
+    return { ...stored, recordVersion: next.recordVersion };
+  }
+
+  /**
+   * Escalate one finding of a task-scoped record to run level (#351 phase 2), as a
+   * new run-scoped record whose reviewer of record is the human the escalation is
+   * for. This is where a finding goes when its scope's round cap is spent: it
+   * arrives at run level as an escalation for a human decision, not as a fresh
+   * round. The source record is untouched.
+   */
+  escalateReviewFinding(recordId: string, findingId: string, options: { escalationRecordId: string; runId: string; humanApprover: string; createdAt: string }): { path: string; sha256: string; recordVersion: number } {
+    const source = this.readReviewRecord(recordId);
+    if (source.scope !== 'task') throw new Error(`Review Record ${recordId} is ${source.scope}-scoped; only task-scoped findings escalate to run level.`);
+    const finding = source.findings.find((candidate) => candidate.id === findingId);
+    if (!finding) throw new Error(`Review Record ${recordId} has no finding ${findingId} to escalate.`);
+    const escalation: ReviewRecord = {
+      version: 1,
+      recordId: options.escalationRecordId,
+      recordVersion: 1,
+      scope: 'run',
+      runId: options.runId,
+      round: 1,
+      changeSet: source.changeSet,
+      reviewer: { agentId: options.humanApprover, role: 'human_approver', harness: 'human', provider: 'human' },
+      independence: { statement: `Escalated from task record ${source.recordId} version ${source.recordVersion} for a human decision; the escalation carries the finding as raised, for the named approver to rule on.` },
+      checkInputs: [],
+      findings: [{ ...finding, disposition: 'open' }],
+      createdAt: options.createdAt,
+    };
+    const stored = this.saveReviewRecord(escalation);
+    return { ...stored, recordVersion: 1 };
   }
 
   /**
