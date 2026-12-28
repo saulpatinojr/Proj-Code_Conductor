@@ -6,6 +6,7 @@ export { CLIENT_BILLS_SEPARATELY, CLIENT_NOT_SIGNED_IN, DEFAULT_SHELL, formatCom
 export { parseAgentResult, externalAwaitingResult } from './result.js';
 export { buildUsageLedger, callDurationMs, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 export { recordRepoMaps } from './repo-map.js';
+export { runMappingPair, type MappingPairArm, type MappingPairCost, type MappingPairFixture, type MappingPairReadout } from './paired-runs.js';
 export { importRunManifest, type ImportOptions, type ImportOutcome } from './import.js';
 export { prepareExecutionAssignment, verifyExecutionAssignment, type ReviewedExecutionAssignment } from './assignment-intake.js';
 export { isOfflineToolchainOperation, launchApprovalContext, launchBindingSha256, launchProtectedRun, OFFLINE_TOOLCHAIN_OPERATIONS, offlineToolchainBindingProblems, PROTECTED_OPERATIONS, protectedOperationMaxTimeoutMs, sealedOfflineToolchainProblems, qualificationProblems, qualificationSha256, REQUIRED_ISOLATION_CONTROLS, runnerProfileFor, stageCommittedSnapshot, stagedSnapshotProblems, unavailableIsolatedBackend, type BackendQualification, type GuestLaunchOutcome, type GuestLaunchRequest, type IsolatedBackend, type IsolationControl, type ProtectedLaunchAudit, type ProtectedLaunchBinding, type ProtectedLaunchCurrentState, type ProtectedLaunchOptions, type ProtectedLaunchResult, type OfflineToolchainBinding, type SealedOfflineToolchain, type SealedSnapshot, type StagedSnapshot } from './protected-launch.js';
