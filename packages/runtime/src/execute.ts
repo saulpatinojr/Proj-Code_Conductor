@@ -8,6 +8,7 @@ import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest }
 import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { recordRepoMaps } from './repo-map.js';
+import { recordReviewRecords } from './review-record.js';
 import { RunStore, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
@@ -82,7 +83,8 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     ...(retry ? [`Attempt ${retry.attempt}: your previous reply was rejected because ${retry.rejection} Do the same work again and end with a result line that follows the contract below exactly.`] : []),
     ...RESULT_CONTRACT,
     ...(assignment.role === 'mapper' ? ['For this mapping assignment the result object MUST also carry repoMap: the Repo Map in the Repo Map schema (version 1) — mapId of the form RM-<yyyymmdd>-<short-slug>, mapVersion, scope, createdAt, sourceState (the commit you read and whether the working tree was clean), entries (each with kind, path, summary and a confidence mark), and challenges (empty unless the task named challenges). Input filtering for this seat: the objective above and the repository are your only inputs; do not open .env files, credential or key material, or content unrelated to the mapping question, and never copy a secret value into the map.'] : []),
-    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}.`,
+    ...(assignment.role === 'run_reviewer' ? ['For this run-review assignment the result object MUST also carry reviewRecord: the Review Record in the Review Record schema (version 1) at run scope — recordId of the form RR-<yyyymmdd>-<short-slug>, recordVersion, scope run, round, changeSet (the commit and tree of the final integrated change set you reviewed), reviewer (your agent, role, harness and provider), independence (what you did not touch in this run, and anything you contributed that you therefore could not independently verify), checkInputs (the automated checks you relied on) and findings (each with a class of blocking, non-blocking or informational). Review only the integration seams; do not re-review every line.'] : []),
+    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}${assignment.role === 'run_reviewer' ? ' and reviewRecord (the Review Record, for this run-review assignment)' : ''}.`,
   ].join('\n');
 }
 
@@ -94,6 +96,17 @@ function mappingNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | u
   if (mapping.citedMap) return `Plan mapping: this plan was written against Repo Map ${mapping.citedMap.mapId} version ${mapping.citedMap.mapVersion}. Treat the map as the plan's picture of the repository; if the code disagrees with it, record the disagreement in your result instead of smoothing it over.`;
   if (mapping.state === 'required' && assignment.role !== 'mapper') return 'Plan mapping: a mapper seat is mapping this repository in this run, before implementation; implementation starts from that map.';
   if (mapping.state === 'waived' && mapping.waiver) return `Plan mapping: the mapping step was waived for this run (${mapping.waiver.reason}; waived by ${mapping.waiver.by}). The waiver is recorded in the plan.`;
+  return undefined;
+}
+
+/** What an assignment is told about the run-level review reservation (#351 phase 3). */
+function runReviewNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | undefined {
+  const runReview = plan.planReview.runReview;
+  if (!runReview) return undefined;
+  if (assignment.role === 'run_reviewer' && runReview.state === 'reserved') return `Run review: you hold this run's reserved run-level review seat (${runReview.reservedProvider} was reserved at planning and held no other seat in this run). Review the final integrated change set at its seams and return the Review Record at run scope.`;
+  if (assignment.role === 'run_reviewer' && runReview.state === 'fallback') return `Run review: every lab contributed to this run, so you hold the run-level review as the disclosed fallback (${runReview.fallbackContribution}). State in the record's independence what you contributed and what you therefore could not independently verify.`;
+  if (runReview.state === 'reserved' || runReview.state === 'fallback') return 'Run review: a run-level reviewer seat is held in this run and reviews the final integrated change set at its seams when implementation is done.';
+  if (runReview.state === 'doubled') return 'Run review: no separate run-level seat is held in this run; the task review doubles as the run-level review when it covers the identical final change set.';
   return undefined;
 }
 
@@ -492,7 +505,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       const prepared = stopped ? {} : prepareHandoff(assignment, cwd);
       const handoff = prepared.handoff;
       const rules = roleInstructions(root, assignment.role);
-      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, mappingNoteFor(plan, assignment)) };
+      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, [mappingNoteFor(plan, assignment), runReviewNoteFor(plan, assignment)].filter((note): note is string => note !== undefined).join('\n') || undefined) };
       // Starting the client and disclosing the prompt plus repository access are
       // approved together but recorded separately, each bound to this recipient.
       // Every start, including a retry, is a new process and a new disclosure, so
@@ -810,6 +823,11 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     // The run's Repo Map (#342 phase 3): store what the mapper seats returned and bind
     // the first stored map to this manifest, before the merge decision reads the results.
     recordRepoMaps(store, plan.runId, manifest.results, manifest);
+    // The run's Review Records (#351 phase 3): store what the reviewing seats
+    // returned and bind them to this manifest, before the merge decision reads the
+    // results; a reserved run-level reviewer that produced no run-scoped record is
+    // blocked there, not silently accepted.
+    recordReviewRecords(store, plan.runId, manifest.results, manifest, manifest.planReview?.runReview?.state);
     manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records);
     manifestPath = save();
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.completed', message: manifest.mergeDecision.decision });

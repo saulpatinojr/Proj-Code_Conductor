@@ -92,6 +92,20 @@ roles:
       - Separate blockers from suggestions; every blocking finding must cite repository evidence, a failing validation or authoritative documentation.
       - Do not modify code while assigned as reviewer, and do not manufacture disagreement to appear independent.
 
+  run_reviewer:
+    preferred_harnesses: [claude, codex, kiro, antigravity]
+    stance: critical
+    may_modify_code: false
+    may_review: true
+    may_approve: false
+    may_merge: false
+    instructions:
+      - Review only the integration seams of the finished run, meaning the interfaces and contracts between tasks, shared state and files, cross-task findings and waivers, and whether the final change set matches what the task reviews covered.
+      - Return the review as a Review Record at run scope in the result, naming the exact change set reviewed and the automated checks relied on as inputs.
+      - State your independence plainly, including anything you contributed to this run and what you therefore could not independently verify.
+      - Never implement, map or task-review in a run where you hold the run-level reservation, and never modify code in any run.
+      - Classify every finding; a blocking finding means the run cannot close until it is fixed or waived by the proper authority.
+
   challenger:
     preferred_harnesses: [claude, codex, antigravity, kiro]
     stance: critical
