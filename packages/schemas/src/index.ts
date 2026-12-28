@@ -151,6 +151,51 @@ export interface RepoMap {
 }
 /** A manifest's reference to a stored Repo Map version; the digest binds the stored file to this manifest. */
 export interface RepoMapReference { mapId: string; mapVersion: number; sha256: string }
+/** The scope a Review Record covers: one task, one integration point, or the whole run (#351 phase 1). */
+export type ReviewScope = 'task' | 'integration' | 'run';
+/** A finding's class, set by the reviewer who raised it. Only blocking findings gate closure. */
+export type ReviewFindingClass = 'blocking' | 'non-blocking' | 'informational';
+export interface ReviewFindingWaiver { reason: string; by: string }
+/** One recorded change of a finding's class. Down-classifying out of blocking requires the finding to carry a waiver. */
+export interface ReviewFindingClassChange { from: ReviewFindingClass; to: ReviewFindingClass; by: string; reason: string }
+export interface ReviewFinding {
+  id: string;
+  class: ReviewFindingClass;
+  summary: string;
+  /** The seat that raised the finding (agent id). The implementer can never set or change a class; changes happen only through classHistory. */
+  raisedBy: string;
+  disposition: 'open' | 'fixed' | 'waived' | 'accepted';
+  waiver?: ReviewFindingWaiver;
+  classHistory?: ReviewFindingClassChange[];
+}
+/**
+ * A stored review of an exact change set at a stated scope (#351 phase 1) — the
+ * fix-or-waive artifact of the council mechanics, distinct from the per-result
+ * ReviewResult verdict. The record names its reviewer and states their independence:
+ * what they did not touch in this run, and, on the disclosed-fallback path, what they
+ * could not independently verify. Versions are immutable once stored; a re-review or
+ * a disposition change is a new version.
+ */
+export interface ReviewRecord {
+  version: 1;
+  recordId: string;
+  recordVersion: number;
+  scope: ReviewScope;
+  runId?: string;
+  taskId?: string;
+  /** The review round within this record's scope; rounds are counted per scope. */
+  round: number;
+  /** The exact change set this review covers. */
+  changeSet: { commit: string; tree?: string };
+  reviewer: { agentId: string; role: string; harness: string; provider: string };
+  independence: { statement: string; couldNotVerify?: string[] };
+  /** Automated checks (tests, CI, contract checks) whose results this review relied on; inputs, not substitutes. */
+  checkInputs: Array<{ kind: string; summary: string }>;
+  findings: ReviewFinding[];
+  createdAt: string;
+}
+/** A manifest's reference to a stored Review Record version; the digest binds the stored file to this manifest. */
+export interface ReviewRecordReference { recordId: string; recordVersion: number; scope: ReviewScope; sha256: string }
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 /**
@@ -175,6 +220,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';

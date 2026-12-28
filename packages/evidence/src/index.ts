@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type HandoffPacket, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewRecord, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -16,6 +16,22 @@ export function repoMapStaleness(map: RepoMap, current: RepoMapSourceState): Rep
   const differs: Array<'commit' | 'clean'> = [];
   if (map.sourceState.commit !== current.commit) differs.push('commit');
   if (map.sourceState.clean !== current.clean) differs.push('clean');
+  return { state: differs.length ? 'stale' : 'current', differs };
+}
+
+/** What a staleness judgement found for a Review Record: `current`, or `stale` with the parts of the change set that differ. */
+export interface ReviewRecordStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'tree'> }
+
+/**
+ * Judge a Review Record against the change set in front of the reader (#351 phase 1):
+ * a review covers an exact change set, so it is current only for that set — the same
+ * commit, and the same tree when both sides recorded one. Anything else is stale, and
+ * the judgement names which part moved.
+ */
+export function reviewRecordStaleness(record: ReviewRecord, current: { commit: string; tree?: string }): ReviewRecordStaleness {
+  const differs: Array<'commit' | 'tree'> = [];
+  if (record.changeSet.commit !== current.commit) differs.push('commit');
+  if (record.changeSet.tree !== undefined && current.tree !== undefined && record.changeSet.tree !== current.tree) differs.push('tree');
   return { state: differs.length ? 'stale' : 'current', differs };
 }
 
@@ -38,8 +54,11 @@ const MAX_HANDOFF_BYTES = 4 * 1024 * 1024;
 export const MAX_USAGE_LEDGER_BYTES = 1024 * 1024;
 /** Stored Repo Maps are bounded on write and read; one map version is one small JSON document (#342 phase 2). */
 export const MAX_REPO_MAP_BYTES = 1024 * 1024;
+/** Stored Review Records are bounded on write and read; one record version is one small JSON document (#351 phase 1). */
+export const MAX_REVIEW_RECORD_BYTES = 1024 * 1024;
 /** Repo Map ids, in the same shape as the other stored-artifact ids (HP-…, E-…). */
 const REPO_MAP_ID = /^RM-[A-Za-z0-9-]{8,80}$/;
+const REVIEW_RECORD_ID = /^RR-[A-Za-z0-9-]{8,80}$/;
 /** Each stored tool-output stream is bounded on write and read (the gates' capture bound). */
 export const MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_ID = /^E-[A-Za-z0-9-]{8,80}$/;
@@ -356,6 +375,90 @@ export class RunStore {
     const next: RepoMap = { ...latest, mapVersion: latest.mapVersion + 1, challenges: [...latest.challenges, challenge] };
     const stored = this.saveRepoMap(next);
     return { ...stored, mapVersion: next.mapVersion };
+  }
+
+  /**
+   * The directory holding every stored version of one Review Record (#351 phase 1).
+   * Records live cross-run under a reserved name no run directory can take, like maps.
+   */
+  private reviewRecordDirectory(recordId: string): string {
+    if (!REVIEW_RECORD_ID.test(recordId)) throw new Error(`Invalid Review Record id: ${recordId}`);
+    const directory = join(this.root, '.review-records', recordId);
+    ensurePrivateDirectory(directory);
+    return directory;
+  }
+
+  /** The versions of a Review Record this store holds, oldest first; empty when the record is unknown. */
+  listReviewRecordVersions(recordId: string): number[] {
+    if (!REVIEW_RECORD_ID.test(recordId)) throw new Error(`Invalid Review Record id: ${recordId}`);
+    const directory = join(this.root, '.review-records', recordId);
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory)
+      .map((name) => /^v(\d+)\.json$/.exec(name)?.[1])
+      .filter((value): value is string => value !== undefined)
+      .map(Number)
+      .sort((a, b) => a - b);
+  }
+
+  /**
+   * Persist one version of a Review Record (owner-only), cross-run. A version, once
+   * stored, is never overwritten. Beyond the contract, the store enforces the
+   * classification guards: finding ids are unique; a waived finding carries its
+   * waiver; a class history must chain and end at the finding's current class; and a
+   * finding that was down-classified out of blocking carries a waiver, because
+   * down-classifying a blocking finding requires waiver-level authority. (That the
+   * person named in a history entry is not the implementer is a workflow rule,
+   * enforced where records are produced, not here.)
+   */
+  saveReviewRecord(record: ReviewRecord): { path: string; sha256: string } {
+    assertContract('ReviewRecord', record);
+    if (record.scope === 'task' && !record.taskId) throw new Error(`Review Record ${record.recordId} is task-scoped but names no task.`);
+    if (record.scope !== 'task' && !record.runId) throw new Error(`Review Record ${record.recordId} is ${record.scope}-scoped but names no run.`);
+    const findingIds = new Set<string>();
+    for (const finding of record.findings) {
+      if (findingIds.has(finding.id)) throw new Error(`Review Record ${record.recordId} has two findings with id ${finding.id}.`);
+      findingIds.add(finding.id);
+      if (finding.disposition === 'waived' && !finding.waiver) throw new Error(`Review Record ${record.recordId} finding ${finding.id} is waived but carries no waiver.`);
+      const history = finding.classHistory ?? [];
+      for (let index = 0; index < history.length; index += 1) {
+        const step = history[index]!;
+        if (index > 0 && history[index - 1]!.to !== step.from) throw new Error(`Review Record ${record.recordId} finding ${finding.id} has a broken class history: ${history[index - 1]!.to} does not lead to ${step.from}.`);
+        if (step.from === step.to) throw new Error(`Review Record ${record.recordId} finding ${finding.id} has a class history entry that changes nothing (${step.from} to ${step.to}).`);
+      }
+      if (history.length && history.at(-1)!.to !== finding.class) throw new Error(`Review Record ${record.recordId} finding ${finding.id} ends its class history at ${history.at(-1)!.to} but carries class ${finding.class}.`);
+      if (history.some((step) => step.from === 'blocking' && step.to !== 'blocking') && !finding.waiver) throw new Error(`Review Record ${record.recordId} finding ${finding.id} was down-classified out of blocking without a waiver; down-classifying a blocking finding requires waiver-level authority, recorded as a waiver on the finding.`);
+    }
+    const target = join(this.reviewRecordDirectory(record.recordId), `v${record.recordVersion}.json`);
+    if (existsSync(target)) throw new Error(`Review Record ${record.recordId} version ${record.recordVersion} is already stored; stored record versions are never overwritten.`);
+    const text = `${JSON.stringify(record, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REVIEW_RECORD_BYTES) throw new Error(`Review Record ${record.recordId} version ${record.recordVersion} exceeds ${MAX_REVIEW_RECORD_BYTES} bytes.`);
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /**
+   * Read a stored Review Record version back (the latest when no version is named),
+   * verified against the digest a manifest recorded when one is given. The stored
+   * document must also be a version-1 record for the id and version asked for.
+   */
+  readReviewRecord(recordId: string, options: { recordVersion?: number; sha256?: string } = {}): ReviewRecord {
+    const versions = this.listReviewRecordVersions(recordId);
+    const recordVersion = options.recordVersion ?? versions.at(-1);
+    if (recordVersion === undefined) throw new Error(`No stored version of Review Record ${recordId} exists in this store.`);
+    if (!versions.includes(recordVersion)) throw new Error(`Review Record ${recordId} version ${recordVersion} is not stored in this store.`);
+    const text = readStoredText(join(this.root, '.review-records', recordId, `v${recordVersion}.json`), MAX_REVIEW_RECORD_BYTES, `Review Record ${recordId} version ${recordVersion}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Review Record ${recordId} version ${recordVersion} does not match the digest recorded for it.`);
+    const record = JSON.parse(text) as ReviewRecord;
+    assertContract('ReviewRecord', record);
+    if (record.recordId !== recordId || record.recordVersion !== recordVersion) throw new Error(`The stored Review Record at ${recordId} version ${recordVersion} does not carry that identity.`);
+    return record;
+  }
+
+  /** Judge a stored Review Record version (the latest by default) against a current change set. */
+  reviewRecordStaleness(recordId: string, current: { commit: string; tree?: string }, recordVersion?: number): ReviewRecordStaleness {
+    return reviewRecordStaleness(this.readReviewRecord(recordId, { recordVersion }), current);
   }
 
   /**
