@@ -198,6 +198,24 @@ export interface ReviewRecord {
 }
 /** A manifest's reference to a stored Review Record version; the digest binds the stored file to this manifest. */
 export interface ReviewRecordReference { recordId: string; recordVersion: number; scope: ReviewScope; sha256: string }
+/**
+ * The done gate's decision for a run (#351 phase 4): whether the run may be
+ * reported done, judged inside the runtime from the stored Review Records — their
+ * presence, scope coverage, freshness against the final integrated change set,
+ * closure state, and round count. `not_required` at R0; `human` at R4, where no
+ * automated gate reports a run done.
+ */
+export interface ReviewGateDecision {
+  version: 1;
+  runId: string;
+  decision: 'pass' | 'block' | 'not_required' | 'human';
+  reasons: string[];
+  /** The stored records the decision rests on; empty unless evidence was judged. */
+  records: ReviewRecordReference[];
+  decidedAt: string;
+}
+/** A run manifest's binding to its stored gate decision (#351 phase 4); the digest binds the stored decision to the manifest. */
+export interface ReviewGateReference { decision: ReviewGateDecision['decision']; sha256: string }
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 /**
@@ -238,6 +256,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; /** The run's stored review gate decision (#351 phase 4); the digest binds the stored decision to this manifest. */ reviewGate?: ReviewGateReference; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';

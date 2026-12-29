@@ -425,9 +425,17 @@
       "type": "object", "additionalProperties": false, "required": ["recordId", "recordVersion", "scope", "sha256"],
       "properties": { "recordId": { "type": "string", "pattern": "^RR-[A-Za-z0-9-]{8,80}$" }, "recordVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "enum": ["task", "integration", "run"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
     },
+    "ReviewGateDecision": {
+      "type": "object", "additionalProperties": false, "required": ["version", "runId", "decision", "reasons", "records", "decidedAt"],
+      "properties": { "version": { "const": 1 }, "runId": { "type": "string", "minLength": 1 }, "decision": { "type": "string", "enum": ["pass", "block", "not_required", "human"] }, "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "records": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "decidedAt": { "type": "string", "format": "date-time" } }
+    },
+    "ReviewGateReference": {
+      "type": "object", "additionalProperties": false, "required": ["decision", "sha256"],
+      "properties": { "decision": { "type": "string", "enum": ["pass", "block", "not_required", "human"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
-      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "reviewRecords": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
+      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "reviewRecords": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "reviewGate": { "$ref": "#/$defs/ReviewGateReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
     },
     "TimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "PlainName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },

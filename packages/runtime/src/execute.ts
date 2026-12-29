@@ -2,14 +2,14 @@ import { providerReadinessProblem } from './provider-readiness.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { AgentAssignment, AgentResult, ApprovalRecord, ApprovalRequest, HandoffPacket, MergeDecision, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, AgentResult, ApprovalRecord, ApprovalRequest, HandoffPacket, MergeDecision, ReviewGateDecision, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
 import { buildHandoffPacket, describeHandoff, handoffExpired, renderHandoff, validHandoffTtl } from './handoff.js';
 import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '@code-conductor/adapters';
 import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { recordRepoMaps } from './repo-map.js';
 import { recordReviewRecords } from './review-record.js';
-import { RunStore, repoMapStaleness } from '@code-conductor/evidence';
+import { RunStore, decideReviewGate, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, type Approver } from '@code-conductor/policy';
@@ -175,7 +175,7 @@ function assertHistoryClean(path: string, from: string, ends: ReadonlyMap<string
  * `changes_required`, a cancelled assignment, a run with no results and a run in which no
  * gate ran were each `ready` before the 2026-10-19 dogfood review found them (#4).
  */
-export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[], gates: readonly GateExecution[], approvals: readonly ApprovalRecord[]): MergeDecision {
+export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[], gates: readonly GateExecution[], approvals: readonly ApprovalRecord[], reviewGate?: ReviewGateDecision): MergeDecision {
   const evidenceIds = [...new Set([...results.flatMap((r) => r.evidence.map((e) => e.id)), ...gates.flatMap((g) => g.result.evidenceIds)])];
   if (!results.length) return { decision: 'human_required', rationale: 'No assignment produced a result, so nothing was built, reviewed or validated.', evidenceIds };
   if (results.some((r) => r.status === 'awaiting_external')) return { decision: 'human_required', rationale: 'One or more assignments require an external/manual platform step.', evidenceIds };
@@ -187,6 +187,9 @@ export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[
   if (results.some((r) => r.recommendation === 'changes_required')) return { decision: 'changes_required', rationale: 'An assignment recommends changes before merge.', evidenceIds };
   if (!gates.some((g) => g.blocking && g.result.status === 'passed')) return { decision: 'changes_required', rationale: 'No blocking deterministic gate ran and passed; readiness requires at least one (AGENTS.md section 5).', evidenceIds };
   if (task.risk === 'R3' || task.risk === 'R4') return { decision: 'human_required', rationale: `${task.risk} policy requires explicit human approval.`, evidenceIds };
+  // The review gate is the last check before ready: it can hold a run open, but
+  // it never masks a stronger outcome above (a person required, a block, a failure).
+  if (reviewGate?.decision === 'block') return { decision: 'changes_required', rationale: `The review gate blocks this run: ${reviewGate.reasons.join(' ')}`, evidenceIds };
   return { decision: 'ready', rationale: 'Required assignments completed and blocking deterministic gates passed.', evidenceIds };
 }
 
@@ -828,7 +831,31 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     // results; a reserved run-level reviewer that produced no run-scoped record is
     // blocked there, not silently accepted.
     recordReviewRecords(store, plan.runId, manifest.results, manifest, manifest.planReview?.runReview?.state);
-    manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records);
+    // The done gate (#351 phase 4): judge the stored records against the final
+    // integrated change set — the shared repository HEAD plus the tips of the
+    // run's modifying worktrees — and store the decision as this run's artifact.
+    // The gate lives here, inside the runtime, never as a shipped repository hook.
+    const boundRecords = (manifest.reviewRecords ?? []).flatMap((reference) => {
+      try { return [{ record: store.readReviewRecord(reference.recordId, { recordVersion: reference.recordVersion, sha256: reference.sha256 }), reference }]; } catch { return []; }
+    });
+    const currentCommits = new Set<string>();
+    const rootTips = worktreeTips(root, '');
+    if (rootTips.head) currentCommits.add(rootTips.head);
+    for (const worktree of manifest.worktrees ?? []) {
+      if (worktree.headSha) currentCommits.add(worktree.headSha);
+      const tips = worktreeTips(worktree.path, worktree.branch);
+      if (tips.head) currentCommits.add(tips.head);
+      if (tips.branch) currentCommits.add(tips.branch);
+    }
+    const reviewGate = decideReviewGate({ runId: plan.runId, risk: task.risk, runReview: manifest.planReview?.runReview, records: boundRecords, currentCommits: [...currentCommits], decidedAt: new Date().toISOString() });
+    try {
+      const storedGate = store.saveReviewGateDecision(reviewGate);
+      manifest.reviewGate = { decision: reviewGate.decision, sha256: storedGate.sha256 };
+    } catch (error) {
+      try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.failed', message: `The review gate decision could not be stored (${error instanceof Error ? error.message : String(error)}); the decision still governs this run's readiness.` }); } catch { /* Nothing more can be recorded. */ }
+    }
+    store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.decided', message: `Review gate ${reviewGate.decision}: ${reviewGate.reasons.join(' ')}`, data: { decision: reviewGate.decision } });
+    manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records, reviewGate);
     manifestPath = save();
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.completed', message: manifest.mergeDecision.decision });
     return { plan, manifest, manifestPath, pendingExternal, worktrees: createdWorktrees };
