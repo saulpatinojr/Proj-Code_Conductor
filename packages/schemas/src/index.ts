@@ -32,6 +32,8 @@ export interface AgentResult { taskId: string; assignmentId: string; agentId: st
   humanRequired?: boolean;
   /** Recorded by the runtime for a research run; absent everywhere else. */
   research?: ResearchRecord;
+  /** A second-opinion seat's report (#357 phase 3): its diagnosis of the repeated error and the next move it recommends. The runtime stores it as a Second Opinion Note. */
+  secondOpinion?: SecondOpinionReport;
   /** The Repo Map a mapper seat returned in its structured result (#342 phase 3); the runtime stores it and binds it to the manifest. Absent for every other role. */
   repoMap?: RepoMap;
   /** The Review Record a reviewer seat returned in its structured result (#351 phase 3); the runtime stores it and binds it to the manifest. Absent for roles that do not review. */
@@ -216,6 +218,76 @@ export interface ReviewGateDecision {
 }
 /** A run manifest's binding to its stored gate decision (#351 phase 4); the digest binds the stored decision to the manifest. */
 export interface ReviewGateReference { decision: ReviewGateDecision['decision']; sha256: string }
+/** A second-opinion seat's report, as it arrives in its result (#357 phase 3): the diagnosis and the recommended next move, in the provider's own terms. */
+export interface SecondOpinionReport { diagnosis: string; recommendation: string }
+export type SecondOpinionScope = 'task' | 'run';
+/** One occurrence of the repeated error, as the Second Opinion Note records it (#357 phase 2). */
+export interface SecondOpinionOccurrence { at: string; attempt: string; changedSincePrevious?: string }
+/**
+ * A Second Opinion Note (#357 phase 2): the record of the stuck trigger firing —
+ * the same error twice, an outside provider's diagnosis, and what the implementer
+ * did with it. The opinion lands first (version 1); the implementer's decision
+ * (followed, or not followed with the written reason — silence is not an option)
+ * and the outcome are recorded on later versions, the earlier ones untouched.
+ */
+export interface SecondOpinionNote {
+  version: 1;
+  noteId: string;
+  noteVersion: number;
+  scope: SecondOpinionScope;
+  runId: string;
+  taskId?: string;
+  signature: FailureSignature;
+  signatureKey: string;
+  /** The occurrences that fired the trigger; at least two. */
+  occurrences: SecondOpinionOccurrence[];
+  kind: 'uninterrupted' | 'regressed';
+  /** How the could-change-the-next-action condition was met for this firing. */
+  condition: string;
+  provider: { agentId: string; role: string; harness: string; provider: string };
+  independence: { statement: string; couldNotVerify?: string[] };
+  contextGiven: { scope: 'slice' | 'slice+history'; summary: string };
+  diagnosis: string;
+  recommendation: string;
+  decision?: { followed: boolean; reason?: string };
+  outcome?: { cleared: boolean; note: string };
+  createdAt: string;
+}
+/** A run manifest's binding to one stored Second Opinion Note version; the digest binds the stored note to this manifest. */
+export interface SecondOpinionReference { noteId: string; noteVersion: number; scope: SecondOpinionScope; sha256: string }
+/**
+ * A normalised failure signature (#357 phase 1, design ruling 4a): what makes two
+ * failures "the same error" for the stuck trigger — the failing test/operation's
+ * identity, the error class, the relevant failure message, and the apparent cause
+ * where one is established. Never the raw error text alone: the fields are
+ * normalised (whitespace-collapsed, message bounded) so genuine repeats match
+ * while the matching evidence stays inspectable.
+ */
+export interface FailureSignature {
+  version: 1;
+  operation: string;
+  errorClass: string;
+  message: string;
+  cause?: string;
+}
+/**
+ * One entry in a run's failure log (#357 phase 1): an occurrence of a signature,
+ * or the recorded resolution of one. Occurrences carry what was attempted and,
+ * from the second on, what changed since the previous occurrence; resolutions
+ * carry the note that confirmed the fix, which is what later separates an
+ * uninterrupted failure from a regression. `signatureKey` is the digest of the
+ * normalised signature, recomputed and checked on write and read.
+ */
+export interface FailureLogEntry {
+  version: 1;
+  kind: 'occurrence' | 'resolution';
+  signature: FailureSignature;
+  signatureKey: string;
+  at: string;
+  attempt?: string;
+  changedSincePrevious?: string;
+  note?: string;
+}
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 /**
@@ -256,6 +328,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; /** The run's stored review gate decision (#351 phase 4); the digest binds the stored decision to this manifest. */ reviewGate?: ReviewGateReference; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; /** The run's stored review gate decision (#351 phase 4); the digest binds the stored decision to this manifest. */ reviewGate?: ReviewGateReference; /** Second Opinion Notes stored for this run (#357 phase 2); each digest binds the stored note to this manifest. */ secondOpinions?: SecondOpinionReference[]; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';
