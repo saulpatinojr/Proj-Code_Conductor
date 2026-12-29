@@ -77,6 +77,9 @@ export function importRunManifest(file: string, options: ImportOptions = {}): Im
   if (manifest.reviewGate) {
     throw new Error('Imported manifests must not carry a review gate reference; gate decisions are stored and digest-checked by this Code Conductor run store (issue #351).');
   }
+  if (manifest.secondOpinions?.length) {
+    throw new Error('Imported manifests must not carry Second Opinion Note references; notes are stored and digest-checked by this Code Conductor run store (issue #357).');
+  }
   if (manifest.worktrees?.length) {
     throw new Error('Imported manifests must not carry worktree records; only worktrees this Code Conductor created are offered for native review (D-060).');
   }
