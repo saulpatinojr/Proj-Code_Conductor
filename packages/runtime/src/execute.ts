@@ -101,6 +101,51 @@ function mappingNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | u
   return undefined;
 }
 
+/** The largest Repo Map content note surfaced into a dependent seat's prompt (#362). */
+export const MAX_SURFACED_MAP_CHARS = 12_000;
+
+/**
+ * What a dependent seat is told OF the map, not just about it (#362 phase 1): when
+ * this assignment's dependency chain includes the run's mapper and the mapper's
+ * result carries a Repo Map, the map's content is surfaced into the seat's prompt —
+ * entries with their confidence markings, challenges, and the scope citation — so
+ * the seat works from the map instead of only knowing one exists. The run store
+ * remains the source of truth; this note is a bounded rendering of the stored map,
+ * and truncation, when it happens, is stated on the note rather than silent.
+ */
+export function repoMapContentNoteFor(plan: TaskPlan, assignment: AgentAssignment, results: readonly AgentResult[]): string | undefined {
+  const byId = new Map(plan.assignments.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  const queue = [...assignment.dependsOn];
+  let mapperId: string | undefined;
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const dependency = byId.get(id);
+    if (!dependency) continue;
+    if (dependency.role === 'mapper') { mapperId = dependency.id; break; }
+    queue.push(...dependency.dependsOn);
+  }
+  if (!mapperId) return undefined;
+  const map = results.find((result) => result.assignmentId === mapperId)?.repoMap;
+  if (!map) return undefined;
+  const header = `Repo Map content: this run's mapper seat produced Repo Map ${map.mapId} version ${map.mapVersion} (scope: ${map.scope}; recorded at commit ${map.sourceState.commit.slice(0, 12)}, ${map.sourceState.clean ? 'clean' : 'dirty'} tree). Its entries are claims with confidence marks — verified was checked, inferred was reasoned, unknown and unexamined were not established. If the code disagrees with the map, record the disagreement in your result instead of smoothing it over.`;
+  const lines = map.entries.map((entry) => `- [${entry.confidence}] ${entry.kind} ${entry.path} — ${entry.summary}${entry.dependsOn?.length ? ` (depends on: ${entry.dependsOn.join(', ')})` : ''}`);
+  for (const challenge of map.challenges) lines.push(`- challenge on entry ${challenge.entryId} by ${challenge.challenger}: ${challenge.outcome} — ${challenge.note}`);
+  const full = [header, ...lines].join('\n');
+  if (full.length <= MAX_SURFACED_MAP_CHARS) return full;
+  const kept = [header];
+  let used = header.length;
+  let shown = 0;
+  for (const line of lines) {
+    if (used + line.length + 1 > MAX_SURFACED_MAP_CHARS - 200) break;
+    kept.push(line); used += line.length + 1; shown += 1;
+  }
+  kept.push(`- … map content truncated: ${shown} of ${lines.length} lines shown. The full map is in the run store as ${map.mapId} version ${map.mapVersion}.`);
+  return kept.join('\n');
+}
+
 /** What an assignment is told about the run-level review reservation (#351 phase 3). */
 function runReviewNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | undefined {
   const runReview = plan.planReview.runReview;
@@ -510,7 +555,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       const prepared = stopped ? {} : prepareHandoff(assignment, cwd);
       const handoff = prepared.handoff;
       const rules = roleInstructions(root, assignment.role);
-      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, [mappingNoteFor(plan, assignment), runReviewNoteFor(plan, assignment)].filter((note): note is string => note !== undefined).join('\n') || undefined) };
+      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, [mappingNoteFor(plan, assignment), repoMapContentNoteFor(plan, assignment, manifest.results), runReviewNoteFor(plan, assignment)].filter((note): note is string => note !== undefined).join('\n') || undefined) };
       // Starting the client and disclosing the prompt plus repository access are
       // approved together but recorded separately, each bound to this recipient.
       // Every start, including a retry, is a new process and a new disclosure, so
