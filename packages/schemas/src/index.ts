@@ -216,6 +216,39 @@ export interface ReviewGateDecision {
 }
 /** A run manifest's binding to its stored gate decision (#351 phase 4); the digest binds the stored decision to the manifest. */
 export interface ReviewGateReference { decision: ReviewGateDecision['decision']; sha256: string }
+/**
+ * A normalised failure signature (#357 phase 1, design ruling 4a): what makes two
+ * failures "the same error" for the stuck trigger — the failing test/operation's
+ * identity, the error class, the relevant failure message, and the apparent cause
+ * where one is established. Never the raw error text alone: the fields are
+ * normalised (whitespace-collapsed, message bounded) so genuine repeats match
+ * while the matching evidence stays inspectable.
+ */
+export interface FailureSignature {
+  version: 1;
+  operation: string;
+  errorClass: string;
+  message: string;
+  cause?: string;
+}
+/**
+ * One entry in a run's failure log (#357 phase 1): an occurrence of a signature,
+ * or the recorded resolution of one. Occurrences carry what was attempted and,
+ * from the second on, what changed since the previous occurrence; resolutions
+ * carry the note that confirmed the fix, which is what later separates an
+ * uninterrupted failure from a regression. `signatureKey` is the digest of the
+ * normalised signature, recomputed and checked on write and read.
+ */
+export interface FailureLogEntry {
+  version: 1;
+  kind: 'occurrence' | 'resolution';
+  signature: FailureSignature;
+  signatureKey: string;
+  at: string;
+  attempt?: string;
+  changedSincePrevious?: string;
+  note?: string;
+}
 /** Historical read-only planning observations; never execution or approval authority. */
 export interface BlueprintStatus { state: 'pending' | 'validated'; reason: string; action?: string }
 /**

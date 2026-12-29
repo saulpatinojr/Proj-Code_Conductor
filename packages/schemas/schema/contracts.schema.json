@@ -433,6 +433,14 @@
       "type": "object", "additionalProperties": false, "required": ["decision", "sha256"],
       "properties": { "decision": { "type": "string", "enum": ["pass", "block", "not_required", "human"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
     },
+    "FailureSignature": {
+      "type": "object", "additionalProperties": false, "required": ["version", "operation", "errorClass", "message"],
+      "properties": { "version": { "const": 1 }, "operation": { "type": "string", "minLength": 1 }, "errorClass": { "type": "string", "minLength": 1 }, "message": { "type": "string", "minLength": 1 }, "cause": { "type": "string", "minLength": 1 } }
+    },
+    "FailureLogEntry": {
+      "type": "object", "additionalProperties": false, "required": ["version", "kind", "signature", "signatureKey", "at"],
+      "properties": { "version": { "const": 1 }, "kind": { "type": "string", "enum": ["occurrence", "resolution"] }, "signature": { "$ref": "#/$defs/FailureSignature" }, "signatureKey": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "at": { "type": "string", "format": "date-time" }, "attempt": { "type": "string", "minLength": 1 }, "changedSincePrevious": { "type": "string", "minLength": 1 }, "note": { "type": "string", "minLength": 1 } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
       "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "reviewRecords": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "reviewGate": { "$ref": "#/$defs/ReviewGateReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
