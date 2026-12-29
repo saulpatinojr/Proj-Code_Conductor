@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type FailureLogEntry, type FailureSignature, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type SecondOpinionNote, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -157,10 +157,106 @@ export const MAX_USAGE_LEDGER_BYTES = 1024 * 1024;
 /** Stored Repo Maps are bounded on write and read; one map version is one small JSON document (#342 phase 2). */
 export const MAX_REPO_MAP_BYTES = 1024 * 1024;
 /** Stored Review Records are bounded on write and read; one record version is one small JSON document (#351 phase 1). */
+/** The bound on one normalised failure message: long enough to identify the failure, short enough to stay matchable. */
+export const MAX_FAILURE_MESSAGE_CHARS = 500;
+/** The bound on a run's whole failure log, on read. */
+export const MAX_FAILURE_LOG_BYTES = 4 * 1024 * 1024;
+
+function normalizeFailureText(text: string): string {
+  return text.trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Build a normalised failure signature (#357 phase 1, ruling 4a): the identity of
+ * "the same error" for the stuck trigger. Fields are whitespace-normalised and
+ * the message is bounded, so a genuine repeat — the same failing operation, the
+ * same error class, the same relevant message — matches even when the raw text
+ * around it moved, while different operations, classes or causes never collide.
+ */
+export function failureSignature(input: { operation: string; errorClass: string; message: string; cause?: string }): FailureSignature {
+  const signature: FailureSignature = {
+    version: 1,
+    operation: normalizeFailureText(input.operation),
+    errorClass: normalizeFailureText(input.errorClass),
+    message: normalizeFailureText(input.message).slice(0, MAX_FAILURE_MESSAGE_CHARS),
+    ...(input.cause ? { cause: normalizeFailureText(input.cause) } : {}),
+  };
+  assertContract('FailureSignature', signature);
+  return signature;
+}
+
+/** The digest a failure log entry carries for its signature; recomputed and checked on write and read. */
+export function failureSignatureKey(signature: FailureSignature): string {
+  return createHash('sha256').update(JSON.stringify([signature.operation, signature.errorClass, signature.message, signature.cause ?? ''])).digest('hex');
+}
+
+/** Build one failure log entry with its signature key computed; occurrences must say what was attempted, resolutions what confirmed the fix. */
+export function failureLogEntry(input: { kind: FailureLogEntry['kind']; signature: FailureSignature; at: string; attempt?: string; changedSincePrevious?: string; note?: string }): FailureLogEntry {
+  if (input.kind === 'occurrence' && !input.attempt) throw new Error('A failure occurrence must record what was attempted.');
+  if (input.kind === 'resolution' && !input.note) throw new Error('A failure resolution must record the note that confirmed the fix.');
+  const entry: FailureLogEntry = {
+    version: 1, kind: input.kind, signature: input.signature, signatureKey: failureSignatureKey(input.signature), at: input.at,
+    ...(input.attempt ? { attempt: input.attempt } : {}),
+    ...(input.changedSincePrevious ? { changedSincePrevious: input.changedSincePrevious } : {}),
+    ...(input.note ? { note: input.note } : {}),
+  };
+  assertContract('FailureLogEntry', entry);
+  return entry;
+}
+
+/** A signature built from an assignment's blocker text: the operation is the seat or step that reported it. */
+export function signatureFromBlocker(operation: string, blocker: string, cause?: string): FailureSignature {
+  return failureSignature({ operation, errorClass: 'blocker', message: blocker, ...(cause ? { cause } : {}) });
+}
+
+/** A signature built from a deterministic gate's failure: the operation is the gate itself. */
+export function signatureFromGateFailure(gate: string, summary: string): FailureSignature {
+  return failureSignature({ operation: gate, errorClass: 'gate', message: summary });
+}
+
+/** One signature's standing in a run's failure log (#357 phase 1). */
+export interface FailureTriggerState {
+  signature: FailureSignature;
+  signatureKey: string;
+  occurrences: FailureLogEntry[];
+  resolutions: FailureLogEntry[];
+  /** Set once a signature has occurred twice: `regressed` when a recorded resolution sits between the first and latest occurrence, else `uninterrupted`. */
+  kind?: 'uninterrupted' | 'regressed';
+  /** The stuck trigger is due on the second occurrence of a signature (ruling 4b: the occurrences need not be consecutive). */
+  triggerDue: boolean;
+}
+
+/**
+ * Classify a run's failure log per signature (#357 phase 1): how often each
+ * distinct error occurred, whether a twice-seen failure ran uninterrupted or
+ * regressed after a confirmed fix, and whether the stuck trigger is due on it.
+ */
+export function failureTriggerStates(entries: readonly FailureLogEntry[]): FailureTriggerState[] {
+  const byKey = new Map<string, FailureTriggerState>();
+  for (const entry of entries) {
+    let state = byKey.get(entry.signatureKey);
+    if (!state) {
+      state = { signature: entry.signature, signatureKey: entry.signatureKey, occurrences: [], resolutions: [], triggerDue: false };
+      byKey.set(entry.signatureKey, state);
+    }
+    (entry.kind === 'occurrence' ? state.occurrences : state.resolutions).push(entry);
+  }
+  for (const state of byKey.values()) {
+    state.triggerDue = state.occurrences.length >= 2;
+    if (state.triggerDue) {
+      const first = state.occurrences[0]!;
+      const latest = state.occurrences[state.occurrences.length - 1]!;
+      state.kind = state.resolutions.some((resolution) => resolution.at > first.at && resolution.at < latest.at) ? 'regressed' : 'uninterrupted';
+    }
+  }
+  return [...byKey.values()];
+}
+
 export const MAX_REVIEW_RECORD_BYTES = 1024 * 1024;
 /** Repo Map ids, in the same shape as the other stored-artifact ids (HP-…, E-…). */
 const REPO_MAP_ID = /^RM-[A-Za-z0-9-]{8,80}$/;
 const REVIEW_RECORD_ID = /^RR-[A-Za-z0-9-]{8,80}$/;
+const SECOND_OPINION_ID = /^SO-[A-Za-z0-9-]{8,80}$/;
 /** Each stored tool-output stream is bounded on write and read (the gates' capture bound). */
 export const MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_ID = /^E-[A-Za-z0-9-]{8,80}$/;
@@ -490,6 +586,78 @@ export class RunStore {
     return directory;
   }
 
+  /**
+   * The directory holding every stored version of one Second Opinion Note
+   * (#357 phase 2). Notes live cross-run under a reserved name, like records.
+   */
+  private secondOpinionDirectory(noteId: string): string {
+    if (!SECOND_OPINION_ID.test(noteId)) throw new Error(`Invalid Second Opinion Note id: ${noteId}`);
+    const directory = join(this.root, '.second-opinions', noteId);
+    ensurePrivateDirectory(directory);
+    return directory;
+  }
+
+  /** The versions of a Second Opinion Note this store holds, oldest first; empty when the note is unknown. */
+  listSecondOpinionVersions(noteId: string): number[] {
+    if (!SECOND_OPINION_ID.test(noteId)) throw new Error(`Invalid Second Opinion Note id: ${noteId}`);
+    const directory = join(this.root, '.second-opinions', noteId);
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory).map((name) => /^v(\d+)\.json$/.exec(name)?.[1]).filter((version): version is string => version !== undefined).map(Number).sort((a, b) => a - b);
+  }
+
+  /**
+   * Persist one version of a Second Opinion Note (owner-only), cross-run; a
+   * stored version is never overwritten. Beyond the contract, the store enforces
+   * the trigger's shape: the note's signature key must match its signature; the
+   * firing rests on at least two occurrences; a task-scoped note names its task;
+   * and a decision not to follow the opinion must carry its written reason.
+   */
+  saveSecondOpinionNote(note: SecondOpinionNote): { path: string; sha256: string } {
+    assertContract('SecondOpinionNote', note);
+    if (note.signatureKey !== failureSignatureKey(note.signature)) throw new Error(`Second Opinion Note ${note.noteId} carries a signature key that does not match its signature.`);
+    if (note.occurrences.length < 2) throw new Error(`Second Opinion Note ${note.noteId} rests on ${note.occurrences.length} occurrence(s); the trigger fires on the second.`);
+    if (note.scope === 'task' && !note.taskId) throw new Error(`Second Opinion Note ${note.noteId} is task-scoped but names no task.`);
+    if (note.decision && !note.decision.followed && !note.decision.reason) throw new Error(`Second Opinion Note ${note.noteId} records a decision not to follow the opinion without the written reason; declining silently is not an option.`);
+    const target = join(this.secondOpinionDirectory(note.noteId), `v${note.noteVersion}.json`);
+    if (existsSync(target)) throw new Error(`Second Opinion Note ${note.noteId} version ${note.noteVersion} is already stored; stored note versions are never overwritten.`);
+    const text = `${JSON.stringify(note, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REVIEW_RECORD_BYTES) throw new Error(`Second Opinion Note ${note.noteId} version ${note.noteVersion} exceeds ${MAX_REVIEW_RECORD_BYTES} bytes.`);
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /** Read a stored Second Opinion Note version back (the latest by default), digest-verified when a digest is given. */
+  readSecondOpinionNote(noteId: string, options: { noteVersion?: number; sha256?: string } = {}): SecondOpinionNote {
+    const versions = this.listSecondOpinionVersions(noteId);
+    const noteVersion = options.noteVersion ?? versions.at(-1);
+    if (noteVersion === undefined) throw new Error(`No stored version of Second Opinion Note ${noteId} exists in this store.`);
+    if (!versions.includes(noteVersion)) throw new Error(`Second Opinion Note ${noteId} version ${noteVersion} is not stored in this store.`);
+    const text = readStoredText(join(this.root, '.second-opinions', noteId, `v${noteVersion}.json`), MAX_REVIEW_RECORD_BYTES, `Second Opinion Note ${noteId} version ${noteVersion}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Second Opinion Note ${noteId} version ${noteVersion} does not match the digest recorded for it.`);
+    const note = JSON.parse(text) as SecondOpinionNote;
+    assertContract('SecondOpinionNote', note);
+    if (note.noteId !== noteId || note.noteVersion !== noteVersion) throw new Error(`The stored Second Opinion Note at ${noteId} version ${noteVersion} does not carry that identity.`);
+    return note;
+  }
+
+  /**
+   * Record the implementer's decision and/or the outcome on a note's next
+   * version (#357 phase 2). Each field is written once: a note whose decision is
+   * already recorded cannot be re-decided here, and the cited version stays
+   * exactly as it was.
+   */
+  completeSecondOpinionNote(noteId: string, completion: { decision?: SecondOpinionNote['decision']; outcome?: SecondOpinionNote['outcome'] }): { note: SecondOpinionNote; sha256: string } {
+    const latest = this.readSecondOpinionNote(noteId);
+    if (completion.decision && latest.decision) throw new Error(`Second Opinion Note ${noteId} already records its implementer decision; it cannot be recorded twice.`);
+    if (completion.outcome && latest.outcome) throw new Error(`Second Opinion Note ${noteId} already records its outcome; it cannot be recorded twice.`);
+    if (!completion.decision && !completion.outcome) throw new Error(`Completing Second Opinion Note ${noteId} requires a decision, an outcome, or both.`);
+    const next: SecondOpinionNote = { ...latest, noteVersion: latest.noteVersion + 1, ...(completion.decision ? { decision: completion.decision } : {}), ...(completion.outcome ? { outcome: completion.outcome } : {}) };
+    const { sha256 } = this.saveSecondOpinionNote(next);
+    return { note: next, sha256 };
+  }
+
   /** The versions of a Review Record this store holds, oldest first; empty when the record is unknown. */
   listReviewRecordVersions(recordId: string): number[] {
     if (!REVIEW_RECORD_ID.test(recordId)) throw new Error(`Invalid Review Record id: ${recordId}`);
@@ -579,6 +747,35 @@ export class RunStore {
     renameSync(`${target}.tmp`, target);
     chmodSync(target, 0o600);
     return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /**
+   * Append one entry to a run's failure log (#357 phase 1): occurrences and
+   * resolutions in the order they happened, owner-only, each entry's signature
+   * key verified against its signature before anything is written.
+   */
+  appendFailureEntry(runId: string, entry: FailureLogEntry): string {
+    assertContract('FailureLogEntry', entry);
+    if (entry.signatureKey !== failureSignatureKey(entry.signature)) throw new Error(`Failure log entry for run ${runId} carries a signature key that does not match its signature.`);
+    if (entry.kind === 'occurrence' && !entry.attempt) throw new Error('A failure occurrence must record what was attempted.');
+    if (entry.kind === 'resolution' && !entry.note) throw new Error('A failure resolution must record the note that confirmed the fix.');
+    const target = join(this.runDirectory(runId), 'failures.jsonl');
+    appendFileSync(target, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+    chmodSync(target, 0o600);
+    return target;
+  }
+
+  /** Read a run's failure log back (empty when the run recorded no failures), every entry contract- and key-checked. */
+  readFailureEntries(runId: string): FailureLogEntry[] {
+    const target = join(this.root, safeRunDirectoryName(runId), 'failures.jsonl');
+    if (!existsSync(target)) return [];
+    const text = readStoredText(target, MAX_FAILURE_LOG_BYTES, `Failure log for run ${runId}`);
+    return text.split('\n').filter((line) => line.trim()).map((line) => {
+      const entry = JSON.parse(line) as FailureLogEntry;
+      assertContract('FailureLogEntry', entry);
+      if (entry.signatureKey !== failureSignatureKey(entry.signature)) throw new Error(`Failure log entry for run ${runId} carries a signature key that does not match its signature.`);
+      return entry;
+    });
   }
 
   /** Read a run's stored gate decision back, verified against the digest a manifest recorded when one is given. */
