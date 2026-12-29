@@ -180,7 +180,6 @@ export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[
   if (!results.length) return { decision: 'human_required', rationale: 'No assignment produced a result, so nothing was built, reviewed or validated.', evidenceIds };
   if (results.some((r) => r.status === 'awaiting_external')) return { decision: 'human_required', rationale: 'One or more assignments require an external/manual platform step.', evidenceIds };
   if (approvals.some((record) => record.status !== 'approved')) return { decision: 'human_required', rationale: 'A required pre-action approval was missing, denied, expired or invalidated by a context change; those actions were not performed.', evidenceIds };
-  if (reviewGate?.decision === 'block') return { decision: 'changes_required', rationale: `The review gate blocks this run: ${reviewGate.reasons.join(' ')}`, evidenceIds };
   if (results.some((r) => r.recommendation === 'human_required')) return { decision: 'human_required', rationale: 'An assignment needs a person to review it before merge, for example commits the agent made itself, which Code Conductor did not approve, or Git configuration changed during the run.', evidenceIds };
   if (results.some((r) => r.status === 'failed' || r.status === 'blocked' || r.status === 'cancelled')) return { decision: 'changes_required', rationale: 'One or more agent assignments failed, were blocked or were cancelled.', evidenceIds };
   if (blockingGateFailure(gates)) return { decision: 'changes_required', rationale: 'A blocking deterministic gate failed.', evidenceIds };
@@ -188,6 +187,9 @@ export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[
   if (results.some((r) => r.recommendation === 'changes_required')) return { decision: 'changes_required', rationale: 'An assignment recommends changes before merge.', evidenceIds };
   if (!gates.some((g) => g.blocking && g.result.status === 'passed')) return { decision: 'changes_required', rationale: 'No blocking deterministic gate ran and passed; readiness requires at least one (AGENTS.md section 5).', evidenceIds };
   if (task.risk === 'R3' || task.risk === 'R4') return { decision: 'human_required', rationale: `${task.risk} policy requires explicit human approval.`, evidenceIds };
+  // The review gate is the last check before ready: it can hold a run open, but
+  // it never masks a stronger outcome above (a person required, a block, a failure).
+  if (reviewGate?.decision === 'block') return { decision: 'changes_required', rationale: `The review gate blocks this run: ${reviewGate.reasons.join(' ')}`, evidenceIds };
   return { decision: 'ready', rationale: 'Required assignments completed and blocking deterministic gates passed.', evidenceIds };
 }
 
