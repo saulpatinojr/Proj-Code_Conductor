@@ -8,6 +8,7 @@ export { buildUsageLedger, callDurationMs, ledgerBillingFor, probeLedgerBilling,
 export { recordRepoMaps } from './repo-map.js';
 export { recordReviewRecords } from './review-record.js';
 export { runReviewScenarios, type ReviewPairFixture, type ReviewPairReadout, type ReviewScenario, type ReviewScenarioOutcome } from './review-pair.js';
+export { runSecondOpinions, recordAssignmentFailures, recordGateFailures, chooseSecondOpinionProvider, secondOpinionSlice, SECOND_OPINION_PREFERENCE, type SecondOpinionSummary, type StartSecondOpinionSeat } from './second-opinion.js';
 export { runMappingPair, type MappingPairArm, type MappingPairCost, type MappingPairFixture, type MappingPairReadout } from './paired-runs.js';
 export { importRunManifest, type ImportOptions, type ImportOutcome } from './import.js';
 export { prepareExecutionAssignment, verifyExecutionAssignment, type ReviewedExecutionAssignment } from './assignment-intake.js';
