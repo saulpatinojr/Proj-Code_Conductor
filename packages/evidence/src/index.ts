@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type FailureLogEntry, type FailureSignature, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type FailureLogEntry, type FailureSignature, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type SecondOpinionNote, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -256,6 +256,7 @@ export const MAX_REVIEW_RECORD_BYTES = 1024 * 1024;
 /** Repo Map ids, in the same shape as the other stored-artifact ids (HP-…, E-…). */
 const REPO_MAP_ID = /^RM-[A-Za-z0-9-]{8,80}$/;
 const REVIEW_RECORD_ID = /^RR-[A-Za-z0-9-]{8,80}$/;
+const SECOND_OPINION_ID = /^SO-[A-Za-z0-9-]{8,80}$/;
 /** Each stored tool-output stream is bounded on write and read (the gates' capture bound). */
 export const MAX_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const EVIDENCE_ID = /^E-[A-Za-z0-9-]{8,80}$/;
@@ -583,6 +584,78 @@ export class RunStore {
     const directory = join(this.root, '.review-records', recordId);
     ensurePrivateDirectory(directory);
     return directory;
+  }
+
+  /**
+   * The directory holding every stored version of one Second Opinion Note
+   * (#357 phase 2). Notes live cross-run under a reserved name, like records.
+   */
+  private secondOpinionDirectory(noteId: string): string {
+    if (!SECOND_OPINION_ID.test(noteId)) throw new Error(`Invalid Second Opinion Note id: ${noteId}`);
+    const directory = join(this.root, '.second-opinions', noteId);
+    ensurePrivateDirectory(directory);
+    return directory;
+  }
+
+  /** The versions of a Second Opinion Note this store holds, oldest first; empty when the note is unknown. */
+  listSecondOpinionVersions(noteId: string): number[] {
+    if (!SECOND_OPINION_ID.test(noteId)) throw new Error(`Invalid Second Opinion Note id: ${noteId}`);
+    const directory = join(this.root, '.second-opinions', noteId);
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory).map((name) => /^v(\d+)\.json$/.exec(name)?.[1]).filter((version): version is string => version !== undefined).map(Number).sort((a, b) => a - b);
+  }
+
+  /**
+   * Persist one version of a Second Opinion Note (owner-only), cross-run; a
+   * stored version is never overwritten. Beyond the contract, the store enforces
+   * the trigger's shape: the note's signature key must match its signature; the
+   * firing rests on at least two occurrences; a task-scoped note names its task;
+   * and a decision not to follow the opinion must carry its written reason.
+   */
+  saveSecondOpinionNote(note: SecondOpinionNote): { path: string; sha256: string } {
+    assertContract('SecondOpinionNote', note);
+    if (note.signatureKey !== failureSignatureKey(note.signature)) throw new Error(`Second Opinion Note ${note.noteId} carries a signature key that does not match its signature.`);
+    if (note.occurrences.length < 2) throw new Error(`Second Opinion Note ${note.noteId} rests on ${note.occurrences.length} occurrence(s); the trigger fires on the second.`);
+    if (note.scope === 'task' && !note.taskId) throw new Error(`Second Opinion Note ${note.noteId} is task-scoped but names no task.`);
+    if (note.decision && !note.decision.followed && !note.decision.reason) throw new Error(`Second Opinion Note ${note.noteId} records a decision not to follow the opinion without the written reason; declining silently is not an option.`);
+    const target = join(this.secondOpinionDirectory(note.noteId), `v${note.noteVersion}.json`);
+    if (existsSync(target)) throw new Error(`Second Opinion Note ${note.noteId} version ${note.noteVersion} is already stored; stored note versions are never overwritten.`);
+    const text = `${JSON.stringify(note, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REVIEW_RECORD_BYTES) throw new Error(`Second Opinion Note ${note.noteId} version ${note.noteVersion} exceeds ${MAX_REVIEW_RECORD_BYTES} bytes.`);
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /** Read a stored Second Opinion Note version back (the latest by default), digest-verified when a digest is given. */
+  readSecondOpinionNote(noteId: string, options: { noteVersion?: number; sha256?: string } = {}): SecondOpinionNote {
+    const versions = this.listSecondOpinionVersions(noteId);
+    const noteVersion = options.noteVersion ?? versions.at(-1);
+    if (noteVersion === undefined) throw new Error(`No stored version of Second Opinion Note ${noteId} exists in this store.`);
+    if (!versions.includes(noteVersion)) throw new Error(`Second Opinion Note ${noteId} version ${noteVersion} is not stored in this store.`);
+    const text = readStoredText(join(this.root, '.second-opinions', noteId, `v${noteVersion}.json`), MAX_REVIEW_RECORD_BYTES, `Second Opinion Note ${noteId} version ${noteVersion}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Second Opinion Note ${noteId} version ${noteVersion} does not match the digest recorded for it.`);
+    const note = JSON.parse(text) as SecondOpinionNote;
+    assertContract('SecondOpinionNote', note);
+    if (note.noteId !== noteId || note.noteVersion !== noteVersion) throw new Error(`The stored Second Opinion Note at ${noteId} version ${noteVersion} does not carry that identity.`);
+    return note;
+  }
+
+  /**
+   * Record the implementer's decision and/or the outcome on a note's next
+   * version (#357 phase 2). Each field is written once: a note whose decision is
+   * already recorded cannot be re-decided here, and the cited version stays
+   * exactly as it was.
+   */
+  completeSecondOpinionNote(noteId: string, completion: { decision?: SecondOpinionNote['decision']; outcome?: SecondOpinionNote['outcome'] }): { note: SecondOpinionNote; sha256: string } {
+    const latest = this.readSecondOpinionNote(noteId);
+    if (completion.decision && latest.decision) throw new Error(`Second Opinion Note ${noteId} already records its implementer decision; it cannot be recorded twice.`);
+    if (completion.outcome && latest.outcome) throw new Error(`Second Opinion Note ${noteId} already records its outcome; it cannot be recorded twice.`);
+    if (!completion.decision && !completion.outcome) throw new Error(`Completing Second Opinion Note ${noteId} requires a decision, an outcome, or both.`);
+    const next: SecondOpinionNote = { ...latest, noteVersion: latest.noteVersion + 1, ...(completion.decision ? { decision: completion.decision } : {}), ...(completion.outcome ? { outcome: completion.outcome } : {}) };
+    const { sha256 } = this.saveSecondOpinionNote(next);
+    return { note: next, sha256 };
   }
 
   /** The versions of a Review Record this store holds, oldest first; empty when the record is unknown. */
