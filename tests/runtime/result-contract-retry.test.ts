@@ -66,6 +66,7 @@ describe('the result contract in the prompt, and a retry that knows why it was r
     const temp = mkdtempSync(join(tmpdir(), 'cc-contract-retry-'));
     temps.push(temp);
     const reviewer = new LearningReviewer('claude', 'anthropic');
+    reviewer.emitReviewRecord = true;
     const outcome = await executeTask(resolve('.'), createTask('R1 with a reviewer that learns the contract', 'R1', resolve('.')), {
       execute: true, adapters: new Map<string, HarnessAdapter>([['codex', new WritingAdapter('codex', 'openai')], ['claude', reviewer]]), store: new RunStore(temp), worktrees: new SandboxWorktrees(temp),
       gateExecutor: () => ({ status: 0, stdout: 'ok', stderr: '' }), isHarnessTrusted: () => true, approver: approveAll,

@@ -6,7 +6,15 @@ import { WorktreeManager, type WorktreeHandle } from '../../packages/git/src/ind
 
 // Shared doubles for runtime execution suites. Adapters are fakes; worktrees are
 // real linked worktrees of a throwaway repository, never the checkout under test.
+let fixtureRecordCounter = 0;
 export class FakeAdapter implements HarnessAdapter {
+  /**
+   * When true, a reviewer result also carries a current, closed Review Record —
+   * the evidence the done gate (#351) asks of the seat whose review covers the
+   * run. Suites whose happy path ends at ready opt in; suites testing the
+   * gate's refusal leave it off.
+   */
+  emitReviewRecord = false;
   constructor(
     public id: string,
     public provider: string,
@@ -16,7 +24,18 @@ export class FakeAdapter implements HarnessAdapter {
   available(): boolean { return true; }
   version(): string { return 'fake-1.0.0'; }
   async execute(request: HarnessExecutionRequest): Promise<HarnessExecutionOutcome> {
-    const payload = { status: 'completed', changes: request.assignment.role === 'builder' ? ['fake.txt'] : [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: request.assignment.role === 'reviewer' ? 'ready' : 'review' };
+    const payload: Record<string, unknown> = { status: 'completed', changes: request.assignment.role === 'builder' ? ['fake.txt'] : [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: request.assignment.role === 'reviewer' ? 'ready' : 'review' };
+    if (this.emitReviewRecord && request.assignment.role === 'reviewer') {
+      payload.reviewRecord = {
+        version: 1, recordId: `RR-fixture-${this.id}-${++fixtureRecordCounter}`, recordVersion: 1,
+        scope: 'run', round: 1,
+        changeSet: { commit: git(request.cwd, 'rev-parse', 'HEAD') },
+        reviewer: { agentId: request.assignment.agentId, role: 'reviewer', harness: this.id, provider: this.provider },
+        independence: { statement: 'Fixture reviewer; implemented nothing in this run.' },
+        checkInputs: [{ kind: 'diff', summary: 'Fixture review of the change set' }],
+        findings: [], createdAt: new Date().toISOString(),
+      };
+    }
     // The final message, as a real adapter extracts it from the client's machine-readable output.
     const message = `CC_RESULT_JSON:${JSON.stringify(payload)}\n`;
     return { harness: this.id, surface: this.executionSurface, command: this.command ?? 'fake', args: [], exitCode: 0, signal: null, stdout: message, message, stderr: '', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), timedOut: false };
