@@ -9,6 +9,7 @@ import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { recordRepoMaps } from './repo-map.js';
 import { recordReviewRecords } from './review-record.js';
+import { recordAssignmentFailures, recordGateFailures, runSecondOpinions } from './second-opinion.js';
 import { RunStore, decideReviewGate, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
@@ -84,7 +85,8 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     ...RESULT_CONTRACT,
     ...(assignment.role === 'mapper' ? ['For this mapping assignment the result object MUST also carry repoMap: the Repo Map in the Repo Map schema (version 1) — mapId of the form RM-<yyyymmdd>-<short-slug>, mapVersion, scope, createdAt, sourceState (the commit you read and whether the working tree was clean), entries (each with kind, path, summary and a confidence mark), and challenges (empty unless the task named challenges). Input filtering for this seat: the objective above and the repository are your only inputs; do not open .env files, credential or key material, or content unrelated to the mapping question, and never copy a secret value into the map.'] : []),
     ...(assignment.role === 'run_reviewer' ? ['For this run-review assignment the result object MUST also carry reviewRecord: the Review Record in the Review Record schema (version 1) at run scope — recordId of the form RR-<yyyymmdd>-<short-slug>, recordVersion, scope run, round, changeSet (the commit and tree of the final integrated change set you reviewed), reviewer (your agent, role, harness and provider), independence (what you did not touch in this run, and anything you contributed that you therefore could not independently verify), checkInputs (the automated checks you relied on) and findings (each with a class of blocking, non-blocking or informational). Review only the integration seams; do not re-review every line.'] : []),
-    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}${assignment.role === 'run_reviewer' ? ' and reviewRecord (the Review Record, for this run-review assignment)' : ''}.`,
+    ...(assignment.role === 'second_opinion' ? ['For this second-opinion assignment the result object MUST also carry secondOpinion: an object with diagnosis (why the same error happened twice, in your own terms) and recommendation (the one next move you recommend). Work only from the error slice in this prompt; do not implement anything.'] : []),
+    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}${assignment.role === 'run_reviewer' ? ' and reviewRecord (the Review Record, for this run-review assignment)' : ''}${assignment.role === 'second_opinion' ? ' and secondOpinion (your diagnosis and recommendation, for this second-opinion assignment)' : ''}.`,
   ].join('\n');
 }
 
@@ -622,6 +624,10 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         } catch (error) { lastError = error; }
       }
       result ??= { taskId: task.id, assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, ...(assignment.surface ? { surface: assignment.surface } : {}), billingChannel: assignment.billingChannel, status: 'failed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [lastError instanceof Error ? lastError.message : 'Harness execution failed after bounded retry.'], recommendation: 'changes_required' };
+      // The stuck trigger's raw material (#357 phase 3): this assignment's failed
+      // attempts, recorded as failure occurrences while the run executes, so the
+      // trigger can judge whether the same error has now happened twice.
+      try { recordAssignmentFailures(store, plan.runId, assignment, [lastFailure, result].filter((entry): entry is AgentResult => entry !== undefined), new Date().toISOString()); } catch { /* Occurrence recording never breaks the run. */ }
       // This seat's ledger entry (#342 phase 1): the official client's own status probe
       // establishes the billing class where it recognises one (D-065), the assignment's
       // configured channel otherwise.
@@ -831,6 +837,39 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     // results; a reserved run-level reviewer that produced no run-scoped record is
     // blocked there, not silently accepted.
     recordReviewRecords(store, plan.runId, manifest.results, manifest, manifest.planReview?.runReview?.state);
+    // The stuck trigger (#357 phase 3): failed gates join the failure log, then
+    // every signature the trigger is due on is judged — an outside provider that
+    // held no seat in this run gives a read-only second opinion from the error
+    // slice, stored as a Second Opinion Note. The seat starts through the same
+    // approval-bound path as any other start in this run.
+    try { recordGateFailures(store, plan.runId, manifest.gates, new Date().toISOString()); } catch { /* Occurrence recording never breaks the run. */ }
+    await runSecondOpinions({
+      task, plan, manifest, store, adapters,
+      startSeat: async (seat, slice) => {
+        const seatAdapter = adapters.get(seat.harness);
+        const blocked = (blocker: string): AgentResult => ({ taskId: task.id, assignmentId: seat.id, agentId: seat.agentId, role: seat.role, stance: seat.stance, provider: seat.provider, harness: seat.harness, ...(seat.surface ? { surface: seat.surface } : {}), billingChannel: seat.billingChannel, status: 'blocked', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [blocker], recommendation: 'human_required' });
+        if (!seatAdapter) return blocked(`No adapter is installed for harness ${seat.harness}; the second-opinion seat was not started.`);
+        const prompt = assignmentPrompt(task, seat, undefined, roleInstructions(root, seat.role), undefined, slice);
+        const recipient = `${seat.provider}/${seat.harness}@${seat.surface ?? seatAdapter.executionSurface}`;
+        const seatApproval = await authorize((): ApprovalRequest[] => {
+          const state = workingTreeState(root);
+          const bound = { runId: plan.runId, taskId: task.id, assignmentId: seat.id, repository: root, revision: state.revision, recipient };
+          return [
+            { ...bound, action: 'local_execution', bindings: { attempt: '1', tree: state.tree, argv: sha256(JSON.stringify([seatAdapter.command ?? 'platform'])), surface: seat.surface ?? seatAdapter.executionSurface, authority: seat.authority.join(','), billingChannel: seat.billingChannel }, summary: `Start \`${seatAdapter.command ?? 'platform'}\` (${seat.surface ?? seatAdapter.executionSurface}, ${seat.billingChannel}) as second_opinion with authority ${seat.authority.join(', ')} in ${root}.` },
+            { ...bound, action: 'context_disclosure', bindings: { attempt: '1', tree: state.tree, prompt: sha256(prompt), promptBytes: String(Buffer.byteLength(prompt, 'utf8')) }, summary: `Disclose the ${Buffer.byteLength(prompt, 'utf8')}-byte error-slice prompt to ${recipient}, running in ${root} at ${state.revision.slice(0, 12)}. The slice carries the repeated error and its occurrences only, not the run history.` },
+          ];
+        });
+        if (!seatApproval.approved) return blocked(`${seatApproval.blocker} The second-opinion seat was not started.`);
+        const outcome = await seatAdapter.execute({ task, assignment: seat, cwd: root, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        const parsed = parseAgentResult(seat, outcome);
+        if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `The ${seat.harness} client ${processEnding(seat.harness, outcome)} after reporting completion; its opinion is not trusted.`];
+        }
+        return parsed;
+      },
+    });
     // The done gate (#351 phase 4): judge the stored records against the final
     // integrated change set — the shared repository HEAD plus the tips of the
     // run's modifying worktrees — and store the decision as this run's artifact.
