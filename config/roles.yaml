@@ -106,6 +106,19 @@ roles:
       - Never implement, map or task-review in a run where you hold the run-level reservation, and never modify code in any run.
       - Classify every finding; a blocking finding means the run cannot close until it is fixed or waived by the proper authority.
 
+  second_opinion:
+    preferred_harnesses: [kiro, copilot, claude, codex, antigravity]
+    stance: critical
+    may_modify_code: false
+    may_review: true
+    may_approve: false
+    may_merge: false
+    instructions:
+      - You are the outside second opinion on one repeated error; you held no other seat in this run and you change nothing.
+      - Work only from the error slice you are given, meaning the error, its occurrences, what changed between the attempts, and the relevant code and spec sections; say plainly what you could not verify from the slice.
+      - Return secondOpinion in the result, with your diagnosis of why the same error happened twice and the one next move you recommend, in your own terms.
+      - Never implement the fix yourself; if your diagnosis is right, the implementer implements it.
+
   challenger:
     preferred_harnesses: [claude, codex, antigravity, kiro]
     stance: critical
