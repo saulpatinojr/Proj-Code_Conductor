@@ -9,11 +9,12 @@ import { executeTask, type ExecuteOptions, type ExecuteOutcome } from './execute
  * The stuck trigger's paired fixture (#357 phase 4): the same scripted failure
  * run through scripted seats, varying only what surrounds the trigger — an
  * outside provider available or not, the error happening twice or once — so the
- * readout shows the trigger's judgement in each case. The two fired scenarios
- * also continue past the run: the implementer's decision and the outcome are
- * recorded on the note's next version through the store's completion API, one
- * following the opinion and one declining it with the written reason the design
- * requires.
+ * readout shows the trigger's judgement in each case. In the two fired
+ * scenarios the run itself continues (#365 phase 1): the failed assignment is
+ * re-run with the opinion, and the note's next version — written by the
+ * runtime, from the re-run's record — carries the implementer's decision,
+ * one following the opinion and one declining it with the written reason the
+ * design requires. The readout reports that completed note.
  *
  * These are scripted fixture runs with fake seats, labelled as such in the
  * readout. They demonstrate the trigger's mechanics; they are not evidence
@@ -78,19 +79,14 @@ export async function runSecondOpinionScenarios(
       summary.provider = note.provider.provider;
       summary.occurrences = note.occurrences.length;
       summary.kind = note.kind;
-      if (scenario === 'fired-followed' || scenario === 'fired-declined') {
-        // Continue past the run: the implementer acts on the opinion (or declines
-        // it, with the reason written down), and the outcome is recorded — the
-        // note's next version, the cited version untouched.
-        const completion = scenario === 'fired-followed'
-          ? { decision: { followed: true }, outcome: { cleared: true, note: 'The reader now reads the field as a string; the error has not recurred.' } }
-          : { decision: { followed: false, reason: 'The coercion is load-bearing for the v1 reader still in this run; pinning the schema version instead.' }, outcome: { cleared: true, note: 'Error cleared by pinning the schema version, not by the recommended change.' } };
-        const completed = options.store.completeSecondOpinionNote(reference.noteId, completion);
+      if ((scenario === 'fired-followed' || scenario === 'fired-declined') && note.decision && note.outcome) {
+        // The runtime acted on the opinion during the run (#365 phase 1) and
+        // completed the note from the re-run's record; report what it wrote.
         summary.afterCompletion = {
-          noteVersion: completed.note.noteVersion,
-          followed: completed.note.decision!.followed,
-          ...(completed.note.decision?.reason ? { reason: completed.note.decision.reason } : {}),
-          cleared: completed.note.outcome!.cleared,
+          noteVersion: note.noteVersion,
+          followed: note.decision.followed,
+          ...(note.decision.reason ? { reason: note.decision.reason } : {}),
+          cleared: note.outcome.cleared,
         };
       }
     }
@@ -100,7 +96,7 @@ export async function runSecondOpinionScenarios(
     version: 1,
     fixture: { taskId: fixture.task.id, objective: fixture.task.objective, risk: fixture.task.risk },
     scenarios: summaries,
-    note: 'Scripted fixture runs with fake seats: they demonstrate the stuck trigger\'s mechanics (firing on the second occurrence, escalating instead of reusing an involved provider, staying silent on a single failure, and recording follow-or-explain on the note). They are not evidence about live seats; any success bar is the owner\'s to set.',
+    note: 'Scripted fixture runs with fake seats: they demonstrate the stuck trigger\'s mechanics (firing on the second occurrence, escalating instead of reusing an involved provider, staying silent on a single failure) and, since #365, the runtime acting on the opinion and recording follow-or-explain on the note. They are not evidence about live seats; any success bar is the owner\'s to set.',
   };
   return { readout, outcomes };
 }
