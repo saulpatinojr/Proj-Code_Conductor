@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertContract, type FailureLogEntry, type FailureSignature, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunManifest, type SecondOpinionNote, type UsageLedger } from '@code-conductor/schemas';
+import { assertContract, type FailureLogEntry, type FailureSignature, type HandoffPacket, type PlanRunReview, type RepoMap, type RepoMapChallenge, type RepoMapSourceState, type ReviewFindingClass, type ReviewGateDecision, type ReviewRecord, type RiskClass, type RunCostProviderLine, type RunCostReport, type RunCostSeatLine, type RunManifest, type SecondOpinionNote, type UsageLedger } from '@code-conductor/schemas';
 
 /** What a staleness judgement found: `current`, or `stale` with the parts of the source state that differ. */
 export interface RepoMapStaleness { state: 'current' | 'stale'; differs: Array<'commit' | 'clean'> }
@@ -99,6 +99,71 @@ export function staleReviewRecords(records: ReviewRecord[], currentByScope: Part
     if (staleness.state === 'stale') stale.push({ record, staleness });
   }
   return stale;
+}
+
+/**
+ * The per-run cost report (Mechanic 5; #368 phase 1): a pure build over the run's
+ * stored records — its usage ledger, its Review Records, and the Second Opinion
+ * Notes its manifest binds — so the same report can be regenerated for any past
+ * run. The design's honesty rules are structural here: subscription and local
+ * seats never carry a money figure (no share of a subscription price is allocated,
+ * ruling 5a); a charge appears only where a metered client's own protocol
+ * reported one, labelled with its basis; billing classes are totalled apart,
+ * never blended; and usage a seat ran without a ledger entry is named in
+ * `seatsMissingUsage` with the totals marked partial — a gap is shown, never
+ * silently estimated over. The report informs decisions; it never gates a run.
+ */
+export function buildRunCostReport(input: { manifest: RunManifest; ledger?: UsageLedger; reviewRecords?: readonly ReviewRecord[]; generatedAt: string }): RunCostReport {
+  const { manifest } = input;
+  const seats: RunCostSeatLine[] = (input.ledger?.entries ?? []).map((entry) => {
+    const tokensPartial = entry.tokens === undefined || /Tokens reported for \d+ of \d+ calls/.test(entry.note ?? '');
+    return {
+      assignmentId: entry.assignmentId, agentId: entry.agentId, role: entry.role, provider: entry.provider, harness: entry.harness,
+      billing: entry.billing, calls: entry.calls, wallClockMs: entry.wallClockMs,
+      ...(entry.tokens ? { tokens: entry.tokens } : {}),
+      ...(entry.credits ? { credits: entry.credits } : {}),
+      tokensPartial,
+      ...(entry.billing === 'api' && entry.protocolUsage?.cost ? { reportedCharge: { amount: entry.protocolUsage.cost.amount, currency: entry.protocolUsage.cost.currency, basis: 'reported by the client protocol for this seat\'s calls' } } : {}),
+    };
+  });
+  const providers = new Map<string, RunCostProviderLine>();
+  for (const seat of seats) {
+    const key = `${seat.provider}/${seat.billing}`;
+    const line = providers.get(key) ?? { provider: seat.provider, billing: seat.billing, calls: 0, wallClockMs: 0, tokensIn: 0, tokensOut: 0, tokensPartial: false, reportedCharges: [] };
+    line.calls += seat.calls;
+    line.wallClockMs += seat.wallClockMs;
+    line.tokensIn += seat.tokens?.input ?? 0;
+    line.tokensOut += seat.tokens?.output ?? 0;
+    line.tokensPartial = line.tokensPartial || seat.tokensPartial;
+    if (seat.reportedCharge) line.reportedCharges.push(seat.reportedCharge);
+    providers.set(key, line);
+  }
+  const ledgered = new Set(seats.map((seat) => seat.assignmentId));
+  const seatsMissingUsage = manifest.results
+    .filter((result) => result.status !== 'blocked' && !ledgered.has(result.assignmentId))
+    .map((result) => result.agentId);
+  const report: RunCostReport = {
+    version: 1,
+    runId: manifest.runId,
+    taskId: manifest.task.id,
+    risk: manifest.task.risk,
+    generatedAt: input.generatedAt,
+    seats,
+    providers: [...providers.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.billing.localeCompare(b.billing)),
+    totals: {
+      calls: seats.reduce((sum, seat) => sum + seat.calls, 0),
+      wallClockMs: seats.reduce((sum, seat) => sum + seat.wallClockMs, 0),
+      tokensIn: seats.reduce((sum, seat) => sum + (seat.tokens?.input ?? 0), 0),
+      tokensOut: seats.reduce((sum, seat) => sum + (seat.tokens?.output ?? 0), 0),
+      partial: seatsMissingUsage.length > 0 || seats.some((seat) => seat.tokensPartial),
+      seatsMissingUsage: [...new Set(seatsMissingUsage)],
+    },
+    reviewRounds: (input.reviewRecords ?? []).reduce((max, record) => Math.max(max, record.round), 0),
+    secondOpinions: manifest.secondOpinions?.length ?? 0,
+    note: 'Built from the run\'s stored usage ledger, Review Records and Second Opinion Notes. Subscription and local seats show tokens and time only — no share of a subscription price is allocated to a run. A charge appears only where a metered client\'s own protocol reported one, with its basis stated. Totals with missing usage are marked partial and name the seats.',
+  };
+  assertContract('RunCostReport', report);
+  return report;
 }
 
 /**
@@ -786,6 +851,35 @@ export class RunStore {
     assertContract('ReviewGateDecision', decision);
     if (decision.runId !== runId) throw new Error(`The stored review gate decision at run ${runId} does not carry that run id.`);
     return decision;
+  }
+
+  /**
+   * Persist a run's cost report (owner-only), in the run's own directory
+   * (#368 phase 1). A run's report is stored once, at its close; a stored
+   * report is never overwritten — the figures can always be rebuilt from the
+   * run's records, but the stored artifact stands as produced.
+   */
+  saveCostReport(report: RunCostReport): { path: string; sha256: string } {
+    assertContract('RunCostReport', report);
+    const target = join(this.root, safeRunDirectoryName(report.runId), 'cost-report.json');
+    if (existsSync(target)) throw new Error(`Cost report for run ${report.runId} is already stored; stored reports are never overwritten.`);
+    const text = `${JSON.stringify(report, null, 2)}\n`;
+    if (Buffer.byteLength(text) > MAX_REVIEW_RECORD_BYTES) throw new Error(`Cost report for run ${report.runId} exceeds ${MAX_REVIEW_RECORD_BYTES} bytes.`);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(`${target}.tmp`, text, { encoding: 'utf8', mode: 0o600 });
+    renameSync(`${target}.tmp`, target);
+    chmodSync(target, 0o600);
+    return { path: target, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+
+  /** Read a run's stored cost report back, verified against the digest a manifest recorded when one is given. */
+  readCostReport(runId: string, options: { sha256?: string } = {}): RunCostReport {
+    const text = readStoredText(join(this.root, safeRunDirectoryName(runId), 'cost-report.json'), MAX_REVIEW_RECORD_BYTES, `Cost report for run ${runId}`);
+    if (options.sha256 !== undefined && createHash('sha256').update(text).digest('hex') !== options.sha256) throw new Error(`Cost report for run ${runId} does not match the digest recorded for it.`);
+    const report = JSON.parse(text) as RunCostReport;
+    assertContract('RunCostReport', report);
+    if (report.runId !== runId) throw new Error(`The stored cost report at run ${runId} does not carry that run id.`);
+    return report;
   }
 
   /**
