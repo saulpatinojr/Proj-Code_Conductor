@@ -15,11 +15,14 @@ import type { TaskPlan } from './planner.js';
  * does a firing with no unused provider available — an involved provider is
  * never reused under the second-opinion label.
  *
- * Scope of this phase: within one executeTask pass the trigger detects, seeks
- * and records the opinion. The implementer's decision and the outcome are
- * recorded on the note's next version through the store's completion API when
- * the implementer acts on the opinion; the runtime does not re-run the failed
- * assignment inside the same pass.
+ * Closing the loop (#365 phase 1): when the caller supplies `actOnOpinion`,
+ * a firing does not end at the stored note. The failed assignment is re-run
+ * once with the opinion in its prompt; the re-run's result replaces the failed
+ * result in the manifest, its stated decision (followed, or not followed with
+ * the written reason) and the judged outcome (whether the repeated error
+ * cleared) are recorded on the note's next version through the store's
+ * completion API, and a signature that recurs anyway escalates to a human.
+ * Without the callback, a firing ends at the stored note, as before.
  */
 
 /** Record one settled assignment's failures as occurrences: its failed first attempt (when it was retried) and its final result. */
@@ -74,10 +77,20 @@ export function secondOpinionSlice(note: { signature: SecondOpinionNote['signatu
   ].join('\n');
 }
 
-export interface SecondOpinionSummary { fired: string[]; escalated: string[]; notFired: string[] }
+export interface SecondOpinionSummary { fired: string[]; escalated: string[]; notFired: string[]; acted: string[] }
 
 /** Starts the seat for one firing, through the caller's approval-bound path; returns the seat's parsed result. */
 export type StartSecondOpinionSeat = (assignment: AgentAssignment, slice: string) => Promise<AgentResult>;
+
+/**
+ * Re-runs the failed assignment once with the opinion in its prompt (#365
+ * phase 1), through the caller's approval-bound path; returns the re-run's
+ * parsed result, or undefined when the re-run could not be started at all.
+ * A blocked result means the re-run never executed (for example its start was
+ * not approved) — the note then stays open rather than recording an outcome
+ * for work that did not happen.
+ */
+export type ActOnSecondOpinion = (assignment: AgentAssignment, note: SecondOpinionNote) => Promise<AgentResult | undefined>;
 
 export async function runSecondOpinions(input: {
   task: TaskEnvelope;
@@ -86,11 +99,12 @@ export async function runSecondOpinions(input: {
   store: RunStore;
   adapters: ReadonlyMap<string, HarnessAdapter>;
   startSeat: StartSecondOpinionSeat;
+  actOnOpinion?: ActOnSecondOpinion;
   at?: string;
 }): Promise<SecondOpinionSummary> {
   const { task, plan, manifest, store } = input;
   const at = input.at ?? new Date().toISOString();
-  const summary: SecondOpinionSummary = { fired: [], escalated: [], notFired: [] };
+  const summary: SecondOpinionSummary = { fired: [], escalated: [], notFired: [], acted: [] };
   const journal = (type: string, message: string, data?: Record<string, unknown>) => {
     try { store.appendEvent({ at, runId: plan.runId, type, message, ...(data ? { data } : {}) }); } catch { /* The journal is best-effort here; the note is the record. */ }
   };
@@ -163,6 +177,52 @@ export async function runSecondOpinions(input: {
       manifest.secondOpinions = [...(manifest.secondOpinions ?? []), { noteId: note.noteId, noteVersion: note.noteVersion, scope: note.scope, sha256: stored.sha256 }];
       journal('second_opinion.recorded', `Second opinion on ${state.signature.operation} recorded from ${choice.provider}/${choice.harness}: ${result.secondOpinion.recommendation}`, { signatureKey: state.signatureKey, noteId: note.noteId });
       summary.fired.push(state.signatureKey);
+      // Closing the loop (#365 phase 1): re-run the failed assignment once
+      // with the opinion in its prompt, then record the implementer's
+      // decision and the outcome on the note's next version. A failure to act
+      // never unmakes the firing — the stored note stands either way.
+      if (input.actOnOpinion) {
+        try {
+          const rerun = await input.actOnOpinion(failing, note);
+          if (rerun && rerun.status !== 'blocked') {
+            const index = manifest.results.map((entry) => entry.assignmentId).lastIndexOf(failing.id);
+            if (index >= 0) manifest.results[index] = rerun;
+            else manifest.results = [...manifest.results, rerun];
+            let cleared = true;
+            const seen = new Set<string>();
+            for (const blocker of rerun.blockers) {
+              const signature = signatureFromBlocker(failing.agentId, blocker);
+              const key = failureSignatureKey(signature);
+              if (key === state.signatureKey) cleared = false;
+              if (rerun.status !== 'failed') continue;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              store.appendFailureEntry(plan.runId, failureLogEntry({
+                kind: 'occurrence', signature, at,
+                attempt: `opinion-driven re-run of ${failing.agentId} ended ${rerun.status}: ${blocker}`,
+                changedSincePrevious: 'the assignment was re-run with the second opinion in its prompt',
+              }));
+            }
+            const stated = rerun.secondOpinionDecision && rerun.secondOpinionDecision.noteId === note.noteId ? rerun.secondOpinionDecision : undefined;
+            if (!stated) journal('second_opinion.decision_missing', `The opinion-driven re-run of ${failing.agentId} stated no decision on ${note.noteId}; the note records the outcome only.`, { signatureKey: state.signatureKey, noteId: note.noteId });
+            const completed = store.completeSecondOpinionNote(note.noteId, {
+              ...(stated ? { decision: { followed: stated.followed, ...(stated.reason ? { reason: stated.reason } : {}) } } : {}),
+              outcome: { cleared, note: cleared ? 'The repeated error did not recur in the opinion-driven re-run.' : 'The repeated error recurred in the opinion-driven re-run.' },
+            });
+            manifest.secondOpinions = (manifest.secondOpinions ?? []).map((reference) => (reference.noteId === note.noteId ? { ...reference, noteVersion: completed.note.noteVersion, sha256: completed.sha256 } : reference));
+            journal('second_opinion.acted', `The opinion on ${state.signature.operation} was acted on: ${failing.agentId} re-ran with it, ${stated ? (stated.followed ? 'followed the recommendation' : 'declined it with the reason on the note') : 'stated no decision'}, and the error ${cleared ? 'cleared' : 'recurred'}.`, { signatureKey: state.signatureKey, noteId: note.noteId, followed: stated?.followed, cleared });
+            summary.acted.push(state.signatureKey);
+            if (!cleared) {
+              journal('second_opinion.escalated', `The error ${state.signature.operation} recurred after the opinion-driven re-run; escalating to a human instead of seeking another opinion.`, { signatureKey: state.signatureKey, noteId: note.noteId });
+              summary.escalated.push(state.signatureKey);
+            }
+          } else if (rerun) {
+            journal('second_opinion.rerun_blocked', `The opinion-driven re-run of ${failing.agentId} was blocked before it executed; note ${note.noteId} stays open.`, { signatureKey: state.signatureKey, noteId: note.noteId });
+          }
+        } catch (error) {
+          journal('second_opinion.act_failed', `Acting on the second opinion for ${state.signature.operation} failed (${error instanceof Error ? error.message : String(error)}); the stored note stands at version 1.`, { signatureKey: state.signatureKey, noteId: note.noteId });
+        }
+      }
     } catch (error) {
       journal('second_opinion.failed', `The second opinion on ${state.signature.operation} could not be stored (${error instanceof Error ? error.message : String(error)}).`, { signatureKey: state.signatureKey });
       summary.notFired.push(state.signatureKey);

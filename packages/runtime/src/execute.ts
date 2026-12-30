@@ -914,6 +914,48 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         }
         return parsed;
       },
+      // Closing the loop (#365 phase 1): the failed assignment is re-run once
+      // with the opinion in its prompt, through the same approval-bound start
+      // as the opinion seat itself. The re-run runs in the assignment's own
+      // worktree when it had one — they are still standing at this point in
+      // the pass — and its prompt instructs it to state its decision on the
+      // opinion in its result, so the note can be completed from the record.
+      actOnOpinion: async (assignment, note) => {
+        const rerunAdapter = adapters.get(assignment.harness);
+        const blocked = (blocker: string): AgentResult => ({ taskId: task.id, assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, ...(assignment.surface ? { surface: assignment.surface } : {}), billingChannel: assignment.billingChannel, status: 'blocked', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [blocker], recommendation: 'human_required' });
+        if (!rerunAdapter) return blocked(`No adapter is installed for harness ${assignment.harness}; the opinion-driven re-run was not started.`);
+        const cwd = manifest.worktrees?.find((worktree) => worktree.assignmentId === assignment.id)?.path ?? root;
+        const opinionNote = [
+          `A second opinion was sought on the error that stopped this assignment, and this re-run exists to act on it. Second Opinion Note ${note.noteId}:`,
+          `Diagnosis: ${note.diagnosis}`,
+          `Recommended next move: ${note.recommendation}`,
+          `Either follow the recommendation, or continue your own approach. Your result MUST carry secondOpinionDecision: an object with noteId ("${note.noteId}"), followed (true or false), and reason (required when followed is false — the reason is written on the run).`,
+        ].join('\n');
+        const prompt = assignmentPrompt(task, assignment, undefined, roleInstructions(root, assignment.role), undefined, opinionNote);
+        const recipient = `${assignment.provider}/${assignment.harness}@${assignment.surface ?? rerunAdapter.executionSurface}`;
+        const rerunApproval = await authorize((): ApprovalRequest[] => {
+          const state = workingTreeState(root);
+          const bound = { runId: plan.runId, taskId: task.id, assignmentId: assignment.id, repository: root, revision: state.revision, recipient };
+          return [
+            { ...bound, action: 'local_execution', bindings: { attempt: 'opinion-rerun', tree: state.tree, argv: sha256(JSON.stringify([rerunAdapter.command ?? 'platform'])), surface: assignment.surface ?? rerunAdapter.executionSurface, authority: assignment.authority.join(','), billingChannel: assignment.billingChannel }, summary: `Re-run \`${rerunAdapter.command ?? 'platform'}\` (${assignment.surface ?? rerunAdapter.executionSurface}, ${assignment.billingChannel}) as ${assignment.role} with authority ${assignment.authority.join(', ')} in ${cwd}, acting on Second Opinion Note ${note.noteId}.` },
+            { ...bound, action: 'context_disclosure', bindings: { attempt: 'opinion-rerun', tree: state.tree, prompt: sha256(prompt), promptBytes: String(Buffer.byteLength(prompt, 'utf8')) }, summary: `Disclose the ${Buffer.byteLength(prompt, 'utf8')}-byte re-run prompt (the assignment prompt plus the second opinion's diagnosis and recommendation) to ${recipient}, running in ${cwd} at ${state.revision.slice(0, 12)}.` },
+          ];
+        });
+        if (!rerunApproval.approved) return blocked(`${rerunApproval.blocker} The opinion-driven re-run was not started.`);
+        const outcome = await rerunAdapter.execute({ task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        const parsed = parseAgentResult(assignment, outcome);
+        if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `The ${assignment.harness} client ${processEnding(assignment.harness, outcome)} after reporting completion; a report from a client that did not end cleanly is not trusted.`];
+        }
+        if (outcome.timedOut) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `Harness ${assignment.harness} timed out during the opinion-driven re-run.`];
+        }
+        return parsed;
+      },
     });
     // The done gate (#351 phase 4): judge the stored records against the final
     // integrated change set — the shared repository HEAD plus the tips of the
