@@ -19,9 +19,24 @@ function outcome(adapter: FakeAdapter, request: HarnessExecutionRequest, payload
   return { harness: adapter.id, surface: adapter.executionSurface, command: adapter.command ?? 'fake', args: [], exitCode: 0, signal: null, stdout: message, message, stderr: '', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), timedOut: false };
 }
 
+const RERUN_MARKER = 'A second opinion was sought on the error that stopped this assignment';
+
 class FailingBuilder extends FakeAdapter {
+  constructor(id = 'codex', provider = 'openai', private rerun?: 'followed' | 'declined') { super(id, provider); }
   override async execute(request: HarnessExecutionRequest): Promise<HarnessExecutionOutcome> {
-    if (request.assignment.role === 'builder') return outcome(this, request, { status: 'failed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [BLOCKER], recommendation: 'changes_required' });
+    if (request.assignment.role === 'builder') {
+      // The opinion-driven re-run (#365 phase 1): the runtime re-runs this
+      // assignment with the opinion in its prompt, and the note is completed
+      // from what the re-run states and does.
+      if (this.rerun && request.prompt.includes(RERUN_MARKER)) {
+        const noteId = /Second Opinion Note (SO-[A-Za-z0-9-]+)/.exec(request.prompt)?.[1] ?? 'SO-unknown';
+        if (this.rerun === 'followed') {
+          return outcome(this, request, { status: 'completed', changes: ['src/orders-reader.ts'], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'review', secondOpinionDecision: { noteId, followed: true } });
+        }
+        return outcome(this, request, { status: 'completed', changes: ['schema/orders.json'], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'review', secondOpinionDecision: { noteId, followed: false, reason: 'The coercion is load-bearing for the v1 reader still in this run; pinning the schema version instead.' } });
+      }
+      return outcome(this, request, { status: 'failed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [BLOCKER], recommendation: 'changes_required' });
+    }
     return super.execute(request);
   }
 }
@@ -65,7 +80,10 @@ describe('stuck trigger paired fixture (#357 phase 4)', () => {
         isHarnessTrusted: () => true,
         approver: { decide: async () => ({ approved: true, approver: 'test' }) },
         adaptersFor: (scenario: SecondOpinionScenario) => {
-          const codex = scenario === 'single-failure' ? new FlakyBuilder('codex', 'openai') : new FailingBuilder('codex', 'openai');
+          const codex = scenario === 'single-failure' ? new FlakyBuilder('codex', 'openai')
+            : scenario === 'fired-followed' ? new FailingBuilder('codex', 'openai', 'followed')
+            : scenario === 'fired-declined' ? new FailingBuilder('codex', 'openai', 'declined')
+            : new FailingBuilder('codex', 'openai');
           const adapters = new Map<string, HarnessAdapter>([['codex', codex], ['claude', new FakeAdapter('claude', 'anthropic')]]);
           if (scenario !== 'no-unused-provider') {
             adapters.set('kiro', new OpinionAdapter());
