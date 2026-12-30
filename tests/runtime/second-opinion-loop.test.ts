@@ -76,6 +76,21 @@ async function runLoop(behaviour: RerunBehaviour) {
 }
 
 describe('the second opinion, acted on (#365 phase 1)', () => {
+  it('ledgers the opinion seat and the re-run once the trigger has run (#368 phase 1)', async () => {
+    const { temp, store, outcomeRun } = await runLoop('followed');
+    try {
+      const reference = outcomeRun.manifest.usageLedger;
+      expect(reference).toBeDefined();
+      const ledger = store.readUsageLedger(outcomeRun.manifest.runId, reference!.sha256);
+      const seat = ledger.entries.find((entry) => entry.role === 'second_opinion');
+      expect(seat?.calls).toBe(1);
+      const builder = ledger.entries.find((entry) => entry.role === 'builder');
+      // Two failed attempts plus the opinion-driven re-run, in the one entry.
+      expect(builder?.calls).toBe(3);
+      expect(builder?.callRecords.map((call) => call.attempt)).toEqual([1, 2, 3]);
+    } finally { rmSync(temp, { recursive: true, force: true }); }
+  }, 180000);
+
   it('completes the note with followed + cleared when the re-run follows the opinion and the error clears', async () => {
     const { temp, store, outcomeRun } = await runLoop('followed');
     try {
