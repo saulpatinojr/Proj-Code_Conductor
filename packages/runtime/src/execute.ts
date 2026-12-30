@@ -282,6 +282,18 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   const pendingExternal: AgentAssignment[] = [];
   // Every provider call in this run, per seat, for the run's usage ledger (#342 phase 1).
   const ledgerRecords: UsageLedgerRecordInput[] = [];
+  // Provider calls made after the ledger's first save — the second-opinion seat
+  // and the opinion-driven re-run (#368 phase 1): the ledger is saved before the
+  // stuck trigger runs, so those calls are collected here and the ledger is
+  // rebuilt and re-stored with them once the trigger has run.
+  const postLoopLedger = new Map<string, { assignment: AgentAssignment; adapter: HarnessAdapter; calls: UsageLedgerCallInput[]; protocolUsage?: UsageLedgerRecordInput['protocolUsage'] }>();
+  const recordPostLoopCall = (assignment: AgentAssignment, adapter: HarnessAdapter, outcome: HarnessExecutionOutcome): void => {
+    const tokens = parseTokenUsage(assignment.harness, outcome.stdout);
+    const entry = postLoopLedger.get(assignment.id) ?? { assignment, adapter, calls: [] };
+    entry.calls.push({ attempt: entry.calls.length + 1, startedAt: outcome.startedAt, finishedAt: outcome.finishedAt, ...(tokens ? { tokens } : { tokensUnavailable: TOKENS_NOT_REPORTED }) });
+    if (outcome.acpUsage) entry.protocolUsage = outcome.acpUsage;
+    postLoopLedger.set(assignment.id, entry);
+  };
   // Mid-run mapping trigger state (#342 phase 4): the files implementation has changed
   // so far in this run, and the block message once the change has grown past the
   // trigger with no map in place. A plan that already staffed a mapper, cited a map,
@@ -906,6 +918,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         });
         if (!seatApproval.approved) return blocked(`${seatApproval.blocker} The second-opinion seat was not started.`);
         const outcome = await seatAdapter.execute({ task, assignment: seat, cwd: root, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        recordPostLoopCall(seat, seatAdapter, outcome);
         const parsed = parseAgentResult(seat, outcome);
         if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
           parsed.status = 'failed';
@@ -943,6 +956,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         });
         if (!rerunApproval.approved) return blocked(`${rerunApproval.blocker} The opinion-driven re-run was not started.`);
         const outcome = await rerunAdapter.execute({ task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        recordPostLoopCall(assignment, rerunAdapter, outcome);
         const parsed = parseAgentResult(assignment, outcome);
         if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
           parsed.status = 'failed';
@@ -957,6 +971,31 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         return parsed;
       },
     });
+    // The usage ledger, completed (#368 phase 1): the second-opinion seat's call
+    // and the opinion-driven re-run happened after the ledger's first save, so
+    // when either ran, the ledger is rebuilt with their calls included — a
+    // re-run's calls join its own seat's entry as further attempts, the seat
+    // gets its own entry — and stored again under the new digest.
+    if (postLoopLedger.size) {
+      try {
+        const merged: UsageLedgerRecordInput[] = [...ledgerRecords];
+        for (const post of postLoopLedger.values()) {
+          const existingIndex = merged.findIndex((record) => record.assignment.id === post.assignment.id);
+          if (existingIndex >= 0) {
+            const existing = merged[existingIndex]!;
+            merged[existingIndex] = { ...existing, calls: [...existing.calls, ...post.calls.map((call, index) => ({ ...call, attempt: existing.calls.length + index + 1 }))] };
+          } else {
+            merged.push({ assignment: post.assignment, calls: post.calls, billing: ledgerBillingFor(post.assignment, await probeLedgerBilling(post.adapter)), ...(post.protocolUsage ? { protocolUsage: post.protocolUsage } : {}) });
+          }
+        }
+        const ledger = buildUsageLedger(plan.runId, merged);
+        const stored = store.saveUsageLedger(ledger);
+        manifest.usageLedger = { sha256: stored.sha256, entries: ledger.entries.length, calls: ledger.calls };
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.recorded', message: `Recorded ${ledger.entries.length} seat(s) and ${ledger.calls} provider call(s) in the usage ledger, now including the second-opinion seat and any opinion-driven re-run.`, data: { sha256: stored.sha256 } });
+      } catch (error) {
+        try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.failed', message: `The completed usage ledger could not be stored (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
+      }
+    }
     // The done gate (#351 phase 4): judge the stored records against the final
     // integrated change set — the shared repository HEAD plus the tips of the
     // run's modifying worktrees — and store the decision as this run's artifact.
