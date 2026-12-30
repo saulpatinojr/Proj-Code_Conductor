@@ -34,6 +34,8 @@ export interface AgentResult { taskId: string; assignmentId: string; agentId: st
   research?: ResearchRecord;
   /** A second-opinion seat's report (#357 phase 3): its diagnosis of the repeated error and the next move it recommends. The runtime stores it as a Second Opinion Note. */
   secondOpinion?: SecondOpinionReport;
+  /** The implementer's decision on a Second Opinion Note, carried by the result of the opinion-driven re-run (#365 phase 1); the runtime records it on the note. Absent everywhere else. */
+  secondOpinionDecision?: SecondOpinionDecision;
   /** The Repo Map a mapper seat returned in its structured result (#342 phase 3); the runtime stores it and binds it to the manifest. Absent for every other role. */
   repoMap?: RepoMap;
   /** The Review Record a reviewer seat returned in its structured result (#351 phase 3); the runtime stores it and binds it to the manifest. Absent for roles that do not review. */
@@ -220,6 +222,8 @@ export interface ReviewGateDecision {
 export interface ReviewGateReference { decision: ReviewGateDecision['decision']; sha256: string }
 /** A second-opinion seat's report, as it arrives in its result (#357 phase 3): the diagnosis and the recommended next move, in the provider's own terms. */
 export interface SecondOpinionReport { diagnosis: string; recommendation: string }
+/** An implementer's decision on a Second Opinion Note, stated in the result of the opinion-driven re-run (#365 phase 1): whether it followed the recommendation, and — when it did not — the reason the design requires be written down. */
+export interface SecondOpinionDecision { noteId: string; followed: boolean; reason?: string }
 export type SecondOpinionScope = 'task' | 'run';
 /** One occurrence of the repeated error, as the Second Opinion Note records it (#357 phase 2). */
 export interface SecondOpinionOccurrence { at: string; attempt: string; changedSincePrevious?: string }

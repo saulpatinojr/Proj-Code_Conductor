@@ -73,12 +73,17 @@
         "containment": { "$ref": "#/$defs/ContainmentRecord" },
         "repoMap": { "$ref": "#/$defs/RepoMap" },
         "reviewRecord": { "$ref": "#/$defs/ReviewRecord" },
-        "secondOpinion": { "$ref": "#/$defs/SecondOpinionReport" }
+        "secondOpinion": { "$ref": "#/$defs/SecondOpinionReport" },
+        "secondOpinionDecision": { "$ref": "#/$defs/SecondOpinionDecision" }
       }
     },
     "SecondOpinionReport": {
       "type": "object", "additionalProperties": false, "required": ["diagnosis", "recommendation"],
       "properties": { "diagnosis": { "type": "string", "minLength": 1 }, "recommendation": { "type": "string", "minLength": 1 } }
+    },
+    "SecondOpinionDecision": {
+      "type": "object", "additionalProperties": false, "required": ["noteId", "followed"],
+      "properties": { "noteId": { "type": "string", "minLength": 1 }, "followed": { "type": "boolean" }, "reason": { "type": "string", "minLength": 1 } }
     },
     "ResearchRecord": {
       "type": "object", "additionalProperties": false, "required": ["started"],
