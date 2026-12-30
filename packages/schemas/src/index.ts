@@ -132,6 +132,20 @@ export interface RunCostSeatLine {
   tokensPartial: boolean;
   reportedCharge?: RunCostEstimate;
 }
+/**
+ * The expensive patterns a run's own records show (#368 phase 2): second-round
+ * reviews, waived findings, stuck-trigger firings and the escalations they ended
+ * in, review records left stale against the final change set, and whether the
+ * totals are partial. Flags inform decisions; they never gate a run.
+ */
+export interface RunCostFlags {
+  round2Reviews: number;
+  waivedFindings: number;
+  stuckTriggerFirings: number;
+  opinionEscalations: number;
+  staleReviewRecords: number;
+  partialTotals: boolean;
+}
 /** One provider's lines in a run cost report, kept apart per billing class: billing types are never blended. */
 export interface RunCostProviderLine {
   provider: string; billing: LedgerBillingType; calls: number; wallClockMs: number;
@@ -155,6 +169,8 @@ export interface RunCostReport {
   totals: { calls: number; wallClockMs: number; tokensIn: number; tokensOut: number; partial: boolean; seatsMissingUsage: string[] };
   /** The highest review round recorded for the run (0 when no review record exists). */
   reviewRounds: number;
+  /** The expensive-pattern flags computed from the run's own records (#368 phase 2). */
+  flags: RunCostFlags;
   /** Second Opinion Notes stored for the run. */
   secondOpinions: number;
   note: string;

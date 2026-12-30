@@ -113,7 +113,7 @@ export function staleReviewRecords(records: ReviewRecord[], currentByScope: Part
  * `seatsMissingUsage` with the totals marked partial — a gap is shown, never
  * silently estimated over. The report informs decisions; it never gates a run.
  */
-export function buildRunCostReport(input: { manifest: RunManifest; ledger?: UsageLedger; reviewRecords?: readonly ReviewRecord[]; generatedAt: string }): RunCostReport {
+export function buildRunCostReport(input: { manifest: RunManifest; ledger?: UsageLedger; reviewRecords?: readonly ReviewRecord[]; secondOpinionNotes?: readonly SecondOpinionNote[]; currentCommits?: ReadonlySet<string>; generatedAt: string }): RunCostReport {
   const { manifest } = input;
   const seats: RunCostSeatLine[] = (input.ledger?.entries ?? []).map((entry) => {
     const tokensPartial = entry.tokens === undefined || /Tokens reported for \d+ of \d+ calls/.test(entry.note ?? '');
@@ -139,8 +139,11 @@ export function buildRunCostReport(input: { manifest: RunManifest; ledger?: Usag
     providers.set(key, line);
   }
   const ledgered = new Set(seats.map((seat) => seat.assignmentId));
+  const harnessByAssignment = new Map(manifest.assignments.map((assignment) => [assignment.id, assignment.harness]));
   const seatsMissingUsage = manifest.results
-    .filter((result) => result.status !== 'blocked' && !ledgered.has(result.assignmentId))
+    // The internal validator runs inside the runtime and never calls a provider;
+    // it is not a seat with missing usage.
+    .filter((result) => result.status !== 'blocked' && !ledgered.has(result.assignmentId) && harnessByAssignment.get(result.assignmentId) !== 'internal-validator')
     .map((result) => result.agentId);
   const report: RunCostReport = {
     version: 1,
@@ -159,6 +162,14 @@ export function buildRunCostReport(input: { manifest: RunManifest; ledger?: Usag
       seatsMissingUsage: [...new Set(seatsMissingUsage)],
     },
     reviewRounds: (input.reviewRecords ?? []).reduce((max, record) => Math.max(max, record.round), 0),
+    flags: {
+      round2Reviews: (input.reviewRecords ?? []).filter((record) => record.round >= 2).length,
+      waivedFindings: (input.reviewRecords ?? []).reduce((sum, record) => sum + record.findings.filter((finding) => finding.disposition === 'waived').length, 0),
+      stuckTriggerFirings: input.secondOpinionNotes?.length ?? manifest.secondOpinions?.length ?? 0,
+      opinionEscalations: (input.secondOpinionNotes ?? []).filter((note) => note.outcome !== undefined && !note.outcome.cleared).length,
+      staleReviewRecords: input.currentCommits ? (input.reviewRecords ?? []).filter((record) => !input.currentCommits!.has(record.changeSet.commit)).length : 0,
+      partialTotals: seatsMissingUsage.length > 0 || seats.some((seat) => seat.tokensPartial),
+    },
     secondOpinions: manifest.secondOpinions?.length ?? 0,
     note: 'Built from the run\'s stored usage ledger, Review Records and Second Opinion Notes. Subscription and local seats show tokens and time only — no share of a subscription price is allocated to a run. A charge appears only where a metered client\'s own protocol reported one, with its basis stated. Totals with missing usage are marked partial and name the seats.',
   };

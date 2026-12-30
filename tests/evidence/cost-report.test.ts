@@ -65,9 +65,11 @@ describe('buildRunCostReport (#368 phase 1)', () => {
   });
 
   it('counts review rounds and second opinions from the run records', () => {
-    const records = [{ round: 1 }, { round: 2 }] as unknown as ReviewRecord[];
+    const records = [{ round: 1, findings: [] }, { round: 2, findings: [{ disposition: 'waived' }] }] as unknown as ReviewRecord[];
     const report = buildRunCostReport({ manifest: manifestWith([], 2), reviewRecords: records, generatedAt: GENERATED });
     expect(report.reviewRounds).toBe(2);
+    expect(report.flags.round2Reviews).toBe(1);
+    expect(report.flags.waivedFindings).toBe(1);
     expect(report.secondOpinions).toBe(2);
     expect(report.totals.partial).toBe(false);
   });
