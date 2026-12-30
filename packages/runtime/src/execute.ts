@@ -10,7 +10,7 @@ import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPO
 import { recordRepoMaps } from './repo-map.js';
 import { recordReviewRecords } from './review-record.js';
 import { recordAssignmentFailures, recordGateFailures, runSecondOpinions } from './second-opinion.js';
-import { RunStore, decideReviewGate, repoMapStaleness } from '@code-conductor/evidence';
+import { RunStore, buildRunCostReport, decideReviewGate, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, type Approver } from '@code-conductor/policy';
@@ -1020,6 +1020,31 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.failed', message: `The review gate decision could not be stored (${error instanceof Error ? error.message : String(error)}); the decision still governs this run's readiness.` }); } catch { /* Nothing more can be recorded. */ }
     }
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.decided', message: `Review gate ${reviewGate.decision}: ${reviewGate.reasons.join(' ')}`, data: { decision: reviewGate.decision } });
+    // The run's cost report (#368 phase 2): produced at close from the run's own
+    // stored records — the completed ledger, the bound Review Records, the
+    // Second Opinion Notes — with the expensive-pattern flags computed from the
+    // same records. At R1 and above the report is stored with the run evidence
+    // and bound to this manifest, so at R3 it stands in the human approver's
+    // evidence alongside the review records and the notes. An R0 run records
+    // its totals line in the run record only. A report that cannot be produced
+    // is journalled; it never changes the run outcome — cost informs decisions,
+    // it does not block work.
+    try {
+      const ledger = manifest.usageLedger ? store.readUsageLedger(plan.runId, manifest.usageLedger.sha256) : undefined;
+      const opinionNotes = (manifest.secondOpinions ?? []).flatMap((reference) => {
+        try { return [store.readSecondOpinionNote(reference.noteId, { noteVersion: reference.noteVersion, sha256: reference.sha256 })]; } catch { return []; }
+      });
+      const report = buildRunCostReport({ manifest, ledger, reviewRecords: boundRecords.map((entry) => entry.record), secondOpinionNotes: opinionNotes, currentCommits, generatedAt: new Date().toISOString() });
+      if (task.risk === 'R0') {
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.totals', message: `Cost totals for this R0 run: ${report.totals.calls} provider call(s), ${report.totals.wallClockMs} ms of seat time${report.totals.partial ? ' (partial — some usage is missing)' : ''}. R0 runs record totals only; no cost report is stored.`, data: { totals: report.totals } });
+      } else {
+        const storedReport = store.saveCostReport(report);
+        manifest.costReport = { sha256: storedReport.sha256 };
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.recorded', message: `Recorded the run cost report: ${report.totals.calls} provider call(s) across ${report.seats.length} seat(s)${report.totals.partial ? ', totals partial (some usage is missing)' : ''}.`, data: { sha256: storedReport.sha256 } });
+      }
+    } catch (error) {
+      try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.failed', message: `The cost report could not be produced (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
+    }
     manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records, reviewGate);
     manifestPath = save();
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.completed', message: manifest.mergeDecision.decision });
