@@ -113,6 +113,54 @@ export interface UsageLedgerEntry {
 export interface UsageLedger { version: 1; runId: string; calls: number; entries: UsageLedgerEntry[] }
 /** A manifest's reference to its stored usage ledger; the digest binds the stored file to this manifest. */
 export interface UsageLedgerReference { sha256: string; entries: number; calls: number }
+/** A money figure with its basis stated, never a bare number (#368 phase 1). */
+export interface RunCostEstimate { amount: number; currency: string; basis: string }
+/**
+ * One seat's line in a run cost report (#368 phase 1): calls, wall-clock time, and
+ * tokens where the client reported them. `reportedCharge` is set only for a seat on a
+ * metered (api) billing class whose client protocol itself reported a charge; it is
+ * never computed by the report, and subscription or local seats never carry one —
+ * no share of a subscription price is ever allocated to a run (ruling 5a).
+ */
+export interface RunCostSeatLine {
+  assignmentId: string; agentId: string; role: string; provider: string; harness: string;
+  billing: LedgerBillingType;
+  calls: number; wallClockMs: number;
+  tokens?: UsageTokens;
+  credits?: UsageCredits;
+  /** True when tokens were reported for only some of this seat's calls, or for none. */
+  tokensPartial: boolean;
+  reportedCharge?: RunCostEstimate;
+}
+/** One provider's lines in a run cost report, kept apart per billing class: billing types are never blended. */
+export interface RunCostProviderLine {
+  provider: string; billing: LedgerBillingType; calls: number; wallClockMs: number;
+  tokensIn: number; tokensOut: number; tokensPartial: boolean;
+  reportedCharges: RunCostEstimate[];
+}
+/**
+ * The per-run cost report (Mechanic 5; #368 phase 1): a pure build over the run's
+ * stored records — usage ledger, Review Records, Second Opinion Notes — so it can be
+ * regenerated for any past run. Missing usage is shown as a gap: a total with a known
+ * hole is marked partial and names the seats whose usage is missing. The report
+ * informs decisions; it never gates a run.
+ */
+export interface RunCostReport {
+  version: 1; runId: string; taskId: string; risk: RiskClass;
+  /** The run's staffing tier, when the plan recorded one. */
+  tier?: string;
+  generatedAt: string;
+  seats: RunCostSeatLine[];
+  providers: RunCostProviderLine[];
+  totals: { calls: number; wallClockMs: number; tokensIn: number; tokensOut: number; partial: boolean; seatsMissingUsage: string[] };
+  /** The highest review round recorded for the run (0 when no review record exists). */
+  reviewRounds: number;
+  /** Second Opinion Notes stored for the run. */
+  secondOpinions: number;
+  note: string;
+}
+/** A manifest's reference to its stored run cost report; the digest binds the stored file to this manifest. */
+export interface RunCostReportReference { sha256: string }
 /**
  * How much a Repo Map entry may be trusted (#342 phase 2). `verified` means the claim was
  * checked against the source it describes; `inferred` is reasoned but not directly checked;
@@ -332,6 +380,6 @@ export interface PlanReviewSnapshot {
   checks: { state: 'recorded' | 'unavailable'; selection: 'explicit' | 'detected'; gates: Array<{ profile: string; id: string; command: string; args: string[]; configuredBlocking: boolean; timeoutMs: number; missing: string[]; executable?: string; prefixArgs?: string[] }> };
 }
 export interface RepositoryIdentity { rootCommits: string[]; origin?: string }
-export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; /** The run's stored review gate decision (#351 phase 4); the digest binds the stored decision to this manifest. */ reviewGate?: ReviewGateReference; /** Second Opinion Notes stored for this run (#357 phase 2); each digest binds the stored note to this manifest. */ secondOpinions?: SecondOpinionReference[]; mergeDecision?: MergeDecision }
+export interface RunManifest { planReview?: PlanReviewSnapshot; runId: string; task: TaskEnvelope; repositoryIdentity?: RepositoryIdentity; assignments: AgentAssignment[]; results: AgentResult[]; gates: GateResult[]; approvals?: ApprovalRecord[]; worktrees?: WorktreeRecord[]; handoffs?: HandoffReference[]; /** The run's stored usage ledger (#342 phase 1); the digest binds the stored file to this manifest. Absent when no provider was called or no ledger could be stored. */ usageLedger?: UsageLedgerReference; /** The Repo Map version this run's plan was made against (#342 phase 2); the digest binds the stored map to this manifest. */ repoMap?: RepoMapReference; /** Review Records stored for this run (#351 phase 1); each digest binds the stored record to this manifest. */ reviewRecords?: ReviewRecordReference[]; /** The run's stored review gate decision (#351 phase 4); the digest binds the stored decision to this manifest. */ reviewGate?: ReviewGateReference; /** Second Opinion Notes stored for this run (#357 phase 2); each digest binds the stored note to this manifest. */ secondOpinions?: SecondOpinionReference[]; /** The run's stored cost report (#368 phase 1); the digest binds the stored file to this manifest. */ costReport?: RunCostReportReference; mergeDecision?: MergeDecision }
 
 export { validateContract, assertContract, type ContractName, type ContractValidationResult } from './validate.js';
