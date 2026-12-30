@@ -2,13 +2,15 @@ import { providerReadinessProblem } from './provider-readiness.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { AgentAssignment, AgentResult, ApprovalRecord, ApprovalRequest, HandoffPacket, MergeDecision, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
+import type { AgentAssignment, AgentResult, ApprovalRecord, ApprovalRequest, HandoffPacket, MergeDecision, ReviewGateDecision, RunManifest, TaskEnvelope } from '@code-conductor/schemas';
 import { buildHandoffPacket, describeHandoff, handoffExpired, renderHandoff, validHandoffTtl } from './handoff.js';
 import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '@code-conductor/adapters';
 import { createBuiltinAdapters, parseTokenUsage, processEnding, processSucceeded, type AcpUsageReport } from '@code-conductor/adapters';
 import { buildUsageLedger, ledgerBillingFor, probeLedgerBilling, TOKENS_NOT_REPORTED, type UsageLedgerCallInput, type UsageLedgerRecordInput } from './usage-ledger.js';
 import { recordRepoMaps } from './repo-map.js';
-import { RunStore, repoMapStaleness } from '@code-conductor/evidence';
+import { recordReviewRecords } from './review-record.js';
+import { recordAssignmentFailures, recordGateFailures, runSecondOpinions } from './second-opinion.js';
+import { RunStore, buildRunCostReport, decideReviewGate, repoMapStaleness } from '@code-conductor/evidence';
 import { blockingGateFailure, detectGateProfiles, executeGatePlan, planGates, type CommandExecutor, type GateExecution, type PlannedGate } from '@code-conductor/gates';
 import { assertAgentWorktree, assertSafeChangedPaths, commitAgentChanges, commitsSince, controlStateChanges, gitControlState, headTree, isAncestor, isSensitiveRepositoryPath, MAX_SCAN_BYTES, newGitlinks, readRepositoryIdentity, redactSecrets, removeCleanAgentWorktree, scanForNewSecrets, scanHistoryForNewSecrets, treeChangedFiles, workingTreeState, WorktreeManager, worktreeTips, type GitControlState, type WorktreeHandle, type WorktreeTips } from '@code-conductor/git';
 import { ApprovalGate, approvalBlocker, type Approver } from '@code-conductor/policy';
@@ -82,7 +84,9 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     ...(retry ? [`Attempt ${retry.attempt}: your previous reply was rejected because ${retry.rejection} Do the same work again and end with a result line that follows the contract below exactly.`] : []),
     ...RESULT_CONTRACT,
     ...(assignment.role === 'mapper' ? ['For this mapping assignment the result object MUST also carry repoMap: the Repo Map in the Repo Map schema (version 1) — mapId of the form RM-<yyyymmdd>-<short-slug>, mapVersion, scope, createdAt, sourceState (the commit you read and whether the working tree was clean), entries (each with kind, path, summary and a confidence mark), and challenges (empty unless the task named challenges). Input filtering for this seat: the objective above and the repository are your only inputs; do not open .env files, credential or key material, or content unrelated to the mapping question, and never copy a secret value into the map.'] : []),
-    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}.`,
+    ...(assignment.role === 'run_reviewer' ? ['For this run-review assignment the result object MUST also carry reviewRecord: the Review Record in the Review Record schema (version 1) at run scope — recordId of the form RR-<yyyymmdd>-<short-slug>, recordVersion, scope run, round, changeSet (the commit and tree of the final integrated change set you reviewed), reviewer (your agent, role, harness and provider), independence (what you did not touch in this run, and anything you contributed that you therefore could not independently verify), checkInputs (the automated checks you relied on) and findings (each with a class of blocking, non-blocking or informational). Review only the integration seams; do not re-review every line.'] : []),
+    ...(assignment.role === 'second_opinion' ? ['For this second-opinion assignment the result object MUST also carry secondOpinion: an object with diagnosis (why the same error happened twice, in your own terms) and recommendation (the one next move you recommend). Work only from the error slice in this prompt; do not implement anything.'] : []),
+    `Your FINAL line MUST be CC_RESULT_JSON:<single-line JSON object> with exactly the keys status, changes, tests, evidence, findings, risks, blockers, recommendation, and optionally notVerified (a list of checks you did not perform or could not verify)${assignment.role === 'mapper' ? ' and repoMap (the Repo Map, for this mapping assignment)' : ''}${assignment.role === 'run_reviewer' ? ' and reviewRecord (the Review Record, for this run-review assignment)' : ''}${assignment.role === 'second_opinion' ? ' and secondOpinion (your diagnosis and recommendation, for this second-opinion assignment)' : ''}.`,
   ].join('\n');
 }
 
@@ -94,6 +98,62 @@ function mappingNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | u
   if (mapping.citedMap) return `Plan mapping: this plan was written against Repo Map ${mapping.citedMap.mapId} version ${mapping.citedMap.mapVersion}. Treat the map as the plan's picture of the repository; if the code disagrees with it, record the disagreement in your result instead of smoothing it over.`;
   if (mapping.state === 'required' && assignment.role !== 'mapper') return 'Plan mapping: a mapper seat is mapping this repository in this run, before implementation; implementation starts from that map.';
   if (mapping.state === 'waived' && mapping.waiver) return `Plan mapping: the mapping step was waived for this run (${mapping.waiver.reason}; waived by ${mapping.waiver.by}). The waiver is recorded in the plan.`;
+  return undefined;
+}
+
+/** The largest Repo Map content note surfaced into a dependent seat's prompt (#362). */
+export const MAX_SURFACED_MAP_CHARS = 12_000;
+
+/**
+ * What a dependent seat is told OF the map, not just about it (#362 phase 1): when
+ * this assignment's dependency chain includes the run's mapper and the mapper's
+ * result carries a Repo Map, the map's content is surfaced into the seat's prompt —
+ * entries with their confidence markings, challenges, and the scope citation — so
+ * the seat works from the map instead of only knowing one exists. The run store
+ * remains the source of truth; this note is a bounded rendering of the stored map,
+ * and truncation, when it happens, is stated on the note rather than silent.
+ */
+export function repoMapContentNoteFor(plan: TaskPlan, assignment: AgentAssignment, results: readonly AgentResult[]): string | undefined {
+  const byId = new Map(plan.assignments.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  const queue = [...assignment.dependsOn];
+  let mapperId: string | undefined;
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const dependency = byId.get(id);
+    if (!dependency) continue;
+    if (dependency.role === 'mapper') { mapperId = dependency.id; break; }
+    queue.push(...dependency.dependsOn);
+  }
+  if (!mapperId) return undefined;
+  const map = results.find((result) => result.assignmentId === mapperId)?.repoMap;
+  if (!map) return undefined;
+  const header = `Repo Map content: this run's mapper seat produced Repo Map ${map.mapId} version ${map.mapVersion} (scope: ${map.scope}; recorded at commit ${map.sourceState.commit.slice(0, 12)}, ${map.sourceState.clean ? 'clean' : 'dirty'} tree). Its entries are claims with confidence marks — verified was checked, inferred was reasoned, unknown and unexamined were not established. If the code disagrees with the map, record the disagreement in your result instead of smoothing it over.`;
+  const lines = map.entries.map((entry) => `- [${entry.confidence}] ${entry.kind} ${entry.path} — ${entry.summary}${entry.dependsOn?.length ? ` (depends on: ${entry.dependsOn.join(', ')})` : ''}`);
+  for (const challenge of map.challenges) lines.push(`- challenge on entry ${challenge.entryId} by ${challenge.challenger}: ${challenge.outcome} — ${challenge.note}`);
+  const full = [header, ...lines].join('\n');
+  if (full.length <= MAX_SURFACED_MAP_CHARS) return full;
+  const kept = [header];
+  let used = header.length;
+  let shown = 0;
+  for (const line of lines) {
+    if (used + line.length + 1 > MAX_SURFACED_MAP_CHARS - 200) break;
+    kept.push(line); used += line.length + 1; shown += 1;
+  }
+  kept.push(`- … map content truncated: ${shown} of ${lines.length} lines shown. The full map is in the run store as ${map.mapId} version ${map.mapVersion}.`);
+  return kept.join('\n');
+}
+
+/** What an assignment is told about the run-level review reservation (#351 phase 3). */
+function runReviewNoteFor(plan: TaskPlan, assignment: AgentAssignment): string | undefined {
+  const runReview = plan.planReview.runReview;
+  if (!runReview) return undefined;
+  if (assignment.role === 'run_reviewer' && runReview.state === 'reserved') return `Run review: you hold this run's reserved run-level review seat (${runReview.reservedProvider} was reserved at planning and held no other seat in this run). Review the final integrated change set at its seams and return the Review Record at run scope.`;
+  if (assignment.role === 'run_reviewer' && runReview.state === 'fallback') return `Run review: every lab contributed to this run, so you hold the run-level review as the disclosed fallback (${runReview.fallbackContribution}). State in the record's independence what you contributed and what you therefore could not independently verify.`;
+  if (runReview.state === 'reserved' || runReview.state === 'fallback') return 'Run review: a run-level reviewer seat is held in this run and reviews the final integrated change set at its seams when implementation is done.';
+  if (runReview.state === 'doubled') return 'Run review: no separate run-level seat is held in this run; the task review doubles as the run-level review when it covers the identical final change set.';
   return undefined;
 }
 
@@ -162,7 +222,7 @@ function assertHistoryClean(path: string, from: string, ends: ReadonlyMap<string
  * `changes_required`, a cancelled assignment, a run with no results and a run in which no
  * gate ran were each `ready` before the 2026-10-19 dogfood review found them (#4).
  */
-export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[], gates: readonly GateExecution[], approvals: readonly ApprovalRecord[]): MergeDecision {
+export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[], gates: readonly GateExecution[], approvals: readonly ApprovalRecord[], reviewGate?: ReviewGateDecision): MergeDecision {
   const evidenceIds = [...new Set([...results.flatMap((r) => r.evidence.map((e) => e.id)), ...gates.flatMap((g) => g.result.evidenceIds)])];
   if (!results.length) return { decision: 'human_required', rationale: 'No assignment produced a result, so nothing was built, reviewed or validated.', evidenceIds };
   if (results.some((r) => r.status === 'awaiting_external')) return { decision: 'human_required', rationale: 'One or more assignments require an external/manual platform step.', evidenceIds };
@@ -174,6 +234,9 @@ export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[
   if (results.some((r) => r.recommendation === 'changes_required')) return { decision: 'changes_required', rationale: 'An assignment recommends changes before merge.', evidenceIds };
   if (!gates.some((g) => g.blocking && g.result.status === 'passed')) return { decision: 'changes_required', rationale: 'No blocking deterministic gate ran and passed; readiness requires at least one (AGENTS.md section 5).', evidenceIds };
   if (task.risk === 'R3' || task.risk === 'R4') return { decision: 'human_required', rationale: `${task.risk} policy requires explicit human approval.`, evidenceIds };
+  // The review gate is the last check before ready: it can hold a run open, but
+  // it never masks a stronger outcome above (a person required, a block, a failure).
+  if (reviewGate?.decision === 'block') return { decision: 'changes_required', rationale: `The review gate blocks this run: ${reviewGate.reasons.join(' ')}`, evidenceIds };
   return { decision: 'ready', rationale: 'Required assignments completed and blocking deterministic gates passed.', evidenceIds };
 }
 
@@ -219,6 +282,18 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   const pendingExternal: AgentAssignment[] = [];
   // Every provider call in this run, per seat, for the run's usage ledger (#342 phase 1).
   const ledgerRecords: UsageLedgerRecordInput[] = [];
+  // Provider calls made after the ledger's first save — the second-opinion seat
+  // and the opinion-driven re-run (#368 phase 1): the ledger is saved before the
+  // stuck trigger runs, so those calls are collected here and the ledger is
+  // rebuilt and re-stored with them once the trigger has run.
+  const postLoopLedger = new Map<string, { assignment: AgentAssignment; adapter: HarnessAdapter; calls: UsageLedgerCallInput[]; protocolUsage?: UsageLedgerRecordInput['protocolUsage'] }>();
+  const recordPostLoopCall = (assignment: AgentAssignment, adapter: HarnessAdapter, outcome: HarnessExecutionOutcome): void => {
+    const tokens = parseTokenUsage(assignment.harness, outcome.stdout);
+    const entry = postLoopLedger.get(assignment.id) ?? { assignment, adapter, calls: [] };
+    entry.calls.push({ attempt: entry.calls.length + 1, startedAt: outcome.startedAt, finishedAt: outcome.finishedAt, ...(tokens ? { tokens } : { tokensUnavailable: TOKENS_NOT_REPORTED }) });
+    if (outcome.acpUsage) entry.protocolUsage = outcome.acpUsage;
+    postLoopLedger.set(assignment.id, entry);
+  };
   // Mid-run mapping trigger state (#342 phase 4): the files implementation has changed
   // so far in this run, and the block message once the change has grown past the
   // trigger with no map in place. A plan that already staffed a mapper, cited a map,
@@ -492,7 +567,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
       const prepared = stopped ? {} : prepareHandoff(assignment, cwd);
       const handoff = prepared.handoff;
       const rules = roleInstructions(root, assignment.role);
-      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, mappingNoteFor(plan, assignment)) };
+      let request: HarnessExecutionRequest = { task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt: assignmentPrompt(task, assignment, handoff, rules, undefined, [mappingNoteFor(plan, assignment), repoMapContentNoteFor(plan, assignment, manifest.results), runReviewNoteFor(plan, assignment)].filter((note): note is string => note !== undefined).join('\n') || undefined) };
       // Starting the client and disclosing the prompt plus repository access are
       // approved together but recorded separately, each bound to this recipient.
       // Every start, including a retry, is a new process and a new disclosure, so
@@ -606,6 +681,10 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         } catch (error) { lastError = error; }
       }
       result ??= { taskId: task.id, assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, ...(assignment.surface ? { surface: assignment.surface } : {}), billingChannel: assignment.billingChannel, status: 'failed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [lastError instanceof Error ? lastError.message : 'Harness execution failed after bounded retry.'], recommendation: 'changes_required' };
+      // The stuck trigger's raw material (#357 phase 3): this assignment's failed
+      // attempts, recorded as failure occurrences while the run executes, so the
+      // trigger can judge whether the same error has now happened twice.
+      try { recordAssignmentFailures(store, plan.runId, assignment, [lastFailure, result].filter((entry): entry is AgentResult => entry !== undefined), new Date().toISOString()); } catch { /* Occurrence recording never breaks the run. */ }
       // This seat's ledger entry (#342 phase 1): the official client's own status probe
       // establishes the billing class where it recognises one (D-065), the assignment's
       // configured channel otherwise.
@@ -810,7 +889,163 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     // The run's Repo Map (#342 phase 3): store what the mapper seats returned and bind
     // the first stored map to this manifest, before the merge decision reads the results.
     recordRepoMaps(store, plan.runId, manifest.results, manifest);
-    manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records);
+    // The run's Review Records (#351 phase 3): store what the reviewing seats
+    // returned and bind them to this manifest, before the merge decision reads the
+    // results; a reserved run-level reviewer that produced no run-scoped record is
+    // blocked there, not silently accepted.
+    recordReviewRecords(store, plan.runId, manifest.results, manifest, manifest.planReview?.runReview?.state);
+    // The stuck trigger (#357 phase 3): failed gates join the failure log, then
+    // every signature the trigger is due on is judged — an outside provider that
+    // held no seat in this run gives a read-only second opinion from the error
+    // slice, stored as a Second Opinion Note. The seat starts through the same
+    // approval-bound path as any other start in this run.
+    try { recordGateFailures(store, plan.runId, manifest.gates, new Date().toISOString()); } catch { /* Occurrence recording never breaks the run. */ }
+    await runSecondOpinions({
+      task, plan, manifest, store, adapters,
+      startSeat: async (seat, slice) => {
+        const seatAdapter = adapters.get(seat.harness);
+        const blocked = (blocker: string): AgentResult => ({ taskId: task.id, assignmentId: seat.id, agentId: seat.agentId, role: seat.role, stance: seat.stance, provider: seat.provider, harness: seat.harness, ...(seat.surface ? { surface: seat.surface } : {}), billingChannel: seat.billingChannel, status: 'blocked', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [blocker], recommendation: 'human_required' });
+        if (!seatAdapter) return blocked(`No adapter is installed for harness ${seat.harness}; the second-opinion seat was not started.`);
+        const prompt = assignmentPrompt(task, seat, undefined, roleInstructions(root, seat.role), undefined, slice);
+        const recipient = `${seat.provider}/${seat.harness}@${seat.surface ?? seatAdapter.executionSurface}`;
+        const seatApproval = await authorize((): ApprovalRequest[] => {
+          const state = workingTreeState(root);
+          const bound = { runId: plan.runId, taskId: task.id, assignmentId: seat.id, repository: root, revision: state.revision, recipient };
+          return [
+            { ...bound, action: 'local_execution', bindings: { attempt: '1', tree: state.tree, argv: sha256(JSON.stringify([seatAdapter.command ?? 'platform'])), surface: seat.surface ?? seatAdapter.executionSurface, authority: seat.authority.join(','), billingChannel: seat.billingChannel }, summary: `Start \`${seatAdapter.command ?? 'platform'}\` (${seat.surface ?? seatAdapter.executionSurface}, ${seat.billingChannel}) as second_opinion with authority ${seat.authority.join(', ')} in ${root}.` },
+            { ...bound, action: 'context_disclosure', bindings: { attempt: '1', tree: state.tree, prompt: sha256(prompt), promptBytes: String(Buffer.byteLength(prompt, 'utf8')) }, summary: `Disclose the ${Buffer.byteLength(prompt, 'utf8')}-byte error-slice prompt to ${recipient}, running in ${root} at ${state.revision.slice(0, 12)}. The slice carries the repeated error and its occurrences only, not the run history.` },
+          ];
+        });
+        if (!seatApproval.approved) return blocked(`${seatApproval.blocker} The second-opinion seat was not started.`);
+        const outcome = await seatAdapter.execute({ task, assignment: seat, cwd: root, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        recordPostLoopCall(seat, seatAdapter, outcome);
+        const parsed = parseAgentResult(seat, outcome);
+        if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `The ${seat.harness} client ${processEnding(seat.harness, outcome)} after reporting completion; its opinion is not trusted.`];
+        }
+        return parsed;
+      },
+      // Closing the loop (#365 phase 1): the failed assignment is re-run once
+      // with the opinion in its prompt, through the same approval-bound start
+      // as the opinion seat itself. The re-run runs in the assignment's own
+      // worktree when it had one — they are still standing at this point in
+      // the pass — and its prompt instructs it to state its decision on the
+      // opinion in its result, so the note can be completed from the record.
+      actOnOpinion: async (assignment, note) => {
+        const rerunAdapter = adapters.get(assignment.harness);
+        const blocked = (blocker: string): AgentResult => ({ taskId: task.id, assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, ...(assignment.surface ? { surface: assignment.surface } : {}), billingChannel: assignment.billingChannel, status: 'blocked', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [blocker], recommendation: 'human_required' });
+        if (!rerunAdapter) return blocked(`No adapter is installed for harness ${assignment.harness}; the opinion-driven re-run was not started.`);
+        const cwd = manifest.worktrees?.find((worktree) => worktree.assignmentId === assignment.id)?.path ?? root;
+        const opinionNote = [
+          `A second opinion was sought on the error that stopped this assignment, and this re-run exists to act on it. Second Opinion Note ${note.noteId}:`,
+          `Diagnosis: ${note.diagnosis}`,
+          `Recommended next move: ${note.recommendation}`,
+          `Either follow the recommendation, or continue your own approach. Your result MUST carry secondOpinionDecision: an object with noteId ("${note.noteId}"), followed (true or false), and reason (required when followed is false — the reason is written on the run).`,
+        ].join('\n');
+        const prompt = assignmentPrompt(task, assignment, undefined, roleInstructions(root, assignment.role), undefined, opinionNote);
+        const recipient = `${assignment.provider}/${assignment.harness}@${assignment.surface ?? rerunAdapter.executionSurface}`;
+        const rerunApproval = await authorize((): ApprovalRequest[] => {
+          const state = workingTreeState(root);
+          const bound = { runId: plan.runId, taskId: task.id, assignmentId: assignment.id, repository: root, revision: state.revision, recipient };
+          return [
+            { ...bound, action: 'local_execution', bindings: { attempt: 'opinion-rerun', tree: state.tree, argv: sha256(JSON.stringify([rerunAdapter.command ?? 'platform'])), surface: assignment.surface ?? rerunAdapter.executionSurface, authority: assignment.authority.join(','), billingChannel: assignment.billingChannel }, summary: `Re-run \`${rerunAdapter.command ?? 'platform'}\` (${assignment.surface ?? rerunAdapter.executionSurface}, ${assignment.billingChannel}) as ${assignment.role} with authority ${assignment.authority.join(', ')} in ${cwd}, acting on Second Opinion Note ${note.noteId}.` },
+            { ...bound, action: 'context_disclosure', bindings: { attempt: 'opinion-rerun', tree: state.tree, prompt: sha256(prompt), promptBytes: String(Buffer.byteLength(prompt, 'utf8')) }, summary: `Disclose the ${Buffer.byteLength(prompt, 'utf8')}-byte re-run prompt (the assignment prompt plus the second opinion's diagnosis and recommendation) to ${recipient}, running in ${cwd} at ${state.revision.slice(0, 12)}.` },
+          ];
+        });
+        if (!rerunApproval.approved) return blocked(`${rerunApproval.blocker} The opinion-driven re-run was not started.`);
+        const outcome = await rerunAdapter.execute({ task, assignment, cwd, timeoutMs: options.timeoutMs ?? 1800000, prompt });
+        recordPostLoopCall(assignment, rerunAdapter, outcome);
+        const parsed = parseAgentResult(assignment, outcome);
+        if (!outcome.timedOut && parsed.status === 'completed' && !processSucceeded(outcome)) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `The ${assignment.harness} client ${processEnding(assignment.harness, outcome)} after reporting completion; a report from a client that did not end cleanly is not trusted.`];
+        }
+        if (outcome.timedOut) {
+          parsed.status = 'failed';
+          parsed.recommendation = 'changes_required';
+          parsed.blockers = [...parsed.blockers, `Harness ${assignment.harness} timed out during the opinion-driven re-run.`];
+        }
+        return parsed;
+      },
+    });
+    // The usage ledger, completed (#368 phase 1): the second-opinion seat's call
+    // and the opinion-driven re-run happened after the ledger's first save, so
+    // when either ran, the ledger is rebuilt with their calls included — a
+    // re-run's calls join its own seat's entry as further attempts, the seat
+    // gets its own entry — and stored again under the new digest.
+    if (postLoopLedger.size) {
+      try {
+        const merged: UsageLedgerRecordInput[] = [...ledgerRecords];
+        for (const post of postLoopLedger.values()) {
+          const existingIndex = merged.findIndex((record) => record.assignment.id === post.assignment.id);
+          if (existingIndex >= 0) {
+            const existing = merged[existingIndex]!;
+            merged[existingIndex] = { ...existing, calls: [...existing.calls, ...post.calls.map((call, index) => ({ ...call, attempt: existing.calls.length + index + 1 }))] };
+          } else {
+            merged.push({ assignment: post.assignment, calls: post.calls, billing: ledgerBillingFor(post.assignment, await probeLedgerBilling(post.adapter)), ...(post.protocolUsage ? { protocolUsage: post.protocolUsage } : {}) });
+          }
+        }
+        const ledger = buildUsageLedger(plan.runId, merged);
+        const stored = store.saveUsageLedger(ledger);
+        manifest.usageLedger = { sha256: stored.sha256, entries: ledger.entries.length, calls: ledger.calls };
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.recorded', message: `Recorded ${ledger.entries.length} seat(s) and ${ledger.calls} provider call(s) in the usage ledger, now including the second-opinion seat and any opinion-driven re-run.`, data: { sha256: stored.sha256 } });
+      } catch (error) {
+        try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'usage_ledger.failed', message: `The completed usage ledger could not be stored (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
+      }
+    }
+    // The done gate (#351 phase 4): judge the stored records against the final
+    // integrated change set — the shared repository HEAD plus the tips of the
+    // run's modifying worktrees — and store the decision as this run's artifact.
+    // The gate lives here, inside the runtime, never as a shipped repository hook.
+    const boundRecords = (manifest.reviewRecords ?? []).flatMap((reference) => {
+      try { return [{ record: store.readReviewRecord(reference.recordId, { recordVersion: reference.recordVersion, sha256: reference.sha256 }), reference }]; } catch { return []; }
+    });
+    const currentCommits = new Set<string>();
+    const rootTips = worktreeTips(root, '');
+    if (rootTips.head) currentCommits.add(rootTips.head);
+    for (const worktree of manifest.worktrees ?? []) {
+      if (worktree.headSha) currentCommits.add(worktree.headSha);
+      const tips = worktreeTips(worktree.path, worktree.branch);
+      if (tips.head) currentCommits.add(tips.head);
+      if (tips.branch) currentCommits.add(tips.branch);
+    }
+    const reviewGate = decideReviewGate({ runId: plan.runId, risk: task.risk, runReview: manifest.planReview?.runReview, records: boundRecords, currentCommits: [...currentCommits], decidedAt: new Date().toISOString() });
+    try {
+      const storedGate = store.saveReviewGateDecision(reviewGate);
+      manifest.reviewGate = { decision: reviewGate.decision, sha256: storedGate.sha256 };
+    } catch (error) {
+      try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.failed', message: `The review gate decision could not be stored (${error instanceof Error ? error.message : String(error)}); the decision still governs this run's readiness.` }); } catch { /* Nothing more can be recorded. */ }
+    }
+    store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'review_gate.decided', message: `Review gate ${reviewGate.decision}: ${reviewGate.reasons.join(' ')}`, data: { decision: reviewGate.decision } });
+    // The run's cost report (#368 phase 2): produced at close from the run's own
+    // stored records — the completed ledger, the bound Review Records, the
+    // Second Opinion Notes — with the expensive-pattern flags computed from the
+    // same records. At R1 and above the report is stored with the run evidence
+    // and bound to this manifest, so at R3 it stands in the human approver's
+    // evidence alongside the review records and the notes. An R0 run records
+    // its totals line in the run record only. A report that cannot be produced
+    // is journalled; it never changes the run outcome — cost informs decisions,
+    // it does not block work.
+    try {
+      const ledger = manifest.usageLedger ? store.readUsageLedger(plan.runId, manifest.usageLedger.sha256) : undefined;
+      const opinionNotes = (manifest.secondOpinions ?? []).flatMap((reference) => {
+        try { return [store.readSecondOpinionNote(reference.noteId, { noteVersion: reference.noteVersion, sha256: reference.sha256 })]; } catch { return []; }
+      });
+      const report = buildRunCostReport({ manifest, ledger, reviewRecords: boundRecords.map((entry) => entry.record), secondOpinionNotes: opinionNotes, currentCommits, generatedAt: new Date().toISOString() });
+      if (task.risk === 'R0') {
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.totals', message: `Cost totals for this R0 run: ${report.totals.calls} provider call(s), ${report.totals.wallClockMs} ms of seat time${report.totals.partial ? ' (partial — some usage is missing)' : ''}. R0 runs record totals only; no cost report is stored.`, data: { totals: report.totals } });
+      } else {
+        const storedReport = store.saveCostReport(report);
+        manifest.costReport = { sha256: storedReport.sha256 };
+        store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.recorded', message: `Recorded the run cost report: ${report.totals.calls} provider call(s) across ${report.seats.length} seat(s)${report.totals.partial ? ', totals partial (some usage is missing)' : ''}.`, data: { sha256: storedReport.sha256 } });
+      }
+    } catch (error) {
+      try { store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'cost_report.failed', message: `The cost report could not be produced (${error instanceof Error ? error.message : String(error)}); the run outcome is unchanged.` }); } catch { /* Nothing more can be recorded. */ }
+    }
+    manifest.mergeDecision = mergeDecision(task, manifest.results, executedGates, approvals.records, reviewGate);
     manifestPath = save();
     store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.completed', message: manifest.mergeDecision.decision });
     return { plan, manifest, manifestPath, pendingExternal, worktrees: createdWorktrees };

@@ -15,6 +15,10 @@ const approveAll: Approver = { decide: async () => ({ approved: true, approver: 
 
 class CountingAdapter extends WritingAdapter {
   calls = 0;
+  // This suite's happy path ends at ready, which under the done gate (#351)
+  // requires the reviewer's Review Record; the gate's refusals are tested in
+  // the gate's own suites, not here.
+  override emitReviewRecord = true;
   override async execute(request: HarnessExecutionRequest): Promise<HarnessExecutionOutcome> {
     this.calls += 1;
     return super.execute(request);

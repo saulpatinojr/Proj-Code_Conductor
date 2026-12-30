@@ -71,8 +71,19 @@
         "humanRequired": { "type": "boolean" },
         "research": { "$ref": "#/$defs/ResearchRecord" },
         "containment": { "$ref": "#/$defs/ContainmentRecord" },
-        "repoMap": { "$ref": "#/$defs/RepoMap" }
+        "repoMap": { "$ref": "#/$defs/RepoMap" },
+        "reviewRecord": { "$ref": "#/$defs/ReviewRecord" },
+        "secondOpinion": { "$ref": "#/$defs/SecondOpinionReport" },
+        "secondOpinionDecision": { "$ref": "#/$defs/SecondOpinionDecision" }
       }
+    },
+    "SecondOpinionReport": {
+      "type": "object", "additionalProperties": false, "required": ["diagnosis", "recommendation"],
+      "properties": { "diagnosis": { "type": "string", "minLength": 1 }, "recommendation": { "type": "string", "minLength": 1 } }
+    },
+    "SecondOpinionDecision": {
+      "type": "object", "additionalProperties": false, "required": ["noteId", "followed"],
+      "properties": { "noteId": { "type": "string", "minLength": 1 }, "followed": { "type": "boolean" }, "reason": { "type": "string", "minLength": 1 } }
     },
     "ResearchRecord": {
       "type": "object", "additionalProperties": false, "required": ["started"],
@@ -143,6 +154,17 @@
         "triggeredMidRun": { "type": "boolean" }
       }
     },
+    "PlanRunReview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "reasons"],
+      "properties": {
+        "state": { "type": "string", "enum": ["not_required", "reserved", "doubled", "fallback", "human"] },
+        "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "reservedProvider": { "type": "string", "minLength": 1 },
+        "fallbackProvider": { "type": "string", "minLength": 1 },
+        "fallbackContribution": { "type": "string", "minLength": 1 }
+      }
+    },
     "PlanReviewSnapshot": {
       "type": "object",
       "additionalProperties": false,
@@ -155,6 +177,7 @@
       ],
       "properties": {
         "mapping": { "$ref": "#/$defs/PlanMappingRecord" },
+        "runReview": { "$ref": "#/$defs/PlanRunReview" },
         "blueprint": {
           "type": "object", "additionalProperties": false, "required": ["state", "reason"],
           "properties": {
@@ -378,9 +401,95 @@
       "type": "object", "additionalProperties": false, "required": ["mapId", "mapVersion", "sha256"],
       "properties": { "mapId": { "type": "string", "pattern": "^RM-[A-Za-z0-9-]{8,80}$" }, "mapVersion": { "type": "integer", "minimum": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
     },
+    "ReviewFinding": {
+      "type": "object", "additionalProperties": false, "required": ["id", "class", "summary", "raisedBy", "disposition"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "class": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] },
+        "summary": { "type": "string", "minLength": 1 },
+        "raisedBy": { "type": "string", "minLength": 1 },
+        "disposition": { "type": "string", "enum": ["open", "fixed", "waived", "accepted"] },
+        "waiver": { "type": "object", "additionalProperties": false, "required": ["reason", "by"], "properties": { "reason": { "type": "string", "minLength": 1 }, "by": { "type": "string", "minLength": 1 } } },
+        "classHistory": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["from", "to", "by", "reason"], "properties": { "from": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] }, "to": { "type": "string", "enum": ["blocking", "non-blocking", "informational"] }, "by": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } } } }
+      }
+    },
+    "ReviewRecord": {
+      "type": "object", "additionalProperties": false, "required": ["version", "recordId", "recordVersion", "scope", "round", "changeSet", "reviewer", "independence", "checkInputs", "findings", "createdAt"],
+      "properties": {
+        "version": { "const": 1 },
+        "recordId": { "type": "string", "pattern": "^RR-[A-Za-z0-9-]{8,80}$" },
+        "recordVersion": { "type": "integer", "minimum": 1 },
+        "scope": { "type": "string", "enum": ["task", "integration", "run"] },
+        "runId": { "type": "string", "minLength": 1 },
+        "taskId": { "type": "string", "minLength": 1 },
+        "round": { "type": "integer", "minimum": 1 },
+        "changeSet": { "type": "object", "additionalProperties": false, "required": ["commit"], "properties": { "commit": { "type": "string", "minLength": 1 }, "tree": { "type": "string", "minLength": 1 } } },
+        "reviewer": { "type": "object", "additionalProperties": false, "required": ["agentId", "role", "harness", "provider"], "properties": { "agentId": { "type": "string", "minLength": 1 }, "role": { "type": "string", "minLength": 1 }, "harness": { "type": "string", "minLength": 1 }, "provider": { "type": "string", "minLength": 1 } } },
+        "independence": { "type": "object", "additionalProperties": false, "required": ["statement"], "properties": { "statement": { "type": "string", "minLength": 1 }, "couldNotVerify": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+        "checkInputs": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["kind", "summary"], "properties": { "kind": { "type": "string", "minLength": 1 }, "summary": { "type": "string", "minLength": 1 } } } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/ReviewFinding" } },
+        "createdAt": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ReviewRecordReference": {
+      "type": "object", "additionalProperties": false, "required": ["recordId", "recordVersion", "scope", "sha256"],
+      "properties": { "recordId": { "type": "string", "pattern": "^RR-[A-Za-z0-9-]{8,80}$" }, "recordVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "enum": ["task", "integration", "run"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "ReviewGateDecision": {
+      "type": "object", "additionalProperties": false, "required": ["version", "runId", "decision", "reasons", "records", "decidedAt"],
+      "properties": { "version": { "const": 1 }, "runId": { "type": "string", "minLength": 1 }, "decision": { "type": "string", "enum": ["pass", "block", "not_required", "human"] }, "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "records": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "decidedAt": { "type": "string", "format": "date-time" } }
+    },
+    "ReviewGateReference": {
+      "type": "object", "additionalProperties": false, "required": ["decision", "sha256"],
+      "properties": { "decision": { "type": "string", "enum": ["pass", "block", "not_required", "human"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "FailureSignature": {
+      "type": "object", "additionalProperties": false, "required": ["version", "operation", "errorClass", "message"],
+      "properties": { "version": { "const": 1 }, "operation": { "type": "string", "minLength": 1 }, "errorClass": { "type": "string", "minLength": 1 }, "message": { "type": "string", "minLength": 1 }, "cause": { "type": "string", "minLength": 1 } }
+    },
+    "SecondOpinionOccurrence": {
+      "type": "object", "additionalProperties": false, "required": ["at", "attempt"],
+      "properties": { "at": { "type": "string", "format": "date-time" }, "attempt": { "type": "string", "minLength": 1 }, "changedSincePrevious": { "type": "string", "minLength": 1 } }
+    },
+    "SecondOpinionNote": {
+      "type": "object", "additionalProperties": false, "required": ["version", "noteId", "noteVersion", "scope", "runId", "signature", "signatureKey", "occurrences", "kind", "condition", "provider", "independence", "contextGiven", "diagnosis", "recommendation", "createdAt"],
+      "properties": { "version": { "const": 1 }, "noteId": { "type": "string", "pattern": "^SO-[A-Za-z0-9-]{8,80}$" }, "noteVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "enum": ["task", "run"] }, "runId": { "type": "string", "minLength": 1 }, "taskId": { "type": "string", "minLength": 1 }, "signature": { "$ref": "#/$defs/FailureSignature" }, "signatureKey": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "occurrences": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/SecondOpinionOccurrence" } }, "kind": { "type": "string", "enum": ["uninterrupted", "regressed"] }, "condition": { "type": "string", "minLength": 1 }, "provider": { "type": "object", "additionalProperties": false, "required": ["agentId", "role", "harness", "provider"], "properties": { "agentId": { "type": "string", "minLength": 1 }, "role": { "type": "string", "minLength": 1 }, "harness": { "type": "string", "minLength": 1 }, "provider": { "type": "string", "minLength": 1 } } }, "independence": { "type": "object", "additionalProperties": false, "required": ["statement"], "properties": { "statement": { "type": "string", "minLength": 1 }, "couldNotVerify": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "contextGiven": { "type": "object", "additionalProperties": false, "required": ["scope", "summary"], "properties": { "scope": { "type": "string", "enum": ["slice", "slice+history"] }, "summary": { "type": "string", "minLength": 1 } } }, "diagnosis": { "type": "string", "minLength": 1 }, "recommendation": { "type": "string", "minLength": 1 }, "decision": { "type": "object", "additionalProperties": false, "required": ["followed"], "properties": { "followed": { "type": "boolean" }, "reason": { "type": "string", "minLength": 1 } } }, "outcome": { "type": "object", "additionalProperties": false, "required": ["cleared", "note"], "properties": { "cleared": { "type": "boolean" }, "note": { "type": "string", "minLength": 1 } } }, "createdAt": { "type": "string", "format": "date-time" } }
+    },
+    "SecondOpinionReference": {
+      "type": "object", "additionalProperties": false, "required": ["noteId", "noteVersion", "scope", "sha256"],
+      "properties": { "noteId": { "type": "string", "pattern": "^SO-[A-Za-z0-9-]{8,80}$" }, "noteVersion": { "type": "integer", "minimum": 1 }, "scope": { "type": "string", "enum": ["task", "run"] }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "RunCostEstimate": {
+      "type": "object", "additionalProperties": false, "required": ["amount", "currency", "basis"],
+      "properties": { "amount": { "type": "number", "minimum": 0 }, "currency": { "type": "string", "minLength": 1 }, "basis": { "type": "string", "minLength": 1 } }
+    },
+    "RunCostSeatLine": {
+      "type": "object", "additionalProperties": false, "required": ["assignmentId", "agentId", "role", "provider", "harness", "billing", "calls", "wallClockMs", "tokensPartial"],
+      "properties": { "assignmentId": { "type": "string", "minLength": 1 }, "agentId": { "type": "string", "minLength": 1 }, "role": { "type": "string", "minLength": 1 }, "provider": { "type": "string", "minLength": 1 }, "harness": { "type": "string", "minLength": 1 }, "billing": { "type": "string", "enum": ["subscription", "api", "local", "unknown"] }, "calls": { "type": "integer", "minimum": 0 }, "wallClockMs": { "type": "number", "minimum": 0 }, "tokens": { "$ref": "#/$defs/UsageTokens" }, "credits": { "$ref": "#/$defs/UsageCredits" }, "tokensPartial": { "type": "boolean" }, "reportedCharge": { "$ref": "#/$defs/RunCostEstimate" } }
+    },
+    "RunCostProviderLine": {
+      "type": "object", "additionalProperties": false, "required": ["provider", "billing", "calls", "wallClockMs", "tokensIn", "tokensOut", "tokensPartial", "reportedCharges"],
+      "properties": { "provider": { "type": "string", "minLength": 1 }, "billing": { "type": "string", "enum": ["subscription", "api", "local", "unknown"] }, "calls": { "type": "integer", "minimum": 0 }, "wallClockMs": { "type": "number", "minimum": 0 }, "tokensIn": { "type": "number", "minimum": 0 }, "tokensOut": { "type": "number", "minimum": 0 }, "tokensPartial": { "type": "boolean" }, "reportedCharges": { "type": "array", "items": { "$ref": "#/$defs/RunCostEstimate" } } }
+    },
+    "RunCostFlags": {
+      "type": "object", "additionalProperties": false, "required": ["round2Reviews", "waivedFindings", "stuckTriggerFirings", "opinionEscalations", "staleReviewRecords", "partialTotals"],
+      "properties": { "round2Reviews": { "type": "integer", "minimum": 0 }, "waivedFindings": { "type": "integer", "minimum": 0 }, "stuckTriggerFirings": { "type": "integer", "minimum": 0 }, "opinionEscalations": { "type": "integer", "minimum": 0 }, "staleReviewRecords": { "type": "integer", "minimum": 0 }, "partialTotals": { "type": "boolean" } }
+    },
+    "RunCostReport": {
+      "type": "object", "additionalProperties": false, "required": ["version", "runId", "taskId", "risk", "generatedAt", "seats", "providers", "totals", "reviewRounds", "flags", "secondOpinions", "note"],
+      "properties": { "version": { "const": 1 }, "runId": { "type": "string", "minLength": 1 }, "taskId": { "type": "string", "minLength": 1 }, "risk": { "type": "string", "enum": ["R0", "R1", "R2", "R3", "R4"] }, "tier": { "type": "string", "minLength": 1 }, "generatedAt": { "type": "string", "format": "date-time" }, "seats": { "type": "array", "items": { "$ref": "#/$defs/RunCostSeatLine" } }, "providers": { "type": "array", "items": { "$ref": "#/$defs/RunCostProviderLine" } }, "totals": { "type": "object", "additionalProperties": false, "required": ["calls", "wallClockMs", "tokensIn", "tokensOut", "partial", "seatsMissingUsage"], "properties": { "calls": { "type": "integer", "minimum": 0 }, "wallClockMs": { "type": "number", "minimum": 0 }, "tokensIn": { "type": "number", "minimum": 0 }, "tokensOut": { "type": "number", "minimum": 0 }, "partial": { "type": "boolean" }, "seatsMissingUsage": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "reviewRounds": { "type": "integer", "minimum": 0 }, "flags": { "$ref": "#/$defs/RunCostFlags" }, "secondOpinions": { "type": "integer", "minimum": 0 }, "note": { "type": "string", "minLength": 1 } }
+    },
+    "RunCostReportReference": {
+      "type": "object", "additionalProperties": false, "required": ["sha256"],
+      "properties": { "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "FailureLogEntry": {
+      "type": "object", "additionalProperties": false, "required": ["version", "kind", "signature", "signatureKey", "at"],
+      "properties": { "version": { "const": 1 }, "kind": { "type": "string", "enum": ["occurrence", "resolution"] }, "signature": { "$ref": "#/$defs/FailureSignature" }, "signatureKey": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "at": { "type": "string", "format": "date-time" }, "attempt": { "type": "string", "minLength": 1 }, "changedSincePrevious": { "type": "string", "minLength": 1 }, "note": { "type": "string", "minLength": 1 } }
+    },
     "RunManifest": {
       "type": "object", "additionalProperties": false, "required": ["runId", "task", "assignments", "results", "gates"],
-      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
+      "properties": { "planReview": { "$ref": "#/$defs/PlanReviewSnapshot" }, "runId": { "type": "string" }, "task": { "$ref": "#/$defs/TaskEnvelope" }, "repositoryIdentity": { "$ref": "#/$defs/RepositoryIdentity" }, "assignments": { "type": "array", "items": { "$ref": "#/$defs/AgentAssignment" } }, "results": { "type": "array", "items": { "$ref": "#/$defs/AgentResult" } }, "gates": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "approvals": { "type": "array", "items": { "$ref": "#/$defs/ApprovalRecord" } }, "worktrees": { "type": "array", "items": { "$ref": "#/$defs/WorktreeRecord" } }, "handoffs": { "type": "array", "items": { "$ref": "#/$defs/HandoffReference" } }, "usageLedger": { "$ref": "#/$defs/UsageLedgerReference" }, "repoMap": { "$ref": "#/$defs/RepoMapReference" }, "reviewRecords": { "type": "array", "items": { "$ref": "#/$defs/ReviewRecordReference" } }, "reviewGate": { "$ref": "#/$defs/ReviewGateReference" }, "secondOpinions": { "type": "array", "items": { "$ref": "#/$defs/SecondOpinionReference" } }, "costReport": { "$ref": "#/$defs/RunCostReportReference" }, "mergeDecision": { "$ref": "#/$defs/MergeDecision" } }
     },
     "TimeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
     "PlainName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },

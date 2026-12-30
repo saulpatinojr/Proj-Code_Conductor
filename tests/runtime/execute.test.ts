@@ -38,7 +38,9 @@ describe('run execution', () => {
   it('executes an R1 run with fake paid-client adapters and deterministic gates after explicit trust', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'cc-run-test-'));
     try {
-      const adapters = new Map<string, HarnessAdapter>([['codex', new FakeAdapter('codex', 'openai')], ['claude', new FakeAdapter('claude', 'anthropic')]]);
+      const claude = new FakeAdapter('claude', 'anthropic');
+      claude.emitReviewRecord = true;
+      const adapters = new Map<string, HarnessAdapter>([['codex', new FakeAdapter('codex', 'openai')], ['claude', claude]]);
       const outcome = await executeTask(resolve('.'), createTask('fake R1 run', 'R1', resolve('.')), {
         execute: true, adapters, store: new RunStore(temp), worktrees: new SandboxWorktrees(temp),
         gateExecutor: () => ({ status: 0, stdout: 'ok', stderr: '' }), isHarnessTrusted: () => true, approver: approveAll,

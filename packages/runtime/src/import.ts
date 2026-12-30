@@ -71,6 +71,18 @@ export function importRunManifest(file: string, options: ImportOptions = {}): Im
   if (manifest.repoMap) {
     throw new Error('Imported manifests must not carry a Repo Map reference; maps are stored and digest-checked by this Code Conductor run store (issue #342).');
   }
+  if (manifest.reviewRecords?.length) {
+    throw new Error('Imported manifests must not carry Review Record references; records are stored and digest-checked by this Code Conductor run store (issue #351).');
+  }
+  if (manifest.reviewGate) {
+    throw new Error('Imported manifests must not carry a review gate reference; gate decisions are stored and digest-checked by this Code Conductor run store (issue #351).');
+  }
+  if (manifest.secondOpinions?.length) {
+    throw new Error('Imported manifests must not carry Second Opinion Note references; notes are stored and digest-checked by this Code Conductor run store (issue #357).');
+  }
+  if (manifest.costReport) {
+    throw new Error('Imported manifests must not carry a cost report reference; reports are stored and digest-checked by this Code Conductor run store (issue #368).');
+  }
   if (manifest.worktrees?.length) {
     throw new Error('Imported manifests must not carry worktree records; only worktrees this Code Conductor created are offered for native review (D-060).');
   }
@@ -84,7 +96,7 @@ export function importRunManifest(file: string, options: ImportOptions = {}): Im
   }
   // Assignment times, the needs-a-person flag, the research record and a result's Repo Map
   // are this runtime's own record (#251, #342); an imported claim of them is dropped.
-  const results = manifest.results.map(({ startedAt: _startedAt, endedAt: _endedAt, humanRequired: _humanRequired, research: _research, repoMap: _repoMap, ...result }) => result);
+  const results = manifest.results.map(({ startedAt: _startedAt, endedAt: _endedAt, humanRequired: _humanRequired, research: _research, repoMap: _repoMap, reviewRecord: _reviewRecord, secondOpinion: _secondOpinion, secondOpinionDecision: _secondOpinionDecision, ...result }) => result);
   const manifestPath = store.saveManifest({ ...manifest, results, runId });
   const source = options.source ?? 'external';
   store.appendEvent({
