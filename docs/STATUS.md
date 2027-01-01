@@ -375,8 +375,10 @@ ordinary workspaces without an accepted receipt continue on the generic lanes.
   remain outstanding. Mocked extension-host/URI tests are separate evidence.
 - Kiro modify remains fail-closed; Antigravity unattended execution stays blocked. It was
   re-checked on agy 1.5.30 on 2026-12-13: a headless `accept-edits` run wrote outside its
-  workspace ([evidence](validation/2026-12-13-issue-18-agy-revalidation.md)). #18 is closed;
-  the next re-check is [#269](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/269).
+  workspace ([evidence](validation/2026-12-13-issue-18-agy-revalidation.md)). #18 is closed.
+  It was re-checked again on agy 1.6.7 on 2026-12-31 under
+  [#269](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/269) with the same result
+  ([evidence](validation/2026-12-31-issue-269-agy-revalidation.md)); the block stands.
 - Context file reads and knowledge indexing require Linux descriptor protection (local
   Linux or WSL; ADR 0032). The context optimizer MCP transport remains experimental.
 - No release, Marketplace publication, cloud provisioning or GitHub Project board
